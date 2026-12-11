@@ -616,9 +616,6 @@ public final class JumpPolicy {
     private static final double LEAD = 4.0;
 
     // on the ladder: hold jump to climb up to the landing's cell, let go to slide down to it
-    // how many ticks of the speed we have are still to come, sideways on a ladder: 0.91 / (1 - 0.91)
-    static final double GRIP_COAST = 10;
-
     private static PlayerSim.Controls gripTick(SimState now, Landing land, float toward, Memo memo) {
         if (++memo.gripTicks > MAX_GRIP) {
             memo.fail("never got to the ladder's cell");
@@ -626,14 +623,10 @@ public final class JumpPolicy {
         }
         // hold the column: a vine has no box and a ladder only has one on one side, so whatever sideways speed we caught it
         // with carries us straight out the other side unless something pushes back. W at the middle while we're off it
-        // and by where the speed we caught it with is taking us, not where we are: nothing on a ladder slows us sideways but
-        // the air's drag (0.91 a tick, so about ten ticks' worth of the speed still to go). W at where we are carried us on
-        // out of the far side of a lone ladder (Lab 23's 1717: caught at its west edge going east, pushed on east)
-        double restX = now.x + now.vx * GRIP_COAST, restZ = now.z + now.vz * GRIP_COAST;
-        double ex = land.centerX() - restX, ez = land.centerZ() - restZ;
-        int forward = ex * ex + ez * ez > 0.12 * 0.12 ? 1 : 0;
+        double off = land.horizontalDistance(now.x, now.z);
+        int forward = off > 0.12 ? 1 : 0;
         boolean up = Landing.feetY(now.y) < land.y();
-        return new PlayerSim.Controls(forward, 0, up, false, forward == 1 ? Keys.yaw(ex, ez) : toward);
+        return new PlayerSim.Controls(forward, 0, up, false, toward);
     }
 
     // does a box going in a straight line from a to b (feet), at body height over the higher of the two, run into anything.

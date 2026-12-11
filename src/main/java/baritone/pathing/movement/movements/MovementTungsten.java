@@ -290,15 +290,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         }
         if (gripTicks > 0) {
             // holding on to the ladder we caught (see DONE): until it's stopped us, a few ticks at most
-            net.minecraft.world.phys.Vec3 gv = player.getDeltaMovement();
-            if (player.onClimbable() && (gv.y < -0.01 || gv.horizontalDistance() > 0.04) && gripTicks++ < 10) {
-                // and still sliding along the wall: the ladder hardly slows that (a jump that caught a lone ladder going
-                // sideways slid on out of its far side, Lab 23's 1717). back towards the middle of the cell against the slide
-                double wx = land.centerX() - gv.x * 8 - player.getX(), wz = land.centerZ() - gv.z * 8 - player.getZ();
-                if (wx * wx + wz * wz > 0.01) {
-                    state.setTarget(new MovementState.MovementTarget(new Rotation(Keys.yaw(wx, wz), ctx.playerRotations().getPitch()), false));
-                    state.setInput(Input.MOVE_FORWARD, true);
-                }
+            if (player.onClimbable() && player.getDeltaMovement().y < -0.01 && gripTicks++ < 5) {
                 return state.setInput(Input.SNEAK, true);
             }
             RouteMemory.jumped(src, dest, true);
@@ -314,17 +306,6 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             return state.setInput(Input.SNEAK, true);
         }
         PlayerSim sim = bsi == null ? null : LiveSim.of(player, liveWorld);
-        if (sim == null && player.isSwimming()) {
-            // swimming (still sprinting from the run up when we came into the water, with our head under): the sim doesn't
-            // do that pose, and letting go of everything for three ticks then giving up sank us out of the bottom of the
-            // block (Desert's water, 18 times a go). drop the sprint, which ends the swim, and tread water meanwhile
-            player.setSprinting(false);
-            if (++stuckTicks > STUCK) {
-                logDebug("tungsten jump: can't stop swimming");
-                return state.setStatus(MovementStatus.UNREACHABLE);
-            }
-            return state.setInput(Input.JUMP, true);
-        }
         if (sim == null) {
             // somewhere the sim doesn't model: a potion, sneaking, using an item, water. nothing to steer with
             if (player.onGround() && feet.equals(dest) && player.getDeltaMovement().horizontalDistance() < 0.05) {
@@ -353,7 +334,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             case PRESS:
                 return press(state, d.keys());
             case DONE:
-                if (land.grab() && player.onClimbable() && (player.getDeltaMovement().y < -0.05 || player.getDeltaMovement().horizontalDistance() > 0.08)) {
+                if (land.grab() && player.onClimbable() && player.getDeltaMovement().y < -0.05) {
                     // caught the ladder still coming down fast: the ladder only slows a fall, and a one block ladder is gone
                     // out of the bottom of in a tick or two (Hell's, over the lava: three falls in a row there). sneak holds us
                     // on it, then the next movement climbs
