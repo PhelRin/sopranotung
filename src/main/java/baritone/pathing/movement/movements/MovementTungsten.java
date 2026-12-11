@@ -224,6 +224,14 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         return set;
     }
 
+    // a jump out of water is flown in the normal pose: the swim pose is a different box and different physics, the sim
+    // doesn't do it and won't follow the player in it ("the sim can't follow the player here (swimming)", the jump given
+    // up and the bot sinking out of a hanging water block: Lab 25, Desert). Movement drops the sprint that keeps it
+    @Override
+    protected boolean swimAllowed() {
+        return false;
+    }
+
     @Override
     public boolean safeToCancel(MovementState state) {
         // anything on the ground before we've left it is fine to interrupt, the flight very much isn't
