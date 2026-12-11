@@ -29,11 +29,13 @@ public final class NightPrep {
     private final NightSleep.DayClock craftClock = new NightSleep.DayClock();
     private final BedCraft bedCraft = new BedCraft();
     private final NightSleep.ReadyLatch readyLatch = new NightSleep.ReadyLatch();
+    private final NightSleep.SheepHold sheepHold = new NightSleep.SheepHold();
 
     private Prep running;
     private Prep last = Prep.TOO_EARLY;
     private int colour = -1;
     private Task woolTask;
+    private long saidNoSheep = Long.MIN_VALUE;
 
     public NightPrep(Supplier<OverworldConfig> cfg) {
         this.cfg = cfg;
@@ -55,6 +57,7 @@ public final class NightPrep {
         woolTask = null;
         colour = -1;
         readyLatch.reset();
+        sheepHold.reset();
     }
 
     // the task to run instead of the phase this tick, or null
@@ -81,13 +84,19 @@ public final class NightPrep {
         boolean ready = readyLatch.see(bedReady.getAsBoolean(), gameTime, dayId);
         boolean sheep = false;
         if (!ready && wool < 3 && timeOfDay >= NightSleep.EARLIEST_WINDOW - woolLead) {
-            sheep = pickColour(mod, c) >= 0;
+            // (a hunt in progress stays a hunt, see wool(); it ends on 3 wool, the clock or the task, not on a sheep drifting out)
+            sheep = sheepHold.see(running == Prep.WOOL && woolTask != null, () -> pickColour(mod, c) >= 0, gameTime);
         }
         NightSleep.PrepInputs in = new NightSleep.PrepInputs(true, true, gate.phaseOk(), gate.busy(), gate.fighting(), gate.lowHealth(),
-                gate.nightSpent(), false, timeOfDay, ready, wool, BedCraft.wood(mod), ready ? 3 : BedCraft.woodNeeded(mod),
+                gate.nightSpent(), false, timeOfDay, ready, wool, BedCraft.wood(mod),
+                NightSleep.prepWoodNeeded(ready, running == Prep.WOOL && woolTask != null, () -> BedCraft.woodNeeded(mod)),
                 sheep, woolClock.over(c.nightWoolSeconds), craftClock.over(c.nightCraftSeconds));
         Prep p = NightSleep.prep(in, craftLead, woolLead);
         last = p;
+        if (p == Prep.NO_SHEEP && saidNoSheep != dayId) {
+            saidNoSheep = dayId;
+            sayNoSheep(mod);
+        }
         Task task = switch (p) {
             case WOOL -> wool(mod, c);
             case CRAFT -> craft(mod, c);
@@ -138,8 +147,40 @@ public final class NightPrep {
         return NightSleep.woolColour(held, near);
     }
 
+    // once an evening: how far off the sheep really were, so the next games can tell if the wall was the radius or the three of a colour
+    private void sayNoSheep(AltoClef mod) {
+        int[] within40 = new int[COLOURS];
+        int[] within128 = new int[COLOURS];
+        double nearest = Double.MAX_VALUE;
+        for (Sheep s : mod.getEntityTracker().getTrackedEntities(Sheep.class)) {
+            if (!s.isAlive() || s.isBaby()) {
+                continue;
+            }
+            double d = mod.getPlayer().distanceTo(s);
+            nearest = Math.min(nearest, d);
+            // (a sheared one is no wool, all it gets to say is how far the nearest sheep was)
+            if (!s.isSheared() && d <= 128) {
+                within128[s.getColor().ordinal()]++;
+                if (d <= 40) {
+                    within40[s.getColor().ordinal()]++;
+                }
+            }
+        }
+        Debug.logInternal("night prep: NO_SHEEP, nearest adult sheep " + (nearest == Double.MAX_VALUE ? "none" : (int) nearest + " blocks")
+                + ", best colour " + mostOf(within40) + " within 40, " + mostOf(within128) + " within 128");
+    }
+
+    private static int mostOf(int[] counts) {
+        int most = 0;
+        for (int n : counts) {
+            most = Math.max(most, n);
+        }
+        return most;
+    }
+
     private Task wool(AltoClef mod, OverworldConfig c) {
-        int pick = pickColour(mod, c);
+        // (the colour of a hunt that is running is not picked again either: the sheep it was started for may be past the radius now)
+        int pick = running == Prep.WOOL && woolTask != null && colour >= 0 ? colour : pickColour(mod, c);
         if (pick < 0) {
             return null;
         }

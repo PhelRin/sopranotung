@@ -185,7 +185,7 @@ public interface IRenderer {
     }
 
     static void endBuffer(BufferBuilder bufferBuilder, RenderType renderType) {
-        // endFrame has to happen even when the draw blows up, or the next one inherits this one's leftovers
+        // endDraw has to happen even when the draw blows up, or the next one inherits this one's leftovers
         try {
             stagedVertexBuffer.upload();
             StagedVertexBuffer.ExecuteInfo info = stagedVertexBuffer.getExecuteInfo(draw[0]);
@@ -204,7 +204,9 @@ public interface IRenderer {
             }
         } finally {
             draw[0] = null;
-            stagedVertexBuffer.endFrame();
+            // endDraw, not endFrame: endFrame fences and throws the pooled buffers away, which is a lot to do per box.
+            // MixinWorldRenderer ends the frame once every overlay has drawn
+            stagedVertexBuffer.endDraw();
         }
     }
 

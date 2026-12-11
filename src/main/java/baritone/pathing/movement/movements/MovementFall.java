@@ -227,7 +227,7 @@ public class MovementFall extends Movement {
         BlockState destState = ctx.world().getBlockState(dest);
         Block destBlock = destState.getBlock();
 
-        if (ctx.world().getBlockState(dest.below()).is(Blocks.MAGMA_BLOCK) && MovementHelper.steppingOnBlocks(ctx).stream().allMatch(block -> MovementHelper.canWalkThrough(ctx, block))) {
+        if (ctx.world().getBlockState(dest.below()).is(Blocks.MAGMA_BLOCK)  && !MovementHelper.hasFrostWalker(ctx) && MovementHelper.steppingOnBlocks(ctx).stream().allMatch(block -> MovementHelper.canWalkThrough(ctx, block))) {
             state.setInput(Input.SNEAK, true);
         }
 
@@ -683,11 +683,20 @@ public class MovementFall extends Movement {
         ticks++;
         confirmLadder();
         LocalPlayer player = ctx.player();
-        if (player.onGround() || player.isInWater() || player.isInLava()) {
+        if (player.onGround() || player.isInWater() || player.isInLava() || FallCover.restingOnLadder(player.onClimbable(), feetOverFloor(player))) {
             return pickUpLadder(state) ? state.setStatus(MovementStatus.SUCCESS) : state;
         }
         clutch(state);
         return state;
+    }
+
+    // how far the feet are over the block under their cell, MAX_VALUE when that block is nothing you could stand on
+    private double feetOverFloor(LocalPlayer player) {
+        BlockPos below = BlockPos.containing(player.getX(), player.getY(), player.getZ()).below();
+        if (ctx.world().getBlockState(below).getCollisionShape(ctx.world(), below).isEmpty()) {
+            return Double.MAX_VALUE;
+        }
+        return player.getY() - below.getY() - 1;
     }
 
     @Override

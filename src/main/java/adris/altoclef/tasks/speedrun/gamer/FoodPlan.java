@@ -12,7 +12,8 @@ import java.util.function.Consumer;
 // line minFoodUnits. held is the one valuation: the bag and the furnace screen we have open (raw meat at its cooked value), plus
 // what a smoker is cooking for us, minus the cooked value of raw meat nothing can cook (it gets eaten raw, 3 a porkchop and not 8).
 // what can cook depends on the phase: GATHER, IRON and PORTAL run the cook, so a standing smoker with fuel and three raw meat
-// makes dinner, from the nether on nothing does and the meat counts raw, a pending batch or not (GamerPhase.cooks).
+// makes dinner, from the nether on the plan counts on no cook and the meat counts raw, a pending batch or not (GamerPhase.cooks;
+// NetherPhase may still cook in place instead of a trip, FoodTripRules.cookHere, and that raises the bag when it happens).
 // counted is the same without that correction and is only for "did we get closer", held jumps by a chicken whenever a smoker comes
 // or goes. the lines are named so the two minFoodUnits cannot be mixed up: overworldMinimum is 70 (OverworldConfig), endFloor is 24
 // (EndConfig), floor is OverworldConfig.minHeldFoodUnits. pure: facts and configs in, numbers out
@@ -211,6 +212,11 @@ public final class FoodPlan {
         return pending;
     }
 
+    // the open furnace or smoker screen's share of bag (FoodPlan.inStation), 0 once a job is recorded for that station
+    public int station() {
+        return station;
+    }
+
     public int rawLeftOut() {
         return rawLeftOut;
     }
@@ -282,10 +288,15 @@ public final class FoodPlan {
     // the gate does (shortOfEndFloor), but CollectFoodTask books one in a smoker as food on the way and that is not ours to switch
     // off from here: asking for the same number on top cancels it, so the task hunts for units that are really in the bag
     public int endCollect() {
+        return endCollect(endFloor);
+    }
+
+    // same sum for any line, the prep's top-up hunts to its own
+    public int endCollect(int line) {
         // and while a batch is out the task will not cook the raw meat in the bag (one smoker, one slot) but still counts it cooked:
         // without the raw gap on top it thinks it has enough, cannot cook, and wanders instead of hunting. with nothing pending
         // it cooks the meat itself, so the gap is real food there
-        return collect(endFloor + END_MARGIN) + pending + (pending > 0 ? rawLeftOut : 0);
+        return collect(line + END_MARGIN) + pending + (pending > 0 ? rawLeftOut : 0);
     }
 
     // ---- the verdicts
@@ -326,6 +337,12 @@ public final class FoodPlan {
         return bagFull ? minimum : refillStop;
     }
 
+    // where the last stop before the nether ends: `entry` (never under the trip's stop), or the minimum on a full bag, same reason
+    // as tripEnd
+    public int entryEnd(int entry) {
+        return bagFull ? minimum : Math.max(entry, refillStop);
+    }
+
     // up top and short of the minimum: the trip costs a walk here, and the same trip from a mine later is a climb out and back.
     // so on the surface a trip starts under the minimum, in a mine only under refillStart. a small hole the raw meat in the bag
     // covers once cooked is not one (coveredAt, the smoker coming and going swings held by a chicken right at this line). a big
@@ -350,7 +367,12 @@ public final class FoodPlan {
     // the End gate. food still cooking is not ours yet: END_PREP never goes back to a furnace, so a batch in a smoker is food we would
     // walk away from. everything else is held (raw meat nothing will cook is already at its raw value there, see rawLeftOut)
     public boolean shortOfEndFloor() {
-        return held() - pending < endFloor;
+        return shortOfEnd(endFloor);
+    }
+
+    // the same count against any line
+    public boolean shortOfEnd(int line) {
+        return held() - pending < line;
     }
 
     // which side of the two overworld lines held is on (0 under the floor, 1 between, 2 at the minimum or over), for the log line
@@ -376,7 +398,7 @@ public final class FoodPlan {
     }
 
     // the same rule against any line
-    private boolean coveredAt(int line) {
+    boolean coveredAt(int line) {
         int held = held();
         return held >= floor && held < line && line - held <= SMALL_GAP && held + rawLeftOut >= line;
     }
@@ -396,6 +418,14 @@ public final class FoodPlan {
             return false;
         }
         return topUp || onSurface;
+    }
+
+    // the floor's hysteresis. raw meat only counts while a cook can happen, a standing smoker only counts while the plan is coming
+    // back to it, and the plan only does that while food leads. so the hunt starts, the meat counts, the bag reads over the floor,
+    // the lead lets go, the meat stops counting, and round we go. a hunt with the wheel keeps it until the floor is met without
+    // the meat that only counts because we are hunting
+    public boolean keepsLead(boolean led, int rawGap) {
+        return led && counted() - rawGap < floor;
     }
 
     // a top-up that started on the soft rule keeps going until the trip's stop, it must not flip every tick as the bot walks up and
@@ -456,6 +486,13 @@ public final class FoodPlan {
             }
         }
         return Math.max(0, stationUnits - Math.max(0, leftover));
+    }
+
+    // what an open station screen counts as food. cooked output always, raw input only once something is cooking it: the cook
+    // loads the meat before the fuel, and meat sitting in a cold smoker counted as held food, which turned the need off before
+    // the fuel went in (the fuel slot covers the tick or two before the lit flag syncs)
+    public static int stationUnits(int rawUnits, int cookedUnits, boolean lit, boolean hasFuel) {
+        return cookedUnits + (lit || hasFuel ? rawUnits : 0);
     }
 
     // the food in the slots of a screen the food task opened that is not the task's own work. the first look (`before` -1) is what

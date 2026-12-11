@@ -19,6 +19,7 @@ package baritone.api;
 
 import baritone.api.utils.BlockRange;
 import baritone.api.utils.ForceFieldStrategy;
+import baritone.api.utils.RottenFleshPolicy;
 import baritone.api.utils.Helper;
 import baritone.api.utils.NotificationHelper;
 import baritone.api.utils.OverworldToNetherBehaviour;
@@ -147,7 +148,7 @@ public final class Settings {
     public final Setting<Double> waterBreakCostMultiplier = new Setting<>(5D);
 
     /**
-     * Additional penalty for hitting the space bar (ascend, pillar, or parkour) because it uses hunger
+     * Additional penalty for hitting the space bar (ascend, diagonal ascend, pillar, or parkour) because it uses hunger
      */
     public final Setting<Double> jumpPenalty = new Setting<>(2D);
 
@@ -1049,10 +1050,11 @@ public final class Settings {
     public final Setting<Boolean> chatDebug = new Setting<>(false);
 
     /**
-     * Allow chat based control of Baritone. Most likely should be disabled when Baritone is imported for use in
-     * something else
+     * Run commands typed in chat without the {@link #prefix}, so {@code goto 100 100} works as well as
+     * {@code #goto 100 100}. Off by default, because then plain chat that happens to start with a command name (like
+     * {@code get}) would run that command instead of reaching the server.
      */
-    public final Setting<Boolean> chatControl = new Setting<>(true);
+    public final Setting<Boolean> chatControl = new Setting<>(false);
 
     /**
      * Some clients like Impact try to force chatControl to off, so here's a second setting to do it anyway
@@ -1684,9 +1686,14 @@ public final class Settings {
     public final Setting<Integer> builderTickScanRadius = new Setting<>(5);
 
     /**
-     * While mining, should it also consider dropped items of the correct type as a pathing destination (as well as ore blocks)?
+     * While mining, should it also consider dropped items of the correct type as a pathing destination.
      */
     public final Setting<Boolean> mineScanDroppedItems = new Setting<>(true);
+
+    /**
+     * While mining, should it also consider dropped items of the correct type as if they were broken with silk touch as a pathing destination.
+     */
+    public final Setting<Boolean> mineDropsConsiderSilkTouch = new Setting<>(true);
 
     /**
      * While mining, wait this number of milliseconds after mining an ore to see if it will drop an item
@@ -2009,9 +2016,19 @@ public final class Settings {
     public final Setting<Boolean> renderSelectionCorners = new Setting<>(true);
 
     /**
-     * Use sword to mine.
+     * Use sword to mine. Off by default: a sword loses two durability per block it breaks, a pickaxe, axe or shovel loses one.
+     * Swords still get picked for blocks only they can break, like cobwebs, when this is on.
      */
-    public final Setting<Boolean> useSwordToMine = new Setting<>(true);
+    public final Setting<Boolean> useSwordToMine = new Setting<>(false);
+
+    /**
+     * Wear tools out from the worst to the best. Among the tools that are the right kind and tier for a block, use the
+     * one made of the cheapest material first (stone before copper before iron before diamond before netherite, wood and gold
+     * last) and the one with the least durability left within a material, so a spare stone pickaxe dies before the iron one is touched.
+     * <p>
+     * Off means the fastest right tool wins, as before.
+     */
+    public final Setting<Boolean> toolWearChain = new Setting<>(true);
 
     /**
      * Desktop notifications
@@ -2199,6 +2216,14 @@ public final class Settings {
     public final Setting<Boolean> keepFpsWhileBotting = new Setting<>(true);
 
     /**
+     * Shows the node editor for routine graphs, routines with branches, loops and waits saved in {@code routines/} next
+     * to {@code CustomTasks.json}. Off by default while the editor is being built. This only hides the editor: a saved
+     * graph keeps running through {@code #custom <name>} with it off and its name stays taken for list routines, so a
+     * routine you upgraded to a graph never disappears. Takes effect right away.
+     */
+    public final Setting<Boolean> experimentalRoutineGraphs = new Setting<>(false);
+
+    /**
      * Whether the gui key opens the click gui. The {@code #gui} command always works.
      */
     public final Setting<Boolean> guiKeyEnabled = new Setting<>(true);
@@ -2227,7 +2252,8 @@ public final class Settings {
 
     /**
      * Draw Soprano's own boot screen and title screen instead of the vanilla ones. Turn this off if another mod
-     * restyles those screens, or to get the vanilla look back. The title screen switches the next time it opens.
+     * restyles those screens, or to get the vanilla look back. The switch in the bottom right corner of the title
+     * screen flips this right away, changed anywhere else the title screen switches the next time it opens.
      */
     public final Setting<Boolean> guiMenus = new Setting<>(true);
 
@@ -2270,7 +2296,8 @@ public final class Settings {
     public final Setting<Boolean> altoButler = new Setting<>(true);
 
     /**
-     * Show the task list of AltoClef in the top left corner while it is running.
+     * Show the task list of AltoClef in the top left corner while it is running, and a small Idle sign for a few
+     * seconds after the last task ends.
      */
     public final Setting<Boolean> altoShowTaskChains = new Setting<>(true);
 
@@ -2337,6 +2364,21 @@ public final class Settings {
     public final Setting<Integer> altoFoodUnitsToCollect = new Setting<>(0);
 
     /**
+     * While a task runs (anything but #gamer) and you have no food left and are getting hungry, ask in chat whether to
+     * go and get food for you. Yes gets some food and then carries on with the task, no leaves you alone. It asks once
+     * each time you run out, and never more than once in ten minutes.
+     */
+    public final Setting<Boolean> altoOfferFoodWhenHungry = new Setting<>(true);
+
+    /**
+     * What to do when rotten flesh is the only food in the inventory (#gamer is left alone, it decides for itself).
+     * ASK asks in chat the first time it comes up and saves the answer here. YES eats it whenever the bot would
+     * normally eat and there is nothing better. NO never eats it, not even when starving. Until it is answered, rotten
+     * flesh is only eaten when nearly starving.
+     */
+    public final Setting<RottenFleshPolicy> altoRottenFleshPolicy = new Setting<>(RottenFleshPolicy.ASK);
+
+    /**
      * Chests are remembered along with what is in them. If the bot is collecting a resource and there is a chest with
      * it within this many blocks, it takes it from the chest. 0 disables chest pickups. Don't set this too high, the
      * bot will go for a chest even when the resource is lying right there.
@@ -2379,7 +2421,7 @@ public final class Settings {
 
     /**
      * Run away from hostile mobs when health is low, from creepers that are about to blow up and from very dangerous
-     * mobs like wither skeletons, and use the force field ({@link #altoForceFieldStrategy}) to push mobs away.
+     * mobs like the warden, and use the force field ({@link #altoForceFieldStrategy}) to push mobs away.
      */
     public final Setting<Boolean> altoMobDefense = new Setting<>(true);
 
@@ -2409,7 +2451,7 @@ public final class Settings {
      * Mobs are ignored by default, in every dimension: the bot keeps walking its path past a crowd of zombies, a lit
      * creeper, or a skeleton shooting at it from across the field (walking spoils the aim). It only does something about
      * a mob that hit it while in contact (a fight), or real danger: 8 hp or less with an angry mob within 8 blocks, 10 hp
-     * or less with a heavy hitter like a wither skeleton, hoglin or vindicator that hit it or is in contact (one just
+     * or less with a heavy hitter like a hoglin or vindicator that hit it or is in contact (one just
      * standing around is walked past), or the warden or the wither within 8 (or a sonic boom from up to 15) (a run). A fight
      * holds until its target is dead or has been more than 6 blocks away and quiet for three seconds, and turns into a
      * run on the danger rules. A run holds until the bot is 24 blocks from where it started with nothing hostile within
@@ -2428,6 +2470,13 @@ public final class Settings {
      * fixed order back for comparison. Every change of activity goes to the log as an {@code activity:} line.
      */
     public final Setting<Boolean> altoIronArbiter = new Setting<>(true);
+
+    /**
+     * {@code #gamer} only, the Nether pearl hunt. On, the hunt digs a nook into a wall and waits for endermen to come to it. Off (the default),
+     * it goes straight for the endermen and fights each one in the open. The nook tends to end in a standoff with the enderman
+     * out of reach, so it is off until that is sorted out.
+     */
+    public final Setting<Boolean> altoPearlNook = new Setting<>(false);
 
     /**
      * {@code #gamer} and survival schematic builds. When night falls and the bot has a bed to use (one in the bag, the wool and planks to craft one, or
@@ -2457,6 +2506,13 @@ public final class Settings {
      * something. Stops the bot from getting stuck in a container screen.
      */
     public final Setting<Boolean> altoAutoCloseScreenWhenLookingOrMining = new Setting<>(true);
+
+    /**
+     * Open the inventory screen while the bot crafts in the 2x2 grid of your inventory, so you can watch it move the
+     * items. It closes again half a second after the craft, and right away when the bot has to eat, fight, block or
+     * save itself from a fall or lava. Off, the 2x2 crafts happen without a screen.
+     */
+    public final Setting<Boolean> altoShowInventoryWhenCrafting = new Setting<>(true);
 
     /**
      * Put ourselves out with water when we are on fire (and not immune to it).
@@ -2645,10 +2701,10 @@ public final class Settings {
     public final Setting<List<BlockRange>> altoAreasToProtect = new Setting<>(List.of());
 
     /**
-     * Build the #gamer nether portal on a lava pool with a throwaway mold instead of casting obsidian one block at a
-     * time. Needs a lava row at least four wide with a shore along it and room to scoop from. When it cannot find one,
-     * or anything goes wrong with it, the gamer falls back to the old per block cast, so this only ever makes the portal
-     * faster. Turn it off to always cast.
+     * Build the #gamer nether portal in a one deep lava pool the way the speedrun does it, with water and a few cobble
+     * blocks, instead of casting obsidian one block at a time. Needs a four long lava row with shore right behind it and
+     * more lava to scoop from. When it cannot find one, or anything goes wrong with it, the gamer falls back to the old
+     * per block cast, so this only ever makes the portal faster. Turn it off to always cast.
      */
     public final Setting<Boolean> altoLavaPoolPortal = new Setting<>(true);
 
@@ -2692,6 +2748,24 @@ public final class Settings {
             setting = renamed == null ? null : byLowerName.get(renamed);
         }
         return setting;
+    }
+
+    /**
+     * The old lowercase names a setting still answers to through {@link #findByLowerName}, so a search for the old name
+     * can find it too.
+     *
+     * @param setting a setting of these settings
+     * @return its old lowercase names, empty for a setting that was never renamed
+     */
+    public List<String> oldNames(Setting<?> setting) {
+        List<String> out = new ArrayList<>();
+        String lower = setting.getName().toLowerCase(Locale.ROOT);
+        RENAMED.forEach((old, now) -> {
+            if (now.equals(lower)) {
+                out.add(old);
+            }
+        });
+        return out;
     }
 
     public final Map<Setting<?>, Type> settingTypes;

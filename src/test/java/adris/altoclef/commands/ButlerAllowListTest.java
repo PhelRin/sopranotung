@@ -46,7 +46,7 @@ public class ButlerAllowListTest {
         return names;
     }
 
-    private static final List<String> DENIED_OURS = List.of("punk", "gamma", "setgamma", "set_gamma", "whitelist", "schem");
+    private static final List<String> DENIED_OURS = List.of("punk", "gamma", "setgamma", "set_gamma", "whitelist", "schem", "hungry");
 
     @Test
     public void whitelistIsOursAndNoWhisperCanRunIt() {

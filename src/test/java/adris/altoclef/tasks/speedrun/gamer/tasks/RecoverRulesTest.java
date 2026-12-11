@@ -1,5 +1,6 @@
 package adris.altoclef.tasks.speedrun.gamer.tasks;
 
+import adris.altoclef.util.helpers.ItemValue;
 import adris.altoclef.tasks.speedrun.gamer.tasks.RecoverRules.Gate;
 import adris.altoclef.tasks.speedrun.gamer.tasks.RecoverRules.Verdict;
 import org.junit.Test;
@@ -10,6 +11,14 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 public class RecoverRulesTest {
+
+    @Test
+    public void theCrowdClockOnlyCountsFromCloseEnoughToJudgeThePile() {
+        assertTrue(RecoverRules.crowdCounts(0));
+        assertTrue(RecoverRules.crowdCounts(RecoverRules.CROWD_CLOCK_BLOCKS));
+        assertFalse(RecoverRules.crowdCounts(RecoverRules.CROWD_CLOCK_BLOCKS + 0.5));
+        assertFalse(RecoverRules.crowdCounts(97));
+    }
 
     @Test
     public void aHostileOnThePileIsAThreatOneFarAwayIsNot() {
@@ -242,7 +251,7 @@ public class RecoverRulesTest {
 
     // ---- full bag at the pile
 
-    // args: fits, junk (a throwaway, or a block past the reserve), the drop would be the next garbage pick
+    // args: fits, junk (a throwaway, or a block past the reserve), no room (DropRoom NONE, incl. the drop being the next garbage pick)
     @Test
     public void junkAndTheNextPickAreLeftWhenTheBagIsFull() {
         assertTrue(RecoverRules.skipWhenFull(false, true, false));
@@ -345,14 +354,84 @@ public class RecoverRulesTest {
     }
 
     @Test
-    public void theNearestDropWinsUnlessWeNeedAPick() {
-        // holding a pick: plain nearest
-        assertTrue(RecoverRules.better(false, false, 2, true, 5));
-        assertFalse(RecoverRules.better(false, true, 9, false, 5));
-        // bare hands: the pile's pickaxe goes first however far, then the nearest
-        assertTrue(RecoverRules.better(true, true, 20, false, 3));
-        assertFalse(RecoverRules.better(true, false, 1, true, 20));
-        assertTrue(RecoverRules.better(true, false, 1, false, 3));
-        assertTrue(RecoverRules.better(true, true, 1, true, 3));
+    public void valuablesFirstThenTheNearest() {
+        // a pearl beats a nearer bread
+        assertTrue(RecoverRules.better(ItemValue.CORE, 20, ItemValue.KIT, 3));
+        assertFalse(RecoverRules.better(ItemValue.KIT, 3, ItemValue.CORE, 20));
+        // the pickaxe we don't have beats even the pearl, however far
+        assertTrue(RecoverRules.better(ItemValue.PICK, 30, ItemValue.CORE, 1));
+        // same tier: the one nearer to us
+        assertTrue(RecoverRules.better(ItemValue.CORE, 2, ItemValue.CORE, 5));
+        assertFalse(RecoverRules.better(ItemValue.CORE, 9, ItemValue.CORE, 5));
+        assertTrue(RecoverRules.better(ItemValue.REST, 1, ItemValue.REST, 3));
+    }
+
+    @Test
+    public void theWalkStandsAndHealsWhenHurtAndNobodyShoots() {
+        assertTrue(RecoverRules.walkHold(12, false, NO_HIT, true, false, 0));
+        assertFalse(RecoverRules.walkHold(14, false, NO_HIT, true, false, 0));
+        // a shooter with a line means a standing target is a dead one
+        assertFalse(RecoverRules.walkHold(6, true, NO_HIT, true, false, 0));
+        // once standing it goes on to the heal line, not flip-flopping at the start line
+        assertTrue(RecoverRules.walkHold(15, false, NO_HIT, true, true, 100));
+        assertFalse(RecoverRules.walkHold(18, false, NO_HIT, true, true, 100));
+        // a minute in total and then it walks regardless
+        assertFalse(RecoverRules.walkHold(5, false, NO_HIT, true, true, RecoverRules.HOLD_TICKS));
+        // a zombie chewing on us is no place to stand, and no food and no hunger means no regen to wait for
+        assertFalse(RecoverRules.walkHold(10, false, 50, true, false, 0));
+        assertFalse(RecoverRules.walkHold(10, false, NO_HIT, false, false, 0));
+    }
+
+    private static final long NO_HIT = Integer.MAX_VALUE;
+
+    @Test
+    public void theWalkGivesUpLowAndUnderFire() {
+        assertTrue(RecoverRules.walkAbort(8, 100));
+        assertFalse(RecoverRules.walkAbort(9, 100));
+        assertFalse(RecoverRules.walkAbort(4, 5000));
+    }
+
+    @Test
+    public void theWalkGivesUpLowWithNothingToHealOnHitOrNot() {
+        // no hit timer: the last arrow can be long gone and the walk still ends
+        assertTrue(RecoverRules.noRegenAbort(4.5f, false));
+        assertTrue(RecoverRules.noRegenAbort(NetherTripRules.ABORT_HP, false));
+        assertFalse(RecoverRules.noRegenAbort(NetherTripRules.ABORT_HP + 0.5f, false));
+        // something to heal on: walkHold stands for it instead
+        assertFalse(RecoverRules.noRegenAbort(4.5f, true));
+        assertTrue(RecoverRules.walkHold(4.5f, false, NO_HIT, true, false, 0));
+        // and with nothing to heal on walkHold refuses, which is the hole this closes
+        assertFalse(RecoverRules.walkHold(4.5f, false, NO_HIT, false, false, 0));
+    }
+
+    @Test
+    public void heldArmorGetsAFewSecondsPastTheBudgetNotForever() {
+        assertTrue(RecoverRules.wearPastBudget(true, 91, 90));
+        assertTrue(RecoverRules.wearPastBudget(true, 90 + RecoverRules.WEAR_GRACE_SECONDS - 0.1, 90));
+        assertFalse(RecoverRules.wearPastBudget(true, 90 + RecoverRules.WEAR_GRACE_SECONDS, 90));
+        // nothing in the bag to put on: out of time means out of time
+        assertFalse(RecoverRules.wearPastBudget(false, 91, 90));
+    }
+
+    @Test
+    public void aQuietCreeperStillCountsAsAThreat() {
+        assertTrue(RecoverRules.isThreat(true, false));
+        assertTrue(RecoverRules.isThreat(false, true));
+        assertFalse(RecoverRules.isThreat(false, false));
+    }
+
+    @Test
+    public void anIdleOneNeedsToBeCloseOrInSight() {
+        assertTrue(RecoverRules.threatensAt(false, false, 6, 3, 0));
+        assertFalse(RecoverRules.threatensAt(false, false, 10, 0, 0));
+        assertFalse(RecoverRules.threatensAt(false, false, 2, 6, 0));
+        assertTrue(RecoverRules.threatensAt(false, true, 10, 0, 0));
+        assertFalse(RecoverRules.threatensAt(false, true, 17, 0, 0));
+    }
+
+    @Test
+    public void anAggressiveOneKeepsTheFullRange() {
+        assertTrue(RecoverRules.threatensAt(true, false, 15, 7, 0));
+        assertFalse(RecoverRules.threatensAt(true, false, 17, 0, 0));
     }
 }

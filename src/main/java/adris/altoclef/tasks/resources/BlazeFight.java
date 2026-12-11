@@ -2,215 +2,328 @@ package adris.altoclef.tasks.resources;
 
 import adris.altoclef.AltoClef;
 import adris.altoclef.Debug;
-import adris.altoclef.tasks.entity.KillEntitiesTask;
-import adris.altoclef.tasks.movement.GetWithinRangeOfBlockTask;
+import adris.altoclef.tasks.entity.KillEntityTask;
 import adris.altoclef.tasks.movement.RunAwayFromHostilesTask;
 import adris.altoclef.tasksystem.Task;
 import adris.altoclef.util.helpers.BlazeFightRules;
 import adris.altoclef.util.helpers.BlazeFightRules.Mode;
+import adris.altoclef.util.helpers.EntityHelper;
 import adris.altoclef.util.helpers.LookHelper;
+import adris.altoclef.util.helpers.RecoverHold;
+import adris.altoclef.util.helpers.RunZones;
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.util.Mth;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.monster.Blaze;
-import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.entity.monster.skeleton.WitherSkeleton;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.phys.HitResult;
-import net.minecraft.world.phys.Vec3;
 
 // the per tick brain of the rods task while there are blazes about. it only decides, BlazeFightRules has the numbers.
-// null from tick() means "nobody to fight, carry on camping" (or sit tight, when we are retreating with nothing in sight)
+// one blaze at a time: pick the nearest one we can reach, hit it until it is dead, then pick the next. null from tick() means
+// "nothing to do right now" (camping, or running with nobody in sight)
 final class BlazeFight {
 
-    // spots are only re-picked this often. a pick is a few hundred raycasts, which is fine now and then and silly every tick
-    private static final int SPOT_EVERY = 10;
-    private static final int COVER_RADIUS = 8;
-    private static final int RETREAT_RADIUS = 6;
-    private static final int RETREAT_RADIUS_WIDE = 10;
-    // closest first, the far ones are not going to be the winner anyway
-    private static final int MAX_CANDIDATES = 80;
-    // blazes come in packs, past the nearest few the answer does not change
-    private static final int MAX_SHOOTERS = 6;
-    private static final double SPOT_NEAR_SPAWNER_SQ = 10 * 10;
-    // staying put is worth about this many blocks of walking. without it two similar spots make us pace
-    private static final double STAY_BONUS = 30;
-    private static final long BAD_SPOT_TICKS = 600;
-    private static final double RUN_DISTANCE = 30;
-    // well inside SPOT_NEAR_SPAWNER_SQ, so once we get here the cover search has spots to look at
-    private static final int BACK_TO_SPAWNER_RANGE = 6;
-
-    // a raycast per blaze per tick is silly, a blaze moves maybe half a block in this long
-    private static final int LINE_EVERY = 5;
-    // how close to the floor under a blaze the hunt walk wants to get. close enough that it sees us, then COVER takes over
-    private static final int HUNT_RANGE = 3;
+    // past FIRE_RANGE on purpose, so a blaze with a line on us never counts as far enough. who is in the crowd is what ends a run
+    static final double RUN_DISTANCE = 50;
+    // same reach the plain run's crowd uses for "who is after us"
+    private static final double RUN_CROWD_RADIUS = 20;
 
     private Mode mode = Mode.CAMP;
-    // when the current mode started, game time. the dwell in BlazeFightRules.decide counts from here
-    private long modeSince;
-    // per blaze by entity id: is it in reach and what its swing line has been doing. this is what makes reach sticky,
-    // see BlazeFightRules.reachableNow. dropped the scan a blaze is dead or out of range, the ids get reused
-    private final Map<Integer, Reach> reach = new HashMap<>();
     private Mode loggedMode = Mode.CAMP;
-    private boolean retreating;
-    // the retreat stall watch: when the idle retreat started (or last gained hp), what hp was last tick, and whether we
-    // gave up waiting. MIN_VALUE is not watching
-    private long retreatIdleSince = Long.MIN_VALUE;
+    private boolean running;
+    // the combat run end we already took a heal wait from, so one run arms it once
+    private long armedFromRun = Long.MIN_VALUE;
+    // the run stall watch: when the idle run started (or last gained hp), what hp was last tick, and whether we gave up
+    // waiting. MIN_VALUE is not watching
+    private long runIdleSince = Long.MIN_VALUE;
     private float lastHealth = Float.NaN;
-    private boolean retreatGaveUp;
+    private boolean runGaveUp;
+    // the blaze or skeleton whose projectile hit us last, and when. a run with that thrower out of the crowd lists used to stop and
+    // stand still in its line of fire
+    private DamageSource shotSeen;
+    private Mob shooter;
+    private long shotAt = Long.MIN_VALUE / 2;
+    // blazes with a line on us, and blazes we could walk under and hit, as of the last scan
     private final List<Blaze> threats = new ArrayList<>();
-    private int reachable;
-    // blazes worth walking to, nearest first, and every live blaze within MAX_CHASE_DISTANCE (that one is just for the hud)
-    private final List<Hunt> huntable = new ArrayList<>();
+    private final List<Blaze> candidates = new ArrayList<>();
     private int around;
-    // game time a blaze last had eyes on us. MIN_VALUE is never
-    private long lastThreatTick = Long.MIN_VALUE;
-    // the blaze we are walking toward and where we are walking. sticky so two similar blazes do not have us pacing
-    private Blaze huntTarget;
-    private BlockPos huntGoal;
-    private long huntSince;
-    private long lastHuntTick = Long.MIN_VALUE;
-    // blazes we walked at for too long, by entity id and when. skipped for BAD_SPOT_TICKS, same idea as badSpots
-    private final Map<Integer, Long> skippedHunts = new HashMap<>();
+    // the one blaze we are after. it stays ours until it dies, goes away or sits out of reach for a while, so two similar
+    // blazes can never have us changing our mind
+    private Blaze target;
+    private boolean targetTracked;
+    private boolean targetInReach;
+    // the target sits by a wither skeleton pack as of the last scan, so it is dropped
+    private boolean packDrop;
+    // a pack within PACK_PLAYER_RADIUS of us (packSize of them, around packCenter) and whether it is also inside the back off radius
+    private boolean packHere;
+    private boolean packClose;
+    private int packSize;
+    private double[] packCenter;
+    private boolean packLogged;
+    // blazes we already said we're skipping for a pack zone, one line each and not one a tick
+    private final java.util.Set<Integer> packSkipLogged = new java.util.HashSet<>();
+    private long outOfReachSince = Long.MIN_VALUE;
+    // the nearest blaze we could actually swing at (a candidate) as of the last scan. one behind a wall or hovering out of reach
+    // is no reason to stay, there is nothing to hit back
+    private double closestCandidate = Double.POSITIVE_INFINITY;
+    private double range = BlazeFightRules.PICK_RANGE;
+    // read off the pathfinder thread. fighting and running never place blocks at our feet or above: pillaring up at a hovering
+    // blaze is how we ended up building next to one
+    private volatile boolean noPlacing;
+    // our feet y as of the last tick, for the height rule in noPlacing(pos)
+    private volatile int floorY = Integer.MIN_VALUE;
 
-    private BlockPos spot;
-    private long spotTick = Long.MIN_VALUE;
-    private boolean spotForRetreat;
-    // the last place we hid. when nothing is shooting we go stand there instead of in the open next to the spawner
-    private BlockPos campSpot;
-    private final Map<BlockPos, Long> badSpots = new HashMap<>();
+    // the rods are in: only blazes close by still matter
+    void disengageOnly() {
+        range = BlazeFightRules.DISENGAGE_RANGE;
+    }
+
+    // fighting and running are the only places that place nothing, anywhere else (the walk to the spawner) may bridge
+    void idle() {
+        noPlacing = false;
+    }
 
     Mode mode() {
         return mode;
     }
 
-    private static final class Reach {
-        long rayTick = Long.MIN_VALUE;
-        boolean clear;
-        // rays in a row that hit something
-        int blocked;
-        boolean reachable;
-        // from the floor under it to the spawner, NaN for no floor or no spawner
-        double fromSpawner = Double.NaN;
+    boolean noPlacing() {
+        return noPlacing;
     }
 
-    // what is under a blaze: the block we would stand on (null for none within the scan), how high it hovers over that,
-    // and whether it is lava instead
-    private record Floor(BlockPos pos, double height, boolean lava) {
+    // the ban by height: below our feet is bridge and traverse territory and stays open, so a bridge we were halfway across
+    // still has a way off. feet level and up (pillar, ascend) is what builds us next to a blaze
+    boolean noPlacing(BlockPos pos) {
+        return placingBanned(noPlacing, pos.getY(), floorY);
     }
 
-    // stand is the spot on top of its floor
-    private record Hunt(Blaze blaze, BlockPos stand) {
+    static boolean placingBanned(boolean noPlacing, int placeY, int floorY) {
+        return noPlacing && placeY >= floorY;
     }
 
-    int huntable() {
-        return huntable.size();
+    // same floor rule as baritone's playerFeet (y + 0.1251). getBlockY drops a block the moment we sink a hair under the top
+    // (slabs, the first tick of a fall) and then the bridge cell the path counted on reads as feet level and gets refused
+    static int floorY(double y) {
+        return Mth.floor(y + 0.1251);
+    }
+
+    // blazes we could hit right now, and every live blaze in range (that one is just for the hud)
+    int reachable() {
+        return candidates.size();
     }
 
     int around() {
         return around;
     }
 
-    BlockPos campSpot() {
-        return campSpot;
+    boolean runGaveUp() {
+        return runGaveUp;
     }
 
-    void forgetCampSpot() {
-        campSpot = null;
-    }
-
-    // the walk back to campSpot is going nowhere. same as a cover spot we could not get to: mark it so the next cover pick
-    // finds a different one, and camp by the spawner until then
-    void campSpotUnreachable() {
-        if (campSpot == null) return;
-        markBad(campSpot);
-        campSpot = null;
-    }
-
-    boolean retreatGaveUp() {
-        return retreatGaveUp;
-    }
-
-    Task tick(AltoClef mod, BlockPos spawner) {
+    Task tick(AltoClef mod) {
         LocalPlayer player = mod.getPlayer();
         long now = mod.getWorld().getGameTime();
-        scan(mod, player, now, spawner);
+        scan(mod, player, now);
+        noteShot(player, now);
+        updateTarget(player, now);
         float health = player.getHealth();
-        // game time can go backwards on a world change, then the old mode is as good as ancient
-        long dwelled = now >= modeSince ? now - modeSince : Long.MAX_VALUE;
-        // same deal for the hide hold, a clock that went backwards means the last look was long ago
-        long sinceThreat = lastThreatTick != Long.MIN_VALUE && now >= lastThreatTick ? now - lastThreatTick : Long.MAX_VALUE;
-        // hp going up is what the retreat waits for, so any rise means it is working again
-        if (health > lastHealth) retreatGaveUp = false;
-        Mode next = BlazeFightRules.decide(health, retreating, retreatGaveUp, threats.size(), reachable, huntable.size(), sinceThreat,
-                mode, dwelled);
-        retreating = next == Mode.RETREAT;
-        if (next != mode) modeSince = now;
+        // hp going up is what the run waits for, so any rise means it is working again
+        if (health > lastHealth) runGaveUp = false;
+        // a run mob defense made also leaves us hurt: wait it out here like our own run, it is the same latch
+        if (!running && mod.getMobDefenseChain() != null) {
+            long runEnd = mod.getMobDefenseChain().lastCombatRunEnd();
+            double blazeDistance = target == null ? Double.POSITIVE_INFINITY : player.distanceTo(target);
+            if (runEnd != armedFromRun && BlazeFightRules.healAfterRun(now, runEnd, health, blazeDistance)) {
+                running = true;
+                armedFromRun = runEnd;
+            }
+        }
+        boolean burning = player.isOnFire() && !player.hasEffect(MobEffects.FIRE_RESISTANCE);
+        boolean withered = player.hasEffect(MobEffects.WITHER);
+        Mode next = BlazeFightRules.decide(health, running, runGaveUp, !threats.isEmpty(), target != null,
+                BlazeFightRules.stillHurting(burning, withered),
+                target != null && closestCandidate <= BlazeFightRules.LATCH_SKIP_BLAZE_RANGE);
+        running = next == Mode.RUN;
         mode = next;
-        watchRetreat(now, health);
+        noPlacing = mode != Mode.CAMP;
+        floorY = floorY(player.getY());
+        watchRun(now, health);
         lastHealth = health;
-        // a real fight starts the next hunt fresh. CAMP does not: a blaze blinking over the lava edge for a tick would
-        // restart the give up clock for ever. COVER does not either, the blaze we walked at seeing us and making us hide is
-        // the hunt loop, clearing here was what kept the give up from ever firing
-        if (mode == Mode.KILL || mode == Mode.RETREAT) huntTarget = null;
-        logChange(health);
+        logChange(mod, health);
+        notePack(mod, now);
         return switch (mode) {
-            case CAMP -> null;
-            case KILL -> new KillEntitiesTask(e -> e instanceof Blaze blaze && fightable(mod, blaze), Blaze.class);
-            case COVER -> cover(mod, now, spawner);
-            case RETREAT -> retreat(mod, now, spawner);
-            case HUNT -> hunt(now);
+            // (a pack on top of us gets a short run. further off they are behind a wall or not coming, the walk goes on and the zone routes round them)
+            case CAMP -> packClose ? new RunAwayFromHostilesTask(BlazeFightRules.PACK_BACKOFF_DISTANCE, true, () -> runCrowd(mod)) : null;
+            case KILL -> new KillEntityTask(target);
+            // never stand still in a run: with no blaze on us the wither skeletons that kept chasing still count, only an empty
+            // crowd (nobody at all) is sitting tight until the food chain and regen are done
+            // (a shot that landed lately keeps the thrower in that crowd, see runCrowd, and a blaze with a line on us from far out
+            // is in it too, see underFireCrowd. out of their sight is where a run gets to stop)
+            case RUN -> {
+                List<Entity> crowd = underFireCrowd(mod);
+                yield crowd.isEmpty() ? null : new RunAwayFromHostilesTask(RUN_DISTANCE, true, () -> underFireCrowd(mod));
+            }
         };
     }
 
-    // an idle retreat (nobody looking, just healing) that has not gained hp in RETREAT_GIVE_UP_TICKS gives up. runs after
-    // decide, the flag is read by the next one
-    private void watchRetreat(long now, float health) {
-        boolean rose = health > lastHealth;
-        boolean idle = mode == Mode.RETREAT && threats.isEmpty();
-        boolean stalled = false;
-        if (!idle || rose || now < retreatIdleSince) {
-            retreatIdleSince = idle ? now : Long.MIN_VALUE;
-        } else {
-            if (retreatIdleSince == Long.MIN_VALUE) retreatIdleSince = now;
-            stalled = BlazeFightRules.retreatStalled(now - retreatIdleSince);
+    // one line and one zone per time the pack check trips, not per tick. the zone is what the next spawner walk routes round
+    private void notePack(AltoClef mod, long now) {
+        if (!packHere) {
+            packLogged = false;
+            return;
         }
-        retreatGaveUp = BlazeFightRules.retreatGaveUpNext(retreatGaveUp, mode == Mode.RETREAT, rose, stalled);
+        if (packLogged) return;
+        packLogged = true;
+        if (packCenter != null) RunZones.INSTANCE.add(packCenter[0], packCenter[1], now, RunZones.PACK_RADIUS);
+        Vec3 at = mod.getPlayer().position();
+        Debug.logInternal("pack: " + packSize + " wither skeletons within " + (int) BlazeFightRules.PACK_PLAYER_RADIUS + " at "
+                + Math.round(at.x) + "," + Math.round(at.y) + "," + Math.round(at.z)
+                + (packCenter != null ? ", middle " + Math.round(packCenter[0]) + "," + Math.round(packCenter[1]) : "")
+                + ", " + (packClose ? "backing off" : "walking on"));
     }
 
-    private void logChange(float health) {
+    // projectile hits, every tick: the game hands a fresh source object per hit
+    private void noteShot(LocalPlayer player, long now) {
+        DamageSource source = player.getLastDamageSource();
+        if (source == null || source == shotSeen) return;
+        shotSeen = source;
+        if (source.getDirectEntity() instanceof Projectile && source.getEntity() instanceof Mob mob
+                && RecoverHold.rerunSource(BuiltInRegistries.ENTITY_TYPE.getKey(mob.getType()).getPath())) {
+            shooter = mob;
+            shotAt = now;
+        }
+    }
+
+    // blazes close enough to matter plus whatever else is after us
+    private List<Entity> runCrowd(AltoClef mod) {
+        List<Entity> blazes = new ArrayList<>(threats);
+        List<Entity> others = new ArrayList<>();
+        // the thing that shot us lately is still after us even when it is out of the lists below (past 20, or not angry on paper)
+        if (shooter != null && shooter.isAlive() && BlazeFightRules.shotLately(mod.getWorld().getGameTime(), shotAt)
+                && !blazes.contains(shooter)) {
+            others.add(shooter);
+        }
+        try {
+            LocalPlayer player = mod.getPlayer();
+            for (Blaze blaze : mod.getEntityTracker().getTrackedEntities(Blaze.class)) {
+                if (blaze.isAlive() && player.distanceTo(blaze) <= BlazeFightRules.SIGHT_RANGE && !blazes.contains(blaze)) blazes.add(blaze);
+            }
+            for (Entity hostile : mod.getEntityTracker().getHostiles()) {
+                if (hostile instanceof Blaze || !hostile.isAlive() || player.distanceTo(hostile) > RUN_CROWD_RADIUS) continue;
+                if (EntityHelper.isAngryAtPlayer(mod, hostile)) others.add(hostile);
+            }
+            // the hostile list only holds the ones that noticed us, a pack that has not is still a place not to run to
+            for (WitherSkeleton skeleton : mod.getEntityTracker().getTrackedEntities(WitherSkeleton.class)) {
+                if (skeleton.isAlive() && player.distanceTo(skeleton) <= RUN_CROWD_RADIUS && !others.contains(skeleton)) others.add(skeleton);
+            }
+        } catch (java.util.ConcurrentModificationException ignored) {
+            // the tracker rebuilds on another thread sometimes, we get the crowd again next tick
+        }
+        return merge(blazes, others);
+    }
+
+    // the run's crowd: runCrowd plus every blaze that can shoot us from further out. waiting to be hit first is too late, the
+    // fight doesn't even hear about a hit while mob defense has the wheel. not in runCrowd itself, the pack back off shares that one
+    private List<Entity> underFireCrowd(AltoClef mod) {
+        List<Entity> crowd = runCrowd(mod);
+        try {
+            LocalPlayer player = mod.getPlayer();
+            for (Blaze blaze : mod.getEntityTracker().getTrackedEntities(Blaze.class)) {
+                // the close ones are in already, so the raycasts are only for the ones between SIGHT_RANGE and FIRE_RANGE
+                if (!blaze.isAlive() || crowd.contains(blaze)) continue;
+                if (BlazeFightRules.inFireRange(player.distanceTo(blaze), LookHelper.seesPlayer(blaze, player, BlazeFightRules.FIRE_RANGE))) crowd.add(blaze);
+            }
+        } catch (java.util.ConcurrentModificationException ignored) {
+            // the tracker rebuilds on another thread sometimes, we get the crowd again next tick
+        }
+        return crowd;
+    }
+
+    // live wither skeletons within radius of a spot. 0 when the tracker is mid rebuild, we ask again next tick
+    static int witherSkeletonsNear(AltoClef mod, Vec3 at, double radius) {
+        int count = 0;
+        try {
+            for (WitherSkeleton skeleton : mod.getEntityTracker().getTrackedEntities(WitherSkeleton.class)) {
+                if (skeleton.isAlive() && skeleton.position().distanceTo(at) <= radius) count++;
+            }
+        } catch (java.util.ConcurrentModificationException ignored) {
+            // the tracker rebuilds on another thread sometimes
+        }
+        return count;
+    }
+
+    // x/z of every live wither skeleton within radius of a spot, same tracker rules as witherSkeletonsNear
+    static List<double[]> witherSkeletonSpots(AltoClef mod, Vec3 at, double radius) {
+        List<double[]> spots = new ArrayList<>();
+        try {
+            for (WitherSkeleton skeleton : mod.getEntityTracker().getTrackedEntities(WitherSkeleton.class)) {
+                if (skeleton.isAlive() && skeleton.position().distanceTo(at) <= radius) spots.add(new double[]{skeleton.getX(), skeleton.getZ()});
+            }
+        } catch (java.util.ConcurrentModificationException ignored) {
+            // the tracker rebuilds on another thread sometimes
+        }
+        return spots;
+    }
+
+    static <T> List<T> merge(List<? extends T> blazes, List<? extends T> others) {
+        List<T> all = new ArrayList<>(blazes);
+        all.addAll(others);
+        return all;
+    }
+
+    // an idle run (nobody looking, just healing) that has not gained hp in RUN_GIVE_UP_TICKS gives up. runs after decide, the
+    // flag is read by the next one
+    private void watchRun(long now, float health) {
+        boolean rose = health > lastHealth;
+        boolean idle = mode == Mode.RUN && threats.isEmpty();
+        boolean stalled = false;
+        if (!idle || rose || now < runIdleSince) {
+            runIdleSince = idle ? now : Long.MIN_VALUE;
+        } else {
+            if (runIdleSince == Long.MIN_VALUE) runIdleSince = now;
+            stalled = BlazeFightRules.runStalled(now - runIdleSince);
+        }
+        runGaveUp = BlazeFightRules.runGaveUpNext(runGaveUp, mode == Mode.RUN, rose, stalled);
+    }
+
+    // where the run starts and who is in it, so a run into unseen skeletons can be told from a run into nothing
+    private String runDetail(AltoClef mod, float health) {
+        LocalPlayer player = mod.getPlayer();
+        StringBuilder crowd = new StringBuilder();
+        for (Entity e : underFireCrowd(mod)) {
+            if (crowd.length() > 0) crowd.append(", ");
+            crowd.append(BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).getPath()).append(' ').append(Math.round(player.distanceTo(e)));
+        }
+        return "rods: running at " + String.format(java.util.Locale.ROOT, "%.1f", health) + " hp from " + player.blockPosition().toShortString()
+                + ", " + RUN_DISTANCE + " block run, crowd [" + crowd + "], burning " + player.isOnFire()
+                + ", wither " + player.hasEffect(MobEffects.WITHER);
+    }
+
+    private void logChange(AltoClef mod, float health) {
         if (mode == loggedMode) return;
         loggedMode = mode;
         switch (mode) {
-            case KILL -> Debug.logInternal("rods: going after a blaze (" + reachable + " in reach)");
-            case COVER -> Debug.logInternal("rods: taking cover from " + plural(threats.size()));
-            case RETREAT -> Debug.logInternal("rods: retreating at " + (int) health + " hp");
+            case KILL -> Debug.logInternal("rods: going after a blaze (" + candidates.size() + " in reach)");
+            case RUN -> Debug.logInternal(runDetail(mod, health));
             case CAMP -> Debug.logInternal("rods: all quiet, back to camping");
-            case HUNT -> Debug.logInternal("rods: " + plural(huntable.size()) + " about and none can see us, going to say hi");
         }
-    }
-
-    private static String plural(int blazes) {
-        return blazes + (blazes == 1 ? " blaze" : " blazes");
     }
 
     // ---- what is out there
 
-    private void scan(AltoClef mod, LocalPlayer player, long now, BlockPos spawner) {
-        threats.clear();
-        reachable = 0;
-        huntable.clear();
-        around = 0;
-        skippedHunts.values().removeIf(when -> now < when || now - when > BAD_SPOT_TICKS);
+    private void scan(AltoClef mod, LocalPlayer player, long now) {
         List<Blaze> blazes;
         try {
             blazes = new ArrayList<>(mod.getEntityTracker().getTrackedEntities(Blaze.class));
@@ -218,54 +331,120 @@ final class BlazeFight {
             // the tracker rebuilds on another thread sometimes, one tick of stale blazes is fine
             return;
         }
-        Set<Integer> seen = new HashSet<>();
+        threats.clear();
+        candidates.clear();
+        packDrop = false;
+        // (the same pack check as for a blaze below, asked where we stand: the closet is the thing, not the blaze over it)
+        List<double[]> nearUs = witherSkeletonSpots(mod, player.position(), BlazeFightRules.PACK_PLAYER_RADIUS);
+        packHere = BlazeFightRules.packNear(nearUs.size());
+        packSize = nearUs.size();
+        packCenter = packHere ? BlazeFightRules.packCenter(nearUs) : null;
+        // (once the back off starts it runs until the pack is out of PACK_PLAYER_RADIUS too, else it stops at 8.1 blocks with them still on top of us)
+        packClose = packHere && (packClose || BlazeFightRules.packNear(witherSkeletonsNear(mod, player.position(), BlazeFightRules.PACK_BACKOFF_RADIUS)));
+        around = 0;
+        closestCandidate = Double.POSITIVE_INFINITY;
+        targetTracked = false;
+        targetInReach = false;
         for (Blaze blaze : blazes) {
             if (!blaze.isAlive()) continue;
             double distance = player.distanceTo(blaze);
-            if (distance > BlazeFightRules.MAX_CHASE_DISTANCE) continue;
-            around++;
-            seen.add(blaze.getId());
-            Floor floor = floorUnder(mod.getWorld(), blaze);
-            BlockPos stand = floor.pos() == null ? null : floor.pos().above();
-            double fromSpawner = spawner == null || stand == null ? Double.NaN : Math.sqrt(stand.distSqr(spawner));
-            updateReach(mod, blaze, floor, distance, fromSpawner, now);
-            if (fightable(mod, blaze)) reachable++;
+            boolean inReach = false;
+            // a blaze hovering over a wither skeleton pack is theirs, not ours
+            // the one we are already after is checked at any distance, so it can't drift out of pick range and keep us walking at a pack
+            boolean packed = packHere || ((distance <= range || blaze == target)
+                    && BlazeFightRules.packNear(witherSkeletonsNear(mod, blaze.position(), BlazeFightRules.PACK_BLAZE_RADIUS)));
+            // a pack we already met is still there when one of them walks out of tracking, the zone remembers it for us
+            packed |= RunZones.INSTANCE.covers(blaze.getX(), blaze.getZ(), now);
+            // and a ring past a floor zone, which covers leaves out. the pack's edge is a few blocks past the zone's, and a chase
+            // ends wherever the blaze is
+            double[] floorPack = RunZones.INSTANCE.floorZoneByBlaze(blaze.getX(), blaze.getY(), blaze.getZ(), now);
+            if (floorPack != null) {
+                packed = true;
+                logPackSkip(blaze, floorPack);
+            }
+            if (packed && blaze == target) packDrop = true;
+            if (distance <= range && !packed) {
+                around++;
+                Floor floor = floorUnder(mod.getWorld(), blaze);
+                inReach = BlazeFightRules.isReachable(floor.height(), floor.lava(), distance, range, blaze == target)
+                        && mod.getEntityTracker().isEntityReachable(blaze);
+                if (inReach) {
+                    candidates.add(blaze);
+                    closestCandidate = Math.min(closestCandidate, distance);
+                }
+            }
+            if (blaze == target) {
+                targetTracked = true;
+                targetInReach = inReach;
+            }
             // raycasts only for the ones that could actually hit us from where they are
             if (distance <= BlazeFightRules.SIGHT_RANGE && LookHelper.seesPlayer(blaze, player, BlazeFightRules.SIGHT_RANGE)) {
                 threats.add(blaze);
             }
-            boolean banned = !mod.getEntityTracker().isEntityReachable(blaze) || skippedHunts.containsKey(blaze.getId());
-            if (BlazeFightRules.isHuntable(stand != null, floor.lava(), distance, banned, fromSpawner)) {
-                huntable.add(new Hunt(blaze, stand));
-            }
         }
-        // forget blazes that died or left, the ids get reused
-        reach.keySet().retainAll(seen);
-        threats.sort(Comparator.comparingDouble(player::distanceToSqr));
-        huntable.sort(Comparator.comparingDouble(h -> player.distanceToSqr(h.blaze())));
-        if (!threats.isEmpty()) lastThreatTick = now;
+        // (a long camp sees a lot of blazes come and go, only the ones still about need remembering)
+        packSkipLogged.removeIf(id -> blazes.stream().noneMatch(b -> b.getId() == id && b.isAlive()));
     }
 
-    // the one "can we go hit it" for both the reachable count and the kill task's picker. the picker reads what the scan
-    // worked out this tick instead of redoing it, the sticky memory only moves once per scan
-    private boolean fightable(AltoClef mod, Blaze blaze) {
-        Reach r = reach.get(blaze.getId());
-        if (r == null) return false;
-        return BlazeFightRules.isFightable(r.reachable, !mod.getEntityTracker().isEntityReachable(blaze), r.fromSpawner);
+    private void logPackSkip(Blaze blaze, double[] zone) {
+        if (!packSkipLogged.add(blaze.getId())) return;
+        Debug.logInternal("rods: skipping the blaze at " + blaze.blockPosition().toShortString() + ", "
+                + Math.round(Math.hypot(blaze.getX() - zone[0], blaze.getZ() - zone[2])) + " from the pack zone at "
+                + Math.round(zone[0]) + "," + Math.round(zone[1]) + "," + Math.round(zone[2]));
     }
 
-    private void updateReach(AltoClef mod, Blaze blaze, Floor floor, double distance, double fromSpawner, long now) {
-        Reach r = reach.computeIfAbsent(blaze.getId(), id -> new Reach());
-        r.fromSpawner = fromSpawner;
-        double ceiling = r.reachable ? BlazeFightRules.STAY_REACHABLE_HEIGHT : BlazeFightRules.MAX_REACHABLE_HEIGHT;
-        // cheap rejects first, the ray is the only part that costs anything
-        if (floor.lava() || distance > BlazeFightRules.MAX_CHASE_DISTANCE || floor.height() > ceiling) {
-            r.reachable = false;
-            r.blocked = 0;
+    // keep the blaze we have until it is dead, gone or has been out of reach a while, then take the next (BlazeFightRules.pick).
+    // the one exception is a clearly more hurt one biting us, see switchTo
+    private void updateTarget(LocalPlayer player, long now) {
+        if (target != null) {
+            // a clock that went backwards (new world) starts the out of reach count over
+            if (targetInReach || now < outOfReachSince) {
+                outOfReachSince = targetInReach ? Long.MIN_VALUE : now;
+            } else if (outOfReachSince == Long.MIN_VALUE) {
+                outOfReachSince = now;
+            }
+            long outFor = outOfReachSince == Long.MIN_VALUE ? 0 : now - outOfReachSince;
+            if (packDrop || !BlazeFightRules.keepTarget(target.isAlive(), targetTracked, outFor)) target = null;
+        }
+        if (target != null) {
+            switchToHurt(player);
             return;
         }
-        meleeLine(mod, blaze, r, now);
-        r.reachable = BlazeFightRules.reachableNow(r.reachable, floor.height(), floor.lava(), distance, r.clear, r.blocked);
+        outOfReachSince = Long.MIN_VALUE;
+        double[][] seen = new double[candidates.size()][];
+        for (int i = 0; i < seen.length; i++) {
+            Blaze blaze = candidates.get(i);
+            seen[i] = new double[]{player.distanceTo(blaze), blaze.getHealth()};
+        }
+        int pick = BlazeFightRules.pick(seen);
+        target = pick < 0 ? null : candidates.get(pick);
+        targetTracked = target != null;
+        targetInReach = target != null;
+    }
+
+    // a hurt blaze in swinging range beats the fresh one we are on: finishing it is one less thing hitting us
+    private void switchToHurt(LocalPlayer player) {
+        Blaze hurt = null;
+        for (Blaze blaze : candidates) {
+            if (blaze == target || !BlazeFightRules.switchTo(target.getHealth(), player.distanceTo(blaze), blaze.getHealth())) continue;
+            if (hurt == null || blaze.getHealth() < hurt.getHealth()) hurt = blaze;
+        }
+        if (hurt == null) return;
+        Debug.logInternal("rods: switching to the hurt blaze #" + hurt.getId() + " (" + Math.round(hurt.getHealth()) + " hp, "
+                + String.format(java.util.Locale.ROOT, "%.1f", player.distanceTo(hurt)) + " away) from #" + target.getId()
+                + " (" + Math.round(target.getHealth()) + " hp)");
+        target = hurt;
+        targetTracked = true;
+        targetInReach = true;
+        outOfReachSince = Long.MIN_VALUE;
+    }
+
+    private List<Entity> threatEntities() {
+        return new ArrayList<>(threats);
+    }
+
+    // what is under a blaze: how high it hovers over the block we would stand on, and whether it is lava instead
+    private record Floor(double height, boolean lava) {
     }
 
     // walk straight down from the blaze to whatever it is hovering over. lava is a no, a floor is how high it is
@@ -274,208 +453,12 @@ final class BlazeFight {
         for (int i = 0; i <= 8; i++) {
             BlockPos check = at.below(i);
             BlockState state = level.getBlockState(check);
-            if (state.is(Blocks.LAVA)) return new Floor(null, Double.POSITIVE_INFINITY, true);
+            if (state.is(Blocks.LAVA)) return new Floor(Double.POSITIVE_INFINITY, true);
             if (!state.getCollisionShape(level, check).isEmpty()) {
                 // fences and slabs and stairs are not a full block, use the actual top of the thing
-                double height = blaze.getY() - (check.getY() + state.getCollisionShape(level, check).max(Direction.Axis.Y));
-                return new Floor(check.immutable(), height, false);
+                return new Floor(blaze.getY() - (check.getY() + state.getCollisionShape(level, check).max(Direction.Axis.Y)), false);
             }
         }
-        return new Floor(null, Double.POSITIVE_INFINITY, false);
-    }
-
-    // collision shapes, not visual ones: a nether brick fence is see through and swing proof. cached a few ticks per blaze,
-    // and only a fresh ray moves the blocked streak, a cached answer is not a second opinion
-    private static void meleeLine(AltoClef mod, Blaze blaze, Reach r, long now) {
-        if (r.rayTick != Long.MIN_VALUE && now >= r.rayTick && now - r.rayTick < LINE_EVERY) return;
-        LocalPlayer player = mod.getPlayer();
-        r.rayTick = now;
-        r.clear = !clipped(mod.getWorld(), player, player.getEyePosition(), blaze.getBoundingBox().getCenter());
-        r.blocked = r.clear ? 0 : Math.min(r.blocked + 1, BlazeFightRules.BLOCKED_CHECKS_TO_DROP);
-    }
-
-    // the nearest one that is winding up a volley, that is the one the shield goes toward
-    Blaze shieldTarget() {
-        for (Blaze blaze : threats) {
-            if (blaze.isOnFire()) return blaze;
-        }
-        return null;
-    }
-
-    private List<Entity> threatEntities() {
-        return new ArrayList<>(threats);
-    }
-
-    // ---- what to do about it
-
-    private Task cover(AltoClef mod, long now, BlockPos spawner) {
-        BlockPos pick = chooseSpot(mod, now, spawner, false);
-        // no spot at all is mostly us being out past the spawner (a run, a chase), and the candidates are only ever by it
-        if (pick == null) return noCover(mod, now, spawner);
-        campSpot = pick;
-        return new BlazeCoverTask(pick, true, this::shieldTarget, this::markBad);
-    }
-
-    // campSpot is only written for the shield in place, our own block out past the spawner is not somewhere to come back to
-    private Task noCover(AltoClef mod, long now, BlockPos spawner) {
-        BlockPos feet = mod.getPlayer().blockPosition();
-        // the same measure GoalNear finishes on, so "near" here and "arrived" there agree
-        boolean near = spawner != null && feet.distSqr(spawner) <= BACK_TO_SPAWNER_RANGE * BACK_TO_SPAWNER_RANGE;
-        return switch (BlazeFightRules.noCoverSpot(spawner != null, near, mod.getPlayer().getHealth())) {
-            case BACK_TO_SPAWNER -> new GetWithinRangeOfBlockTask(spawner, BACK_TO_SPAWNER_RANGE);
-            case SHIELD_HERE -> {
-                campSpot = feet;
-                yield new BlazeCoverTask(feet, true, this::shieldTarget, this::markBad);
-            }
-            case RETREAT -> retreat(mod, now, spawner);
-        };
-    }
-
-    private Task retreat(AltoClef mod, long now, BlockPos spawner) {
-        // nothing is looking at us, so this is just sitting tight until the food chain and regen are done
-        if (threats.isEmpty()) return null;
-        BlockPos pick = chooseSpot(mod, now, spawner, true);
-        if (pick != null) {
-            return new BlazeCoverTask(pick, false, this::shieldTarget, this::markBad);
-        }
-        // nowhere nearby hides us from all of them. run from them, the threat list is who we mean (not just the charged ones)
-        return new RunAwayFromHostilesTask(RUN_DISTANCE, true, this::threatEntities);
-    }
-
-    // walk to the floor under a blaze, not the blaze: one hovering five up has no standing spot in a follow goal, so the
-    // path pillars or fails and the tracker bans it. the mode is re-decided every tick, so the walk ends the moment one
-    // sees us (COVER) or gets in reach (KILL)
-    private Task hunt(long now) {
-        // a long break with nothing worth the walk is a fresh start too, the old clock is not this hunt's fault. a cover
-        // break is not long, see huntBreakIsFreshStart
-        boolean longBreak = lastHuntTick == Long.MIN_VALUE || now < lastHuntTick
-                || BlazeFightRules.huntBreakIsFreshStart(now - lastHuntTick);
-        if (longBreak) huntTarget = null;
-        lastHuntTick = now;
-        if (huntTarget != null && BlazeFightRules.huntTakingTooLong(now >= huntSince ? now - huntSince : 0)) {
-            skippedHunts.put(huntTarget.getId(), now);
-            Blaze gone = huntTarget;
-            huntable.removeIf(h -> h.blaze() == gone);
-            huntTarget = null;
-        }
-        // that was the only one, sit tight this tick and the next scan says camp
-        if (huntable.isEmpty()) return null;
-        Hunt pick = null;
-        for (Hunt h : huntable) {
-            if (h.blaze() == huntTarget) {
-                pick = h;
-                break;
-            }
-        }
-        boolean changed = pick == null;
-        if (changed) {
-            pick = huntable.get(0);
-            huntSince = now;
-        }
-        double drift = huntGoal == null ? Double.POSITIVE_INFINITY : Math.sqrt(pick.stand().distSqr(huntGoal));
-        if (BlazeFightRules.needsNewHuntGoal(changed, drift)) {
-            huntTarget = pick.blaze();
-            huntGoal = pick.stand();
-        }
-        return new GetWithinRangeOfBlockTask(huntGoal, HUNT_RANGE);
-    }
-
-    private void markBad(BlockPos bad) {
-        badSpots.put(bad.immutable(), mod().getWorld().getGameTime());
-        spotTick = Long.MIN_VALUE;
-    }
-
-    private AltoClef mod() {
-        return AltoClef.getInstance();
-    }
-
-    private boolean isBad(BlockPos pos, long now) {
-        Long when = badSpots.get(pos);
-        if (when == null) return false;
-        if (now - when > BAD_SPOT_TICKS) {
-            badSpots.remove(pos);
-            return false;
-        }
-        return true;
-    }
-
-    // a cover spot: somewhere nearby to stand that hides us from the blazes. covering picks the spot that hides the most of
-    // them (and stays close to the spawner, that is where the rods come from), retreating needs one that hides us from all
-    // of them and takes the nearest. null means nothing nearby does that
-    private BlockPos chooseSpot(AltoClef mod, long now, BlockPos spawner, boolean forRetreat) {
-        if (spotTick != Long.MIN_VALUE && now >= spotTick && now - spotTick < SPOT_EVERY && spotForRetreat == forRetreat) {
-            return spot;
-        }
-        spotTick = now;
-        spotForRetreat = forRetreat;
-        List<Blaze> shooters = threats.size() > MAX_SHOOTERS ? threats.subList(0, MAX_SHOOTERS) : threats;
-        BlockPos best = search(mod, now, spawner, forRetreat ? RETREAT_RADIUS : COVER_RADIUS, shooters, forRetreat);
-        if (best == null && forRetreat) {
-            best = search(mod, now, spawner, RETREAT_RADIUS_WIDE, shooters, true);
-        }
-        spot = best;
-        return best;
-    }
-
-    private BlockPos search(AltoClef mod, long now, BlockPos spawner, int radius, List<Blaze> shooters, boolean needAll) {
-        LocalPlayer player = mod.getPlayer();
-        Level level = mod.getWorld();
-        BlockPos origin = player.blockPosition();
-        List<BlockPos> candidates = new ArrayList<>();
-        for (int dy = -2; dy <= 1; dy++) {
-            for (int dx = -radius; dx <= radius; dx++) {
-                for (int dz = -radius; dz <= radius; dz++) {
-                    BlockPos pos = origin.offset(dx, dy, dz);
-                    if (spawner != null && pos.distSqr(spawner) > SPOT_NEAR_SPAWNER_SQ) continue;
-                    if (isBad(pos, now) || !standable(level, pos)) continue;
-                    candidates.add(pos);
-                }
-            }
-        }
-        candidates.sort(Comparator.comparingDouble(origin::distSqr));
-        if (candidates.size() > MAX_CANDIDATES) candidates = candidates.subList(0, MAX_CANDIDATES);
-
-        BlockPos best = null;
-        double bestScore = Double.NEGATIVE_INFINITY;
-        for (BlockPos pos : candidates) {
-            int blocked = countBlocked(player, level, pos, shooters);
-            if (needAll && blocked < shooters.size()) continue;
-            double score = blocked * 100 - Math.sqrt(origin.distSqr(pos)) * 2;
-            // the rods come from the spawner, so while we are just covering do not wander off from it
-            if (!needAll && spawner != null) score -= Math.sqrt(pos.distSqr(spawner)) * 0.5;
-            if (pos.equals(spot)) score += STAY_BONUS;
-            if (score > bestScore) {
-                bestScore = score;
-                best = pos;
-            }
-        }
-        return best;
-    }
-
-    // blazes that cannot see a bot standing here. same two rays the blaze's own sight check uses (eye and a bit lower)
-    private static int countBlocked(LocalPlayer player, Level level, BlockPos pos, List<Blaze> shooters) {
-        Vec3 eye = new Vec3(pos.getX() + 0.5, pos.getY() + 1.62, pos.getZ() + 0.5);
-        Vec3 low = new Vec3(pos.getX() + 0.5, pos.getY() + 0.62, pos.getZ() + 0.5);
-        int blocked = 0;
-        for (Blaze blaze : shooters) {
-            Vec3 from = blaze.getEyePosition();
-            if (clipped(level, player, from, eye) && clipped(level, player, from, low)) blocked++;
-        }
-        return blocked;
-    }
-
-    private static boolean clipped(Level level, LocalPlayer player, Vec3 from, Vec3 to) {
-        return level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player)).getType() != HitResult.Type.MISS;
-    }
-
-    // solid top to stand on that is not magma, and two blocks of nothing (no fire, no lava) for us to stand in
-    private static boolean standable(Level level, BlockPos feet) {
-        BlockPos floor = feet.below();
-        BlockState ground = level.getBlockState(floor);
-        if (!ground.isFaceSturdy(level, floor, Direction.UP) || ground.is(Blocks.MAGMA_BLOCK)) return false;
-        BlockState body = level.getBlockState(feet);
-        BlockState head = level.getBlockState(feet.above());
-        return body.getCollisionShape(level, feet).isEmpty() && head.getCollisionShape(level, feet.above()).isEmpty()
-                && body.getFluidState().isEmpty() && head.getFluidState().isEmpty() && !body.is(Blocks.FIRE) && !body.is(Blocks.SOUL_FIRE);
+        return new Floor(Double.POSITIVE_INFINITY, false);
     }
 }

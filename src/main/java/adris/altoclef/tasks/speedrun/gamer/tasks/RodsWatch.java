@@ -36,9 +36,15 @@ public final class RodsWatch {
         return update(now, rods, camping, false);
     }
 
+    public Verdict update(double now, int rods, boolean camping, boolean atSpawner) {
+        return update(now, rods, camping, atSpawner, true);
+    }
+
     // the camp timer alone misses a spawner whose blazes keep us busy (hiding, walking out to them) and never die, that
     // is never "camping". so a second, longer timer runs the whole time we have a spawner, whatever we are doing at it
-    public Verdict update(double now, int rods, boolean camping, boolean atSpawner) {
+    // budgetApplies off skips the budget and only the budget: if the phase just ignored the verdict, GIVE_UP_RODS would
+    // return first every tick and the dry and camp clocks would be dead for good
+    public Verdict update(double now, int rods, boolean camping, boolean atSpawner, boolean budgetApplies) {
         if (Double.isNaN(startedAt)) {
             startedAt = now;
             lastGain = now;
@@ -51,7 +57,7 @@ public final class RodsWatch {
         if (atSpawner && Double.isNaN(spawnerSince)) {
             spawnerSince = now;
         }
-        if (now - startedAt >= budgetSeconds) {
+        if (budgetApplies && now - startedAt >= budgetSeconds) {
             return Verdict.GIVE_UP_RODS;
         }
         if (atSpawner && now - Math.max(spawnerSince, lastGain) >= drySeconds) {
@@ -65,6 +71,20 @@ public final class RodsWatch {
             campSince = now;
         }
         return now - Math.max(campSince, lastGain) >= campSeconds ? Verdict.GIVE_UP_SPAWNER : Verdict.KEEP_GOING;
+    }
+
+    // time spent on a food trip does not count against the budget. only the budget moves: the dry and camp timers exist for
+    // blazes that keep us busy, and a gap in the fighting still counts toward those
+    public void pause(double seconds) {
+        if (!Double.isNaN(startedAt) && seconds > 0) {
+            startedAt += seconds;
+        }
+    }
+
+    // a spawner we cannot get to was banned on its own. another one known = go there, the fortress it sits in is not the
+    // spawner's fault. none = the whole fortress goes, nothing else is left to try in it
+    public static Verdict afterNoWay(boolean otherSpawnerKnown) {
+        return otherSpawnerKnown ? Verdict.KEEP_GOING : Verdict.GIVE_UP_SPAWNER;
     }
 
     // the task dropped its spawner and picked another by itself, the new one gets its own dry clock

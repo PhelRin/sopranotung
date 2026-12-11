@@ -160,6 +160,19 @@ public class ApproachRulesTest {
     }
 
     @Test
+    public void underFireInReachSwingsRightAwayButNotWhileEatingOrOnARim() {
+        boolean waited = ApproachRules.swingWaited(false, true, false);
+        assertTrue(waited);
+        assertEquals(Plan.SWING_NOW, ApproachRules.plan(false, true, true, true, false, true, waited, ApproachRules.Policy.KILL));
+        // eating or the bucket has the gates shut: it stands, hurt or not
+        assertEquals(Plan.WAIT, ApproachRules.plan(false, true, true, true, false, true, waited, ApproachRules.Policy.KILL_GATED));
+        // a rim has its own way off, and no fire means the stand clock decides as before
+        assertFalse(ApproachRules.swingWaited(false, true, true));
+        assertFalse(ApproachRules.swingWaited(false, false, false));
+        assertTrue(ApproachRules.swingWaited(true, false, true));
+    }
+
+    @Test
     public void aKillTaskNeverShufflesOffAMobInReachAndEatingIsNotForcedThrough() {
         for (boolean tooClose : new boolean[]{false, true}) {
             for (boolean safe : new boolean[]{false, true}) {
@@ -217,5 +230,51 @@ public class ApproachRulesTest {
         assertFalse(ApproachRules.wanderWhenNoTarget(false, false));
         assertTrue(ApproachRules.wanderWhenNoTarget(true, false));
         assertTrue(ApproachRules.wanderWhenNoTarget(true, true));
+    }
+
+    // an enderman teleports onto us, so the walk after it is a path to wherever it just was
+    @Test
+    public void anEndermanOutOfReachIsWaitedForNotApproached() {
+        for (ApproachRules.Policy policy : ApproachRules.Policy.values()) {
+            // out of reach, no shot: the old rules walk in
+            assertEquals(Plan.APPROACH, ApproachRules.plan(false, false, false, true, true, false, false, policy, false));
+            assertEquals(Plan.WAIT, ApproachRules.plan(false, false, false, true, true, false, false, policy, true));
+            // a walk that is already going is let go of too
+            assertEquals(Plan.WAIT, ApproachRules.plan(true, false, false, true, true, false, false, policy, true));
+            // and the same standing when baritone is mid step
+            assertEquals(Plan.WAIT, ApproachRules.plan(false, false, false, true, false, false, false, policy, true));
+            // in reach with no clear shot it is the old rules' business, a new angle
+            assertEquals(ApproachRules.plan(false, true, false, true, true, false, false, policy),
+                    ApproachRules.plan(false, true, false, true, true, false, false, policy, true));
+        }
+    }
+
+    // in reach with a shot an angry enderman is hit right away, no waiting on a hop, a path step or the walk
+    @Test
+    public void anEndermanInReachIsSwungAtFirst() {
+        assertEquals(Plan.SWING_NOW, ApproachRules.plan(false, true, true, true, true, false, false, ApproachRules.Policy.KILL, true));
+        assertEquals(Plan.SWING_NOW, ApproachRules.plan(false, true, true, true, true, false, true, ApproachRules.Policy.KILL, true));
+        assertEquals(Plan.SWING_NOW, ApproachRules.plan(true, true, true, false, true, false, false, ApproachRules.Policy.KILL, true));
+        // baritone mid step
+        assertEquals(Plan.SWING_NOW, ApproachRules.plan(false, true, true, true, false, false, false, ApproachRules.Policy.KILL, true));
+        assertEquals(Plan.SWING_NOW, ApproachRules.plan(true, true, true, true, false, true, false, ApproachRules.Policy.KILL, true));
+    }
+
+    @Test
+    public void aGatedKillStillWaitsOnAnEnderman() {
+        // eating or the bucket: the gates are shut, no forced swing
+        assertEquals(Plan.WAIT, ApproachRules.plan(false, true, true, false, false, false, false, ApproachRules.Policy.KILL_GATED, true));
+        assertEquals(Plan.KEEP_CHILD, ApproachRules.plan(true, true, true, false, false, false, false, ApproachRules.Policy.KILL_GATED, true));
+        // and out of reach it's still let come
+        assertEquals(Plan.WAIT, ApproachRules.plan(false, false, true, true, false, false, false, ApproachRules.Policy.KILL, true));
+    }
+
+    @Test
+    public void anythingElseInReachKeepsTheOldRules() {
+        assertEquals(Plan.INTERACT, ApproachRules.plan(false, true, true, true, true, false, false, ApproachRules.Policy.KILL, false));
+        assertEquals(Plan.KEEP_CHILD, ApproachRules.plan(true, true, true, true, false, false, false, ApproachRules.Policy.KILL, false));
+        assertEquals(Plan.WAIT, ApproachRules.plan(false, true, true, true, false, false, false, ApproachRules.Policy.KILL, false));
+        // not a kill task: comesToUs never gets past the out of reach wait
+        assertEquals(Plan.KEEP_CHILD, ApproachRules.plan(true, true, true, true, false, false, false, ApproachRules.Policy.OTHER, true));
     }
 }

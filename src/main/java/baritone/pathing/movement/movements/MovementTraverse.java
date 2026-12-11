@@ -26,12 +26,15 @@ import baritone.api.utils.Rotation;
 import baritone.api.utils.RotationUtils;
 import baritone.api.utils.VecUtils;
 import baritone.api.utils.input.Input;
+import baritone.pathing.movement.BridgeStallLog;
 import baritone.pathing.movement.CalculationContext;
+import baritone.pathing.movement.CliffAvoidance;
 import baritone.pathing.movement.GodBridge;
 import baritone.pathing.movement.Movement;
 import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.MovementState;
 import baritone.utils.BlockStateInterface;
+import baritone.utils.EdgeSettle;
 import baritone.utils.ExperimentalMovement;
 import com.google.common.collect.ImmutableSet;
 import net.minecraft.core.BlockPos;
@@ -39,12 +42,12 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CarpetBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
-import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.SlabType;
@@ -68,6 +71,19 @@ public class MovementTraverse extends Movement {
 
     private God god = God.UNDECIDED;
     private boolean godClicked;
+    // a movement's src and dest never change, so the lava scan is once per movement and not once per tick
+    private Boolean lavaShore;
+    // what the bridge placer said this tick. nobody acts on it, the falltrace prints it so a slide off a bridge says whether
+    // the block was coming or refused
+    private PlaceResult lastPlace;
+    // the bridge stall bail (bridgeStall): a second of hanging still over a real drop with no block appearing. the bot
+    // sits on the clamp with the timeout counting down, there's nothing to wait for
+    static final int STALL_TICKS = 20;
+    // less than this from where the stall started is standing still, the clamp lets a hundredth or two of creep through
+    static final double STALL_MOVE = 0.03;
+    private int stallTicks;
+    private Vec3 stallAt;
+    private boolean bailedOverDrop;
 
     public MovementTraverse(IBaritone baritone, BetterBlockPos from, BetterBlockPos to) {
         super(baritone, from, to, new BetterBlockPos[]{to.above(), to}, to.below());
@@ -79,6 +95,15 @@ public class MovementTraverse extends Movement {
         wasTheBridgeBlockAlwaysThere = true;
         god = God.UNDECIDED;
         godClicked = false;
+        lavaShore = null;
+        lastPlace = null;
+        stallTicks = 0;
+        stallAt = null;
+        bailedOverDrop = false;
+    }
+
+    public PlaceResult lastPlace() {
+        return lastPlace;
     }
 
     @Override
@@ -128,8 +153,10 @@ public class MovementTraverse extends Movement {
                 if (srcDownBlock == Blocks.SOUL_SAND) {
                     WC += (context.soulSandWalkCost - WALK_ONE_BLOCK_COST) / 2;
                 } else if (context.allowWalkOnMagmaBlocks && srcDownBlock.equals(Blocks.MAGMA_BLOCK)) {
-                    sneaking = true;
-                    WC += (SNEAK_ONE_BLOCK_COST - WALK_ONE_BLOCK_COST) / 2;
+                    if (context.frostWalker == 0) {
+                        sneaking = true;
+                    }
+                    WC += sneaking ? (SNEAK_ONE_BLOCK_COST - WALK_ONE_BLOCK_COST) / 2 : 0;
                 }
             }
             double hardness1 = MovementHelper.getMiningDurationTicks(context, destX, y, destZ, pb1, false);
@@ -219,13 +246,30 @@ public class MovementTraverse extends Movement {
 
     // feet below the cell we're traversing to, the ledge or the next surface cell after we sank. forward into a wall is what
     // triggers the hop
+    // sprinting only ever looked straight ahead, so a hit or a bit of drift beside lava went in sideways. walk those
+    public boolean onLavaShore() {
+        if (lavaShore == null) {
+            lavaShore = ctx.world().dimension() == Level.NETHER
+                    && CliffAvoidance.traverseByLava(CliffAvoidance.of(new BlockStateInterface(ctx)), src.x, src.y, src.z, dest.x, dest.z);
+        }
+        return lavaShore;
+    }
+
     static boolean pushesForwardWhileRising(boolean inLava, int feetY, int destY) {
         return inLava && feetY < destY;
+    }
+
+    // the other way round: bobbing on top of the lava a cell over the dest. idling there is a plan to burn, nothing else
+    // moves a body floating in lava, so keep leaning at the dest and let the lava carry us down onto it
+    static boolean pushesForwardWhileAbove(boolean inLava, int feetY, int destY) {
+        return inLava && feetY > destY;
     }
 
     @Override
     public MovementState updateState(MovementState state) {
         super.updateState(state);
+        // per tick: a tick that never got to the placer says so, instead of repeating the last answer
+        lastPlace = null;
         BlockState pb0 = BlockStateInterface.get(ctx, positionsToBreak[0]);
         BlockState pb1 = BlockStateInterface.get(ctx, positionsToBreak[1]);
         if (state.getStatus() != MovementStatus.RUNNING) {
@@ -272,14 +316,14 @@ public class MovementTraverse extends Movement {
 
             return state.setTarget(new MovementState.MovementTarget(new Rotation(yawToDest, pitchToBreak), true))
                     .setInput(Input.MOVE_FORWARD, true)
-                    .setInput(Input.SPRINT, true);
+                    .setInput(Input.SPRINT, !onLavaShore());
         }
 
         Block fd = BlockStateInterface.get(ctx, src.below()).getBlock();
         boolean ladder = MovementHelper.isClimbable(fd);
 
         //sneak may have been set to true in the PREPPING state while mining an adjacent block, but we still want it to be true if the player is about to go on magma
-        state.setInput(Input.SNEAK, Baritone.settings().allowWalkOnMagmaBlocks.value && MovementHelper.steppingOnBlocks(ctx).stream().anyMatch(block -> ctx.world().getBlockState(block).is(Blocks.MAGMA_BLOCK)));
+        state.setInput(Input.SNEAK, Baritone.settings().allowWalkOnMagmaBlocks.value && MovementHelper.steppingOnBlocks(ctx).stream().anyMatch(block -> ctx.world().getBlockState(block).is(Blocks.MAGMA_BLOCK)) && !MovementHelper.hasFrostWalker(ctx));
 
         if (!MovementHelper.openDoors(ctx, state, src, dest)) {
             return state;
@@ -301,13 +345,21 @@ public class MovementTraverse extends Movement {
         BlockPos feet = ctx.playerFeet();
         if (feet.getY() != dest.getY() && !ladder) {
             logDebug("Wrong Y coordinate");
+            // a jump-held bob pops us clear of the lava for a few ticks, isInLava goes false and we used to idle up there
+            // until we sank again. lava in our cell or right under it is still the lava case
+            boolean inLava = ctx.player().isInLava() || (!ctx.player().onGround()
+                    && (MovementHelper.isLava(BlockStateInterface.get(ctx, feet)) || MovementHelper.isLava(BlockStateInterface.get(ctx, feet.below()))));
             if (feet.getY() < dest.getY()) {
-                if (pushesForwardWhileRising(ctx.player().isInLava(), feet.getY(), dest.getY())) {
+                if (pushesForwardWhileRising(inLava, feet.getY(), dest.getY())) {
                     // jump alone just bobs in place at the surface. vanilla hops 0.3 up out of a fluid when we're pressed
                     // against something we could stand on top of, so lean on the wall (water has Movement.update's bob)
                     MovementHelper.moveTowards(ctx, state, dest);
                 }
                 return state.setInput(Input.JUMP, true);
+            }
+            if (!ctx.player().onGround() && pushesForwardWhileAbove(inLava, feet.getY(), dest.getY())) {
+                MovementHelper.moveTowards(ctx, state, dest);
+                return state;
             }
             if (ctx.player().onGround()) {
                 // standing a block above the whole move, usually a path that started from the block under a lip we were
@@ -319,6 +371,9 @@ public class MovementTraverse extends Movement {
         }
 
         if (isTheBridgeBlockThere) {
+            // a block showed up, that is progress
+            stallTicks = 0;
+            stallAt = null;
             if (feet.equals(dest)) {
                 return state.setStatus(MovementStatus.SUCCESS);
             }
@@ -327,7 +382,7 @@ public class MovementTraverse extends Movement {
             }
             Block low = BlockStateInterface.get(ctx, src).getBlock();
             Block high = BlockStateInterface.get(ctx, src.above()).getBlock();
-            if (ctx.player().position().y > src.y + 0.1D && !ctx.player().onGround() && (MovementHelper.isClimbable(low) || MovementHelper.isClimbable(high))) {
+            if (ctx.player().position().y > src.y + 0.1D && !ctx.player().onGround() && !ctx.player().isInWater() && (MovementHelper.isClimbable(low) || MovementHelper.isClimbable(high))) {
                 // hitting W could cause us to climb the ladder instead of going forward
                 // wait until we're on the ground
                 return state;
@@ -335,7 +390,7 @@ public class MovementTraverse extends Movement {
             BlockPos into = dest.subtract(src).offset(dest);
             BlockState intoBelow = BlockStateInterface.get(ctx, into);
             BlockState intoAbove = BlockStateInterface.get(ctx, into.above());
-            if (wasTheBridgeBlockAlwaysThere && (!MovementHelper.isLiquid(ctx, feet) || Baritone.settings().sprintInWater.value) && (!MovementHelper.avoidWalkingInto(intoBelow) || MovementHelper.isWater(intoBelow)) && !MovementHelper.avoidWalkingInto(intoAbove)) {
+            if (wasTheBridgeBlockAlwaysThere && (!MovementHelper.isLiquid(ctx, feet) || Baritone.settings().sprintInWater.value) && (!MovementHelper.avoidWalkingInto(intoBelow) || MovementHelper.isWater(intoBelow)) && !MovementHelper.avoidWalkingInto(intoAbove) && !onLavaShore()) {
                 state.setInput(Input.SPRINT, true);
             }
 
@@ -346,96 +401,140 @@ public class MovementTraverse extends Movement {
             MovementHelper.moveTowards(ctx, state, positionsToBreak[0]);
             return state;
         } else {
-            wasTheBridgeBlockAlwaysThere = false;
-            if (godBridge(state)) {
-                return state;
-            }
-            Block standingOn = BlockStateInterface.get(ctx, feet.below()).getBlock();
-            if (standingOn.equals(Blocks.SOUL_SAND) || standingOn instanceof SlabBlock) { // see issue #118
-                double dist = Math.max(Math.abs(dest.getX() + 0.5 - ctx.player().position().x), Math.abs(dest.getZ() + 0.5 - ctx.player().position().z));
-                if (dist < 0.85) { // 0.5 + 0.3 + epsilon
-                    MovementHelper.moveTowards(ctx, state, dest);
-                    return state.setInput(Input.MOVE_FORWARD, false)
-                            .setInput(Input.MOVE_BACK, true);
-                }
-            }
-            double dist1 = Math.max(Math.abs(ctx.player().position().x - (dest.getX() + 0.5D)), Math.abs(ctx.player().position().z - (dest.getZ() + 0.5D)));
-            PlaceResult p = MovementHelper.attemptToPlaceABlock(state, baritone, dest.below(), false, !Baritone.settings().assumeSafeWalk.value);
-            if ((p == PlaceResult.READY_TO_PLACE || dist1 < 0.6) && !Baritone.settings().assumeSafeWalk.value) {
-                state.setInput(Input.SNEAK, true);
-            }
-            switch (p) {
-                case READY_TO_PLACE: {
-                    if (ctx.player().isCrouching() || Baritone.settings().assumeSafeWalk.value) {
-                        state.setInput(Input.CLICK_RIGHT, true);
-                    }
-                    return state;
-                }
-                case ATTEMPTING: {
-                    if (dist1 > 0.83) {
-                        // might need to go forward a bit
-                        float yaw = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), VecUtils.getBlockPosCenter(dest), ctx.playerRotations()).getYaw();
-                        if (Math.abs(state.getTarget().rotation.getYaw() - yaw) < 0.1) {
-                            // but only if our attempted place is straight ahead
-                            return state.setInput(Input.MOVE_FORWARD, true);
-                        }
-                    } else if (ctx.playerRotations().isReallyCloseTo(state.getTarget().rotation)) {
-                        // well i guess theres something in the way
-                        return state.setInput(Input.CLICK_LEFT, true);
-                    }
-                    return state;
-                }
-                case BLOCKED: {
-                    // something is standing in the cell: no click, no walking forward into the gap. it moves or we give up
-                    // on this movement (that's PlaceWait, 20 ticks)
-                    return state;
-                }
-                default:
-                    break;
-            }
-            if (state.getStatus() == MovementStatus.UNREACHABLE) {
-                // findPlace already said there's nothing we may put here. the click below would go out with whatever is in hand
-                return state;
-            }
-            if (feet.equals(dest)) {
-                // If we are in the block that we are trying to get to, we are sneaking over air and we need to place a block beneath us against the one we just walked off of
-                // Out.log(from + " " + to + " " + faceX + "," + faceY + "," + faceZ + " " + whereAmI);
-                double faceX = (dest.getX() + src.getX() + 1.0D) * 0.5D;
-                double faceY = (dest.getY() + src.getY() - 1.0D) * 0.5D;
-                double faceZ = (dest.getZ() + src.getZ() + 1.0D) * 0.5D;
-                // faceX, faceY, faceZ is the middle of the face between from and to
-                BlockPos goalLook = src.below(); // this is the block we were just standing on, and the one we want to place against
+            return bridgeStall(bridge(state, feet), feet);
+        }
+    }
 
-                Rotation backToFace = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), new Vec3(faceX, faceY, faceZ), ctx.playerRotations());
-                float pitch = backToFace.getPitch();
-                double dist2 = Math.max(Math.abs(ctx.player().position().x - faceX), Math.abs(ctx.player().position().z - faceZ));
-                if (dist2 < 0.29) { // see issue #208
-                    float yaw = RotationUtils.calcRotationFromVec3d(VecUtils.getBlockPosCenter(dest), ctx.playerHead(), ctx.playerRotations()).getYaw();
-                    state.setTarget(new MovementState.MovementTarget(new Rotation(yaw, pitch), true));
-                    state.setInput(Input.MOVE_BACK, true);
-                } else {
-                    state.setTarget(new MovementState.MovementTarget(backToFace, true));
-                }
-                if (ctx.isLookingAt(goalLook)) {
-                    // findPlace came back empty handed, so nothing picked the block for this cell. pick it now, same as its
-                    // ready path does right before the click (a creative hand over lands in the slot this tick too). on a
-                    // builder path a block that has to be aimed is a no, the builder places those itself
-                    BlockPos placeAt = dest.below();
-                    if (!((Baritone) baritone).getInventoryBehavior().selectThrowawayForLocation(true, placeAt.getX(), placeAt.getY(), placeAt.getZ(), true)) {
-                        MovementHelper.logNoThrowaway(state, baritone, placeAt);
-                        return state.setStatus(MovementStatus.UNREACHABLE);
-                    }
-                    return state.setInput(Input.CLICK_RIGHT, true); // wait to right click until we are able to place
-                }
-                // Out.log("Trying to look at " + goalLook + ", actually looking at" + Baritone.whatAreYouLookingAt());
-                if (ctx.playerRotations().isReallyCloseTo(state.getTarget().rotation)) {
-                    state.setInput(Input.CLICK_LEFT, true);
-                }
-                return state;
-            }
-            MovementHelper.moveTowardsWithSlightRotation(ctx, state, dest);
+    // the block under dest isn't there: place it, sneaking out over the gap if we have to
+    private MovementState bridge(MovementState state, BlockPos feet) {
+        wasTheBridgeBlockAlwaysThere = false;
+        if (godBridge(state)) {
             return state;
         }
+        Block standingOn = BlockStateInterface.get(ctx, feet.below()).getBlock();
+        if (standingOn.equals(Blocks.SOUL_SAND) || standingOn instanceof SlabBlock) { // see issue #118
+            double dist = Math.max(Math.abs(dest.getX() + 0.5 - ctx.player().position().x), Math.abs(dest.getZ() + 0.5 - ctx.player().position().z));
+            if (dist < 0.85) { // 0.5 + 0.3 + epsilon
+                MovementHelper.moveTowards(ctx, state, dest);
+                return state.setInput(Input.MOVE_FORWARD, false)
+                        .setInput(Input.MOVE_BACK, true);
+            }
+        }
+        double dist1 = Math.max(Math.abs(ctx.player().position().x - (dest.getX() + 0.5D)), Math.abs(ctx.player().position().z - (dest.getZ() + 0.5D)));
+        PlaceResult p = MovementHelper.attemptToPlaceABlock(state, baritone, dest.below(), false, !Baritone.settings().assumeSafeWalk.value);
+        lastPlace = p;
+        if ((p == PlaceResult.READY_TO_PLACE || dist1 < 0.6) && !Baritone.settings().assumeSafeWalk.value) {
+            state.setInput(Input.SNEAK, true);
+        }
+        switch (p) {
+            case READY_TO_PLACE: {
+                if (ctx.player().isCrouching() || Baritone.settings().assumeSafeWalk.value) {
+                    state.setInput(Input.CLICK_RIGHT, true);
+                }
+                return state;
+            }
+            case ATTEMPTING: {
+                if (dist1 > 0.83) {
+                    // might need to go forward a bit
+                    float yaw = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), VecUtils.getBlockPosCenter(dest), ctx.playerRotations()).getYaw();
+                    if (Math.abs(state.getTarget().rotation.getYaw() - yaw) < 0.1) {
+                        // but only if our attempted place is straight ahead
+                        return state.setInput(Input.MOVE_FORWARD, true);
+                    }
+                } else if (ctx.playerRotations().isReallyCloseTo(state.getTarget().rotation)) {
+                    // well i guess theres something in the way
+                    return state.setInput(Input.CLICK_LEFT, true);
+                }
+                return state;
+            }
+            case BLOCKED: {
+                // something is standing in the cell: no click, no walking forward into the gap. it moves or we give up
+                // on this movement (that's PlaceWait, 20 ticks)
+                return state;
+            }
+            default:
+                break;
+        }
+        if (state.getStatus() == MovementStatus.UNREACHABLE) {
+            // findPlace already said there's nothing we may put here. the click below would go out with whatever is in hand
+            return state;
+        }
+        if (feet.equals(dest)) {
+            // If we are in the block that we are trying to get to, we are sneaking over air and we need to place a block beneath us against the one we just walked off of
+            // Out.log(from + " " + to + " " + faceX + "," + faceY + "," + faceZ + " " + whereAmI);
+            double faceX = (dest.getX() + src.getX() + 1.0D) * 0.5D;
+            double faceY = (dest.getY() + src.getY() - 1.0D) * 0.5D;
+            double faceZ = (dest.getZ() + src.getZ() + 1.0D) * 0.5D;
+            // faceX, faceY, faceZ is the middle of the face between from and to
+            BlockPos goalLook = src.below(); // this is the block we were just standing on, and the one we want to place against
+
+            Rotation backToFace = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), new Vec3(faceX, faceY, faceZ), ctx.playerRotations());
+            float pitch = backToFace.getPitch();
+            double dist2 = Math.max(Math.abs(ctx.player().position().x - faceX), Math.abs(ctx.player().position().z - faceZ));
+            if (dist2 < 0.29) { // see issue #208
+                float yaw = RotationUtils.calcRotationFromVec3d(VecUtils.getBlockPosCenter(dest), ctx.playerHead(), ctx.playerRotations()).getYaw();
+                state.setTarget(new MovementState.MovementTarget(new Rotation(yaw, pitch), true));
+                state.setInput(Input.MOVE_BACK, true);
+            } else {
+                state.setTarget(new MovementState.MovementTarget(backToFace, true));
+            }
+            if (ctx.isLookingAt(goalLook)) {
+                // findPlace came back empty handed, so nothing picked the block for this cell. pick it now, same as its
+                // ready path does right before the click (a creative hand over lands in the slot this tick too). on a
+                // builder path a block that has to be aimed is a no, the builder places those itself
+                BlockPos placeAt = dest.below();
+                if (!((Baritone) baritone).getInventoryBehavior().selectThrowawayForLocation(true, placeAt.getX(), placeAt.getY(), placeAt.getZ(), true)) {
+                    MovementHelper.logNoThrowaway(state, baritone, placeAt);
+                    return state.setStatus(MovementStatus.UNREACHABLE);
+                }
+                return state.setInput(Input.CLICK_RIGHT, true); // wait to right click until we are able to place
+            }
+            // Out.log("Trying to look at " + goalLook + ", actually looking at" + Baritone.whatAreYouLookingAt());
+            if (ctx.playerRotations().isReallyCloseTo(state.getTarget().rotation)) {
+                state.setInput(Input.CLICK_LEFT, true);
+            }
+            return state;
+        }
+        MovementHelper.moveTowardsWithSlightRotation(ctx, state, dest);
+        return state;
+    }
+
+    // a sneak bridge out over a real drop that sits still while no block shows up isn't going to place. waiting out the
+    // movement timeout ends in the executor's cancel letting go of sneak while we hang there, so give up here instead,
+    // still on sneak, and EdgeSettle walks us back onto src. counted after the whole place decision, whatever it said
+    // (ready, attempting and no option take turns while the aim wobbles), only standing still and nothing placed count
+    private MovementState bridgeStall(MovementState state, BlockPos feet) {
+        Vec3 at = ctx.player().position();
+        boolean overDrop = state.getStatus() == MovementStatus.RUNNING && feet.equals(dest)
+                && EdgeSettle.hangingOver(ctx.world(), dest.getX() + 0.5, dest.getY(), dest.getZ() + 0.5);
+        boolean moved = stallAt == null || at.distanceToSqr(stallAt) > STALL_MOVE * STALL_MOVE;
+        stallTicks = stallTicks(stallTicks, overDrop, moved);
+        if (stallTicks == 0) {
+            stallAt = at;
+        }
+        if (!bridgeGivesUp(stallTicks)) {
+            return state;
+        }
+        BridgeStallLog.log(baritone, src, dest, state, lastPlace, stallTicks, !Baritone.settings().assumeSafeWalk.value);
+        bailedOverDrop = true;
+        // the executor remembers this edge (rememberFailure, not timed out). a flat traverse isn't a climb edge, so
+        // nothing forgives it and the replan prices this bridge up instead of picking it again straight away
+        return state.setStatus(MovementStatus.UNREACHABLE);
+    }
+
+    // ticks in a row over the drop without moving. moving or not being over it starts over
+    static int stallTicks(int before, boolean overDrop, boolean moved) {
+        return !overDrop || moved ? 0 : before + 1;
+    }
+
+    static boolean bridgeGivesUp(int stallTicks) {
+        return stallTicks >= STALL_TICKS;
+    }
+
+    // set the tick the stall bail fires. PathingBehavior asks so a planned next path doesn't grab the wheel that same
+    // tick, its keys would count as steering and EdgeSettle would never get to walk us back
+    public boolean bailedOverDrop() {
+        return bailedOverDrop;
     }
 
     // plain footing for the god bridge: the speed model leans on 0.6 friction and no speed factor, and magma wants the

@@ -19,7 +19,7 @@ public class KillAndLootTask extends ResourceTask {
 
     private final Class<?> _toKill;
 
-    private final Task _killTask;
+    private final KillEntitiesTask _killTask;
     // -1 = any of the class. otherwise this one animal, and part of isEqual so a new target is a new task (the runner
     // keeps the old object when they compare equal, and the old one would still be chasing the wrong pig)
     private final int _onlyId;
@@ -41,6 +41,22 @@ public class KillAndLootTask extends ResourceTask {
         _killTask = new KillEntitiesTask(shouldKill, _toKill);
     }
 
+    // shouldKill is also asked about the one we are already chasing, so a target that wanders somewhere bad is dropped
+    public KillAndLootTask(Class<?> toKill, Predicate<Entity> shouldKill, boolean dropWhenFalse, ItemTarget... itemTargets) {
+        super(itemTargets.clone());
+        _toKill = toKill;
+        _onlyId = -1;
+        _killTask = dropWhenFalse ? new KillEntitiesTask(shouldKill, shouldKill, _toKill) : new KillEntitiesTask(shouldKill, _toKill);
+    }
+
+    // picking and keeping can differ (a looser line for the one we are already on, so a target on the edge does not flip)
+    public KillAndLootTask(Class<?> toKill, Predicate<Entity> shouldKill, Predicate<Entity> keepChasing, ItemTarget... itemTargets) {
+        super(itemTargets.clone());
+        _toKill = toKill;
+        _onlyId = -1;
+        _killTask = new KillEntitiesTask(shouldKill, keepChasing, _toKill);
+    }
+
     // this animal and no other
     public KillAndLootTask(Entity target, ItemTarget... itemTargets) {
         super(itemTargets.clone());
@@ -55,6 +71,17 @@ public class KillAndLootTask extends ResourceTask {
         _toKill = toKill;
         _onlyId = -1;
         _killTask = new KillEntitiesTask(_toKill);
+    }
+
+    // the id of the one the kill walk is after right now, -1 for none. a dead or unloaded one is none: the kill walk only lets
+    // go of it on its own tick, and with nothing left to kill we wander instead of ticking it, so the corpse stays "pursued"
+    public int pursuingId() {
+        Entity target = _killTask.pursuing();
+        return pursuedId(target != null, target != null && target.isAlive(), target == null ? -1 : target.getId());
+    }
+
+    static int pursuedId(boolean exists, boolean alive, int id) {
+        return exists && alive ? id : -1;
     }
 
     @Override

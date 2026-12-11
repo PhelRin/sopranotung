@@ -14,6 +14,7 @@ import java.util.Optional;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 // the pure half of the two handlers: isDone and regressTo over fake facts. the tick logic needs a game and is not covered here
@@ -31,6 +32,73 @@ public class EndPhasesTest {
         RunState.Death d = new RunState.Death();
         d.dimension = "END";
         state.deaths.add(d);
+    }
+
+    @Test
+    public void aDeathWipesWhatTheVisitRememberedAboutItsErrands() throws Exception {
+        poke("_spawnStartedAt", 123.0);
+        poke("_bedTarget", new net.minecraft.core.BlockPos(1, 2, 3));
+        poke("_spawnGo", true);
+        poke("_bedMineTail", 7);
+        // the overworld death does not re-enter the phase, so this is the only reset the second life gets
+        prep.resetOnDeath(3);
+        assertEquals(3, prep.bucketDeaths());
+        assertEquals(-1, prep.spawnStartedAt(), 0);
+        assertNull(peek("_bedTarget"));
+        assertFalse((boolean) peek("_spawnGo"));
+        assertEquals(0, (int) peek("_bedMineTail"));
+    }
+
+    @Test
+    public void theGearStepsThrowOnTheirOwnTally() throws Exception {
+        ShedTally beds = (ShedTally) peek("_shed");
+        ShedTally gear = (ShedTally) peek("_gearShed");
+        for (int i = 0; i < ShedTally.CAP; i++) {
+            beds.thrown();
+        }
+        // the beds spent theirs, the blocks still have all twelve, and nothing but a death hands either back
+        assertTrue(beds.spent());
+        assertFalse(gear.spent());
+        for (int i = 0; i < ShedTally.CAP; i++) {
+            gear.thrown();
+        }
+        assertTrue(peek("_gearShed") == gear);
+        prep.resetOnDeath(5);
+        assertFalse(((ShedTally) peek("_shed")).spent());
+        assertFalse(((ShedTally) peek("_gearShed")).spent());
+    }
+
+    @Test
+    public void shortOnBedsNoClockGetsToUs() throws Exception {
+        assertTrue(prep.stallSeconds() > 0);
+        assertFalse(prep.holdsBudget());
+        poke("_shortOnBeds", true);
+        assertEquals(0, prep.stallSeconds(), 0);
+        assertTrue(prep.holdsBudget());
+        poke("_shortOnBeds", false);
+        assertTrue(prep.stallSeconds() > 0);
+    }
+
+    @Test
+    public void endStoneOnlyCountsRightAroundUs() {
+        assertTrue(EndRules.endStoneClose(0, -1, 0));
+        assertTrue(EndRules.endStoneClose(12, -6, -12));
+        assertFalse(EndRules.endStoneClose(13, -1, 0));
+        // a long drop for a stack is how we'd miss the landing
+        assertFalse(EndRules.endStoneClose(0, -7, 0));
+        assertFalse(EndRules.endStoneClose(0, -44, 0));
+    }
+
+    private void poke(String field, Object v) throws Exception {
+        var f = prep.getClass().getDeclaredField(field);
+        f.setAccessible(true);
+        f.set(prep, v);
+    }
+
+    private Object peek(String field) throws Exception {
+        var f = prep.getClass().getDeclaredField(field);
+        f.setAccessible(true);
+        return f.get(prep);
     }
 
     @Test
@@ -150,5 +218,11 @@ public class EndPhasesTest {
         assertEquals(GamerPhase.DRAGON, dragon.phase());
         assertEquals(0, dragon.stallSeconds(), 0);
         assertTrue(prep.stallSeconds() > 0);
+    }
+
+    @Test
+    public void theEndPrepHoldsNeitherTheNightNorTheBudgetUntilItWalksIn() {
+        assertFalse(prep.nightHold());
+        assertFalse(prep.holdsBudget());
     }
 }

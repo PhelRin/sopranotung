@@ -135,4 +135,40 @@ public class NetherGoldTest {
         assertEquals("boots", PiglinGold.netherSlot(held, plan));
         assertNull(PiglinGold.piece("nope"));
     }
+
+    @Test
+    public void oreHasToBeAboutOurHeight() {
+        // beside us at our level, and the edges of the reach
+        assertTrue(NetherGold.oreInReach(10, 70, 10, 0, 70, 0));
+        assertTrue(NetherGold.oreInReach(0, 70 + NetherGold.ORE_DY, 0, 0, 70, 0));
+        assertTrue(NetherGold.oreInReach(0, 70 - NetherGold.ORE_DY, 0, 0, 70, 0));
+        // up by the roof or down by the lava sea is not a dig, however close sideways
+        assertFalse(NetherGold.oreInReach(0, 113, 0, 0, 70, 0));
+        assertFalse(NetherGold.oreInReach(0, 70 - NetherGold.ORE_DY - 1, 0, 0, 70, 0));
+        // and the old radius still holds sideways
+        assertFalse(NetherGold.oreInReach(49, 70, 0, 0, 70, 0));
+    }
+
+    @Test
+    public void retriesAfterTheWaitWithOreKnown() {
+        assertTrue(NetherGold.mayRetry(NetherGold.RETRY_SECONDS, 1, true));
+        assertFalse(NetherGold.mayRetry(NetherGold.RETRY_SECONDS, 1, false));
+    }
+
+    @Test
+    public void noRetryBeforeTheWait() {
+        assertFalse(NetherGold.mayRetry(NetherGold.RETRY_SECONDS - 1, 1, true));
+    }
+
+    @Test
+    public void noRetryAfterThreeTries() {
+        assertTrue(NetherGold.mayRetry(100, NetherGold.MAX_TRIES - 1, true));
+        assertFalse(NetherGold.mayRetry(100, NetherGold.MAX_TRIES, true));
+    }
+
+    @Test
+    public void aDeathResetsTheTries() {
+        assertTrue(NetherGold.resetOnDeath(2, 3));
+        assertFalse(NetherGold.resetOnDeath(3, 3));
+    }
 }

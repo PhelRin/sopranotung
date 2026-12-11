@@ -3,7 +3,10 @@ package adris.altoclef.ui.gui.mc;
 import adris.altoclef.ui.gui.kit.Safe;
 import adris.altoclef.ui.gui.model.KeyBind;
 import baritone.Baritone;
+import baritone.api.BaritoneAPI;
+import baritone.api.IBaritone;
 import baritone.api.Settings;
+import baritone.command.defaults.ExecutionControlCommands;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.input.KeyEvent;
@@ -17,6 +20,11 @@ public final class GuiHotkey {
     // true means the press was ours and the game should not see it. the event is the game's (sdl scancode, repeat is -1),
     // the bind is the setting's (glfw number), McKeys is the bridge
     public static boolean onKey(KeyEvent event, int action) {
+        // the corner toast's Y / N first: only while it's asking with nothing open, so it never fights the gui key.
+        // under the inventory or the pause menu the screen gets the key first (MixinScreenTripKeys)
+        if (TripToastHud.onKey(event, action)) {
+            return true;
+        }
         try {
             Minecraft mc = Minecraft.getInstance();
             // the game looks at ctrl+b (narrator) before it asks the screen, and a text field of ours is not an edit box
@@ -26,6 +34,11 @@ public final class GuiHotkey {
             if (event.shortcutKey() == InputConstants.KEYCODE_B && (action == InputConstants.PRESS || action == InputConstants.REPEAT)
                     && event.hasControlDownWithQuirk() && mc.gui.screen() instanceof GuiScreen gui) {
                 gui.keyPressed(event);
+                return true;
+            }
+            // the pause key, only with nothing open: a screen means typing or clicking around, never a toggle
+            if (action == InputConstants.PRESS && mc.gui.screen() == null && mc.player != null && SopranoKeys.isPause(event)) {
+                togglePause();
                 return true;
             }
             int key = McKeys.toKit(event.key());
@@ -49,6 +62,13 @@ public final class GuiHotkey {
             Safe.report("gui hotkey", t);
             return false;
         }
+    }
+
+    // the typed commands do the work, so the chat line and every check (a builder pause counts) come out the same
+    private static void togglePause() {
+        IBaritone b = BaritoneAPI.getProvider().getPrimaryBaritone();
+        boolean paused = ExecutionControlCommands.isPaused() || b.getBuilderProcess().isPaused();
+        b.getCommandManager().execute(paused ? "resume" : "pause");
     }
 
     // for #gui: null when it is open or on its way, else what to tell the player. it runs from inside chat's enter key,

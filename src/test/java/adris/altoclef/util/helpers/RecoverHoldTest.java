@@ -23,6 +23,8 @@ public class RecoverHoldTest {
     private static final Body FED = new Body(20, false, false, false);
     private static final Body EATING = new Body(15, true, false, true);
     private static final Body BARRED = new Body(20, true, true, false);
+    // fed and free to hold, but in the water
+    private static final Body WET = new Body(20, true, false, false, false, true);
 
     private static Foe zombie(int id, double distance) {
         return new Foe(id, distance, false, false, NEVER);
@@ -33,7 +35,7 @@ public class RecoverHoldTest {
     }
 
     private static Tick fighting(long now, float health, double x, Body body, Foe target, Foe... foes) {
-        return new Tick(now, health, x, 0, List.of(foes), target, Way.NONE, true, false, false, false, body);
+        return new Tick(now, health, x, 0, List.of(foes), target, Way.NONE, true, false, false, body);
     }
 
     // a low hp run from a zombie at 5, then 30 blocks out with nothing about until it calls clear. returns the tick it ended on
@@ -52,6 +54,8 @@ public class RecoverHoldTest {
 
     @Test
     public void runEndUnderTheRunLineIsAHold() {
+        // a run that ends at 15.6 holds, and the line is the one the hold lets go at
+        assertTrue(RecoverHold.wants(Mode.RUN, 15.6f));
         assertTrue(RecoverHold.wants(Mode.RUN, RecoverHold.RUN_BELOW - 0.5f));
         assertFalse(RecoverHold.wants(Mode.RUN, RecoverHold.RUN_BELOW));
     }
@@ -189,7 +193,8 @@ public class RecoverHoldTest {
         CombatCommit c = new CombatCommit();
         long end = runAndClear(c, 1000, 10, FED);
         Foe skeleton = new Foe(3, 14, true, false, 1, CombatCommit.Kind.NORMAL, Double.POSITIVE_INFINITY, true, NEVER);
-        assertEquals(Event.RUN_START, c.step(tick(end + 1, 9, 30, FED, skeleton)));
+        Foe second = new Foe(4, 12, true, false, 1, CombatCommit.Kind.NORMAL, Double.POSITIVE_INFINITY, true, NEVER);
+        assertEquals(Event.RUN_START, c.step(tick(end + 1, 9, 30, FED, skeleton, second)));
         assertEquals(Why.SHOT, c.why());
     }
 
@@ -279,5 +284,108 @@ public class RecoverHoldTest {
         assertFalse(CombatCommit.stance(Mode.NONE, 10, 14, false, false, new CombatCommit.Bite(true, Double.POSITIVE_INFINITY, false), true)
                 .mayEat());
         assertTrue(CombatCommit.stanceWhy(Mode.NONE, 10, 11, false, quiet, true).startsWith("recovering"));
+    }
+
+    @Test
+    public void aWatchingBlazeWithNoHitIsARunAgain() {
+        CombatCommit c = new CombatCommit();
+        long end = runAndClear(c, 1000, 10, FED);
+        // no foe at all (an uncharged blaze at range is not in the hostile list), only the watched flag
+        Tick watched = new Tick(end + 1, 12, 30, 0, List.of(), null, Way.NONE, true, false, false, FED, false, 0, true);
+        assertEquals(Event.RUN_START, c.step(watched));
+        assertEquals(Why.SHOT, c.why());
+
+        // the same tick unwatched is a quiet hold
+        CombatCommit d = new CombatCommit();
+        long end2 = runAndClear(d, 1000, 10, FED);
+        assertEquals(Event.NONE, d.step(tick(end2 + 1, 12, 30, FED)));
+    }
+
+    @Test
+    public void onlyBlazesSkeletonTypesAndDrownedAreAHoldRerunSource() {
+        for (String type : new String[]{"blaze", "skeleton", "stray", "bogged", "parched", "drowned"}) {
+            assertTrue(type, RecoverHold.rerunSource(type));
+        }
+        // a ghast shoots from sixty blocks and the nether run would end in lava, the shield is its answer. a wither skeleton swings
+        for (String type : new String[]{"ghast", "wither_skeleton", "zombie", "creeper", "witch", "player"}) {
+            assertFalse(type, RecoverHold.rerunSource(type));
+        }
+    }
+
+    @Test
+    public void aThrowerWeAreToldAboutIsARunAgainAndFireAloneIsNot() {
+        // the brain turns a recent blaze or skeleton hit into the watched flag, with no foe in the list at all
+        CombatCommit c = new CombatCommit();
+        long end = runAndClear(c, 1000, 10, FED);
+        assertEquals(Event.NONE, c.step(tick(end + 1, 12, 30, FED)));
+        assertTrue(c.recovering());
+        Tick shot = new Tick(end + 2, 11, 30, 0, List.of(), null, Way.NONE, true, false, false, FED, false, 0, true);
+        assertEquals(Event.RUN_START, c.step(shot));
+        assertEquals(Why.SHOT, c.why());
+    }
+
+    // a fast one that hit us, knocked back past the close range: in the hold it is the cornered fight, outside it is a run
+    @Test
+    public void aFastOneSevenOutThatHitUsIsAFightInTheHoldAndARunOutsideIt() {
+        CombatCommit c = new CombatCommit();
+        long end = runAndClear(c, 1000, 10, FED);
+        Foe piglin = new Foe(2, 7, false, false, 3).withFast(true);
+        assertEquals(Event.RUN_TO_FIGHT, c.step(tick(end + 1, 10, 30, FED, piglin)));
+        assertEquals(Why.CORNERED, c.why());
+
+        CombatCommit d = new CombatCommit();
+        assertEquals(Event.RUN_START, d.step(tick(1000, 7, 0, Body.NONE, piglin)));
+    }
+
+    // an angry zombified piglin is 0.23 + 0.05; a plain zombie stays under the line
+    @Test
+    public void theFastLineCatchesAnAngryPiglinButNotAZombie() {
+        assertTrue(0.23 + 0.05 >= CombatRules.FAST_MOB_SPEED);
+        assertFalse(0.23 >= CombatRules.FAST_MOB_SPEED);
+        assertFalse(0.25 >= CombatRules.FAST_MOB_SPEED);
+    }
+
+    // ---- the water
+
+    @Test
+    public void noHoldStartsInTheWater() {
+        assertTrue(RecoverHold.mayStart(FED));
+        assertFalse(RecoverHold.mayStart(WET));
+        // a run that ends hurt afloat hands the wheel back, the walk takes us to land
+        CombatCommit c = new CombatCommit();
+        runAndClear(c, 1000, 10, WET);
+        assertFalse(c.recovering());
+    }
+
+    @Test
+    public void aHoldLetsGoTheMomentWeAreInTheWater() {
+        CombatCommit c = new CombatCommit();
+        long end = runAndClear(c, 1000, 10, FED);
+        assertEquals(Event.NONE, c.step(tick(end + 1, 10, 30, FED)));
+        assertTrue(c.recovering());
+        c.step(tick(end + 2, 10, 30, WET));
+        assertFalse(c.recovering());
+        // and stays off back on the bank, it was a run's hold and the run is long over
+        c.step(tick(end + 3, 10, 30, FED));
+        assertFalse(c.recovering());
+    }
+
+    @Test
+    public void aReRunAcrossAStreamIsStillTheSameHold() {
+        CombatCommit c = new CombatCommit();
+        long end = runAndClear(c, 1000, 10, FED);
+        assertEquals(Event.NONE, c.step(tick(end + 1, 11, 30, FED)));
+        assertEquals(end, c.recoverHold().startTick());
+        Tick shot = new Tick(end + 2, 11, 30, 0, List.of(), null, Way.NONE, true, false, false, FED, false, 0, true);
+        assertEquals(Event.RUN_START, c.step(shot));
+        // half the re-run in the water, the rest on the far bank, where it calls clear
+        Event last = Event.NONE;
+        for (int i = 1; i <= 80 && last != Event.RUN_CLEAR; i++) {
+            last = c.step(tick(end + 2 + i, 11, 30 + 0.5 * i, i <= 30 ? WET : FED));
+            if (i <= 30) assertTrue(c.recovering());
+        }
+        assertEquals(Event.RUN_CLEAR, last);
+        assertTrue(c.recovering());
+        assertEquals(end, c.recoverHold().startTick());
     }
 }

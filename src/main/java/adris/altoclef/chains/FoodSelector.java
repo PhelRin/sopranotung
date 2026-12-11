@@ -1,6 +1,7 @@
 package adris.altoclef.chains;
 
 import adris.altoclef.util.helpers.FoodHelper;
+import baritone.api.utils.RottenFleshPolicy;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.Item;
@@ -21,11 +22,28 @@ final class FoodSelector {
     private FoodSelector() {
     }
 
+    // the food a bite started with stays the food until that bite lands, is stopped or the stack is gone. the pick moves with hp (saturation first
+    // under 8), and every flip force-equips the other food, which restarts the bite and never finishes one. hits do not break
+    // the latch: damage does not stop a bite in the game either
+    static Optional<Item> latch(Optional<Item> pick, Item latched, boolean eating, int inInventory) {
+        if (eating && latched != null && inInventory > 0) return Optional.of(latched);
+        return pick;
+    }
+
     // usable says which stacks we may touch at all (protected items say no), hunger is the food level out of 20.
     // foodTotal only counts what we'd eat as normal food, last resorts stay out of it or a stack of
     // rotten flesh would stop us from ever going to find real food
     static Result select(Iterable<ItemStack> stacks, Predicate<ItemStack> usable, float health, float hunger, float saturation,
                          FoodChain.FoodChainConfig config) {
+        return select(stacks, usable, health, hunger, saturation, config, RottenFleshPolicy.ASK, false);
+    }
+
+    // rotten says what the player answered about rotten flesh (altoRottenFleshPolicy): ASK (not answered) keeps the old
+    // "only when starving", YES eats it whenever we'd eat and nothing better is in the bag, NO never touches it.
+    // gamer = the user task is #gamer, which keeps the old rule whatever the answer was
+    static Result select(Iterable<ItemStack> stacks, Predicate<ItemStack> usable, float health, float hunger, float saturation,
+                         FoodChain.FoodChainConfig config, RottenFleshPolicy rotten, boolean gamer) {
+        RottenFleshPolicy policy = gamer || rotten == null ? RottenFleshPolicy.ASK : rotten;
         Item bestFood = null;
         double bestFoodScore = Double.NEGATIVE_INFINITY;
         Item bestRaw = null;
@@ -94,9 +112,10 @@ final class FoodSelector {
             bestFood = bestRaw != null ? bestRaw : rawChicken;
         }
         if (bestFood == null) {
-            // last resorts, in order: rotten flesh if we're starving, chorus fruit if there is truly nothing else
-            if (hasRottenFlesh) {
-                if (hunger <= STARVING_HUNGER) {
+            // last resorts, in order: rotten flesh if we're starving (or whenever, after a yes), chorus fruit if there is truly
+            // nothing else. after a no the flesh is not there at all, so it can't hold the chorus fruit back either
+            if (hasRottenFlesh && policy != RottenFleshPolicy.NO) {
+                if (policy == RottenFleshPolicy.YES || hunger <= STARVING_HUNGER) {
                     bestFood = Items.ROTTEN_FLESH;
                 }
             } else if (hasChorusFruit) {

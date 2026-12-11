@@ -2,9 +2,11 @@ package adris.altoclef.chains;
 
 import baritone.Baritone;
 import adris.altoclef.AltoClef;
+import adris.altoclef.AltoSettings;
 import adris.altoclef.Debug;
 import adris.altoclef.tasks.resources.CollectFoodTask;
 import adris.altoclef.tasks.speedrun.DragonBreathTracker;
+import adris.altoclef.tasks.speedrun.gamer.GamerTask;
 import adris.altoclef.tasksystem.TaskRunner;
 import adris.altoclef.util.helpers.*;
 import adris.altoclef.util.slots.PlayerSlot;
@@ -19,9 +21,11 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import baritone.api.utils.Pair;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
 @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
@@ -36,6 +40,7 @@ public class FoodChain extends SingleTaskChain {
     private final DragonBreathTracker _dragonBreathTracker = new DragonBreathTracker();
     private boolean _isTryingToEat = false;
     private boolean _requestFillup = false;
+    private boolean _askedToEat = false;
     private boolean _needsFood = false;
     private Optional<Item> _cachedPerfectFood = Optional.empty();
     private static final int FOOD_RECALC_TICKS = 10;
@@ -51,6 +56,8 @@ public class FoodChain extends SingleTaskChain {
     private int _fillTo = 20;
     // what we are chewing and how things stood when the bite started, so the log line can say what a meal was for
     private Item _bite;
+    // the food the current meal picked, see FoodSelector.latch
+    private Item _mealFood;
     private int _biteCount = -1;
     private int _biteHunger;
     private float _biteSaturation;
@@ -67,6 +74,8 @@ public class FoodChain extends SingleTaskChain {
     // is replaced by a poison tick, this keeps the hit. a fresh source object is a fresh hit, same as the combat log goes by
     private DamageSource _hitSource;
     private long _hitAt = Long.MIN_VALUE;
+    // the same, minus arrows and fireballs: only a hit in contact ends a standing meal (BiteRules.contactHit)
+    private long _contactHitAt = Long.MIN_VALUE;
     private LocalPlayer _hitPlayer;
     // the rule said not now this tick (somebody just hit us): needsToEat() keeps its mouth shut about it
     private boolean _notNow = false;
@@ -74,6 +83,19 @@ public class FoodChain extends SingleTaskChain {
     private boolean _stuckLogged = false;
 
     private final AltoClef _mod;
+
+    // the yes to FoodOffer's question: get this much food once, then hand the wheel back to the user's task. 0 = no request.
+    // only HungryCommand sets it, and it refuses during #gamer, so with nothing asked the chain is exactly what it was
+    private int _requestUnits = 0;
+    private long _requestAt;
+    // what the CollectFoodTask of the request aims at: the units plus the food already in the bag we won't eat (see
+    // requestTarget). only ever goes up during one request, so dropping a spider eye doesn't restart the trip
+    private int _requestTarget = 0;
+    // the collect branch (settings or request) had the wheel on the last priority call
+    private boolean _collecting = false;
+    public static final long REQUEST_TIMEOUT_MS = 10 * 60 * 1000L;
+
+    public enum RequestEnd { KEEP, DONE, TIMED_OUT, TASK_GONE }
 
     public FoodChain(TaskRunner runner) {
         super(runner);
@@ -162,18 +184,40 @@ public class FoodChain extends SingleTaskChain {
             _hitPlayer = player;
             _hitSource = null;
             _hitAt = Long.MIN_VALUE;
+            _contactHitAt = Long.MIN_VALUE;
         }
         DamageSource source = player.getLastDamageSource();
         if (source == null || source == _hitSource) return;
         _hitSource = source;
-        if (BiteRules.entityHit(source.getEntity() != null, source.getDirectEntity() != null)) {
-            _hitAt = mod.getWorld().getGameTime();
+        long now = mod.getWorld().getGameTime();
+        boolean attacker = source.getEntity() != null;
+        boolean direct = source.getDirectEntity() != null;
+        if (BiteRules.entityHit(attacker, direct)) {
+            _hitAt = now;
+        }
+        if (BiteRules.contactHit(attacker, direct, source.getDirectEntity() instanceof Projectile)) {
+            _contactHitAt = now;
         }
     }
 
+    // ticks since a mob or an arrow last hit us, Integer.MAX_VALUE for never. the nether death trip's walk reads it
+    public int ticksSinceBodyHit(AltoClef mod) {
+        return age(mod, _hitAt);
+    }
+
+    // the bite's own clock: arrows and fireballs left out
     private int hitAge(AltoClef mod) {
-        if (_hitAt == Long.MIN_VALUE) return BiteRules.NO_HIT;
-        return (int) Math.max(Math.min(mod.getWorld().getGameTime() - _hitAt, BiteRules.NO_HIT - 1L), Integer.MIN_VALUE);
+        return age(mod, _contactHitAt);
+    }
+
+    // a bite is going (the shield asks, it does not want to yank the food out of the hand under it)
+    public boolean biting() {
+        return _biting;
+    }
+
+    private static int age(AltoClef mod, long at) {
+        if (at == Long.MIN_VALUE) return BiteRules.NO_HIT;
+        return (int) Math.max(Math.min(mod.getWorld().getGameTime() - at, BiteRules.NO_HIT - 1L), Integer.MIN_VALUE);
     }
 
     private BiteRules.Scene scene(AltoClef mod) {
@@ -193,8 +237,14 @@ public class FoodChain extends SingleTaskChain {
 
     private void startEat(AltoClef mod, Item food) {
         //Debug.logInternal("EATING " + toUse.getTranslationKey() + " : " + test);
+        // a stale server side use (a shield that broke while up) would swallow the bite's press. letting go first is free
+        if (!_isTryingToEat && !mod.getPlayer().isUsingItem()) {
+            mod.getController().releaseUsingItem(mod.getPlayer());
+        }
         _isTryingToEat = true;
         _requestFillup = true;
+        // (the gapple meal is not a pick, it never gets latched)
+        if (_mealFood == null && _cachedPerfectFood.isPresent() && _cachedPerfectFood.get() == food) _mealFood = food;
         if (food != _bite) {
             snapshotBite(mod, food);
         }
@@ -207,7 +257,7 @@ public class FoodChain extends SingleTaskChain {
     private void watchUse(AltoClef mod) {
         LocalPlayer player = mod.getPlayer();
         boolean using = player.isUsingItem() && player.getUseItem().getItem().components().has(DataComponents.FOOD);
-        BiteRules.Press press = _useWatch.step(using);
+        BiteRules.Press press = _useWatch.step(using, player.getUseItemRemainingTicks());
         if (_useWatch.startedThisTick()) {
             _stuckLogged = false;
             logBiteStart(mod, player);
@@ -222,6 +272,13 @@ public class FoodChain extends SingleTaskChain {
                     mod.getExtraBaritoneSettings().setInteractionPaused(true);
                     _biting = true;
                 }
+            }
+            case RELEASE -> {
+                // the server never finished this use, so tell it to drop it before the next press
+                mod.getController().releaseUsingItem(player);
+                mod.getInputControls().release(Input.CLICK_RIGHT);
+                mod.getExtraBaritoneSettings().setInteractionPaused(true);
+                _biting = true;
             }
             case PRESS_AGAIN -> {
                 // once per stuck bite is plenty
@@ -309,8 +366,9 @@ public class FoodChain extends SingleTaskChain {
         if (count < _biteCount) {
             Debug.logInternal(String.format("food: ate %s at hunger %d (saturation %.1f, hp %.1f)",
                     BuiltInRegistries.ITEM.getKey(_bite).getPath(), _biteHunger, _biteSaturation, _biteHealth));
-            // the next one in a fillup starts from here
+            // the next one in a fillup starts from here, and picks its food fresh
             snapshotBite(mod, _bite);
+            _mealFood = null;
         } else if (count > _biteCount) {
             // picked one up mid bite, or the stack would have to drop twice to show the bite
             _biteCount = count;
@@ -318,6 +376,7 @@ public class FoodChain extends SingleTaskChain {
         if (!_isTryingToEat) {
             _bite = null;
             _biteCount = -1;
+            _mealFood = null;
         }
     }
 
@@ -333,8 +392,8 @@ public class FoodChain extends SingleTaskChain {
         // everything that pauses for a meal (progress checkers, container waits) stops waiting when we refuse to eat.
         // before, "needs to eat" stayed true through a fall or a lava dip and no watchdog could fire
         _eatBlocked = eatingBlocked(mod);
-        // blocking is NOT in the shared list: mob defense drops the shield when needsToEat() is true, so counting it
-        // there would make a shielding bot unable to ever get hungry enough to put the shield down
+        // blocking is NOT in the shared list (the creeper and projectile shields are, they ask this chain to stay off the key): counting it
+        // would make a shielding bot unable to ever get hungry enough to put the shield down
         if (_eatBlocked) {
             stopEat(mod);
             return Float.NEGATIVE_INFINITY;
@@ -350,7 +409,8 @@ public class FoodChain extends SingleTaskChain {
         if (shouldRecalculateFood(mod)) {
             Pair<Integer, Optional<Item>> calculation = calculateFood(mod);
             _cachedFoodScore = calculation.first();
-            _cachedPerfectFood = calculation.second();
+            _cachedPerfectFood = FoodSelector.latch(calculation.second(), _mealFood, _isTryingToEat,
+                    _mealFood == null ? 0 : mod.getItemStorage().getItemCount(_mealFood));
             // a last resort food (rotten flesh while starving) counts as having food but adds no score
             _hasFood = _cachedPerfectFood.isPresent();
             _foodCalcAge = 0;
@@ -368,7 +428,7 @@ public class FoodChain extends SingleTaskChain {
         // mid fight we do not start a meal, and one already going gets spat out. you cannot swing a sword while chewing
         // and the thing hitting us does not wait for the bar. once the fight is over _requestFillup picks it back up
         CombatRules.Stance stance = stance(mod);
-        if (stance == CombatRules.Stance.EAT_GAPPLE && !mod.getPlayer().isBlocking()) {
+        if ((stance == CombatRules.Stance.EAT_GAPPLE || burnGapple(mod, stance)) && !mod.getPlayer().isBlocking()) {
             // not in the food list on purpose, this is the one fight where the gapple is the point
             Item gapple = mod.getItemStorage().hasItem(Items.GOLDEN_APPLE) ? Items.GOLDEN_APPLE : Items.ENCHANTED_GOLDEN_APPLE;
             // (a gapple meal tops up like an ordinary one afterwards, not to the last heal meal's line)
@@ -397,13 +457,74 @@ public class FoodChain extends SingleTaskChain {
             // If the user inputs invalid settings, the bot would get stuck here.
             if (_cachedFoodScore < foodToCollect) {
                 setTask(new CollectFoodTask(foodToCollect));
+                _collecting = true;
                 return 55f;
             }
         }
 
+        if (_requestUnits > 0) {
+            UserTaskChain user = mod.getUserTaskChain();
+            boolean taskRunning = user.isActive() && !user.isRunningIdleTask();
+            boolean gamer = user.getCurrentTask() instanceof GamerTask;
+            // the trip ends on food we'd eat. CollectFoodTask counts every food item (rotten flesh after a no, spider eyes)
+            // and is the gamer's too, so it stays as it is and gets a target raised by the food it would count but we won't eat
+            Iterable<ItemStack> bag = mod.getItemStorage().getItemStacksPlayerInventory(true);
+            int eatable = FoodOffer.eatableScore(bag, FoodOffer.rottenIsFood());
+            RequestEnd end = requestEnd(eatable, _requestUnits, taskRunning, gamer, System.currentTimeMillis() - _requestAt);
+            if (end == RequestEnd.KEEP) {
+                _requestTarget = Math.max(_requestTarget, requestTarget(_requestUnits, FoodOffer.fullScore(bag), eatable));
+                setTask(new CollectFoodTask(_requestTarget));
+                _collecting = true;
+                return 55f;
+            }
+            endRequest(end);
+        }
 
+        _collecting = false;
         // Food eating is handled asynchronously.
         return Float.NEGATIVE_INFINITY;
+    }
+
+    // the request's life, pure so it can be tested: done at the target, given up after ten minutes, dropped without a word
+    // when the task it was for is over or turned into #gamer (that one feeds itself)
+    static RequestEnd requestEnd(int foodScore, int units, boolean userTaskRunning, boolean gamer, long elapsedMs) {
+        if (!userTaskRunning || gamer) return RequestEnd.TASK_GONE;
+        if (foodScore >= units) return RequestEnd.DONE;
+        if (elapsedMs >= REQUEST_TIMEOUT_MS) return RequestEnd.TIMED_OUT;
+        return RequestEnd.KEEP;
+    }
+
+    // what CollectFoodTask has to reach so the bag holds units of food we'd eat: it counts everything with a food component
+    // (fullScore), so the food we won't eat (full - eatable) goes on top. without this a stack of rotten flesh after a no
+    // made the trip "done" before it started
+    public static int requestTarget(int units, int fullScore, int eatableScore) {
+        return units + Math.max(0, fullScore - eatableScore);
+    }
+
+    // HungryCommand's yes while a user task runs. the task keeps its place, this chain outranks it until the food is in
+    public void requestCollect(int units) {
+        _requestUnits = units;
+        _requestTarget = 0;
+        _requestAt = System.currentTimeMillis();
+    }
+
+    public boolean collectRequested() {
+        return _requestUnits > 0;
+    }
+
+    public boolean isCollecting() {
+        return _collecting;
+    }
+
+    private void endRequest(RequestEnd end) {
+        _requestUnits = 0;
+        // our collect task goes now, not whenever the next one replaces it
+        setTask(null);
+        if (end == RequestEnd.DONE) {
+            _mod.log("Got some food, going back to the task.");
+        } else if (end == RequestEnd.TIMED_OUT) {
+            _mod.log("I couldn't find enough food, going back to the task.");
+        }
     }
 
     @Override
@@ -427,17 +548,24 @@ public class FoodChain extends SingleTaskChain {
         super.onStop(mod);
         stopEat(mod);
         _useWatch.clear();
+        // the runner stopping (a #stop, the task over) ends a yes too
+        _requestUnits = 0;
+        _collecting = false;
     }
 
     // everything that makes the eat branch back off. cheap enough to read from getPriority, needsToEat() uses the cached answer
     private boolean eatingBlocked(AltoClef mod) {
-        if (WorldHelper.isInNetherPortal(mod) || mod.getMobDefenseChain().isPuttingOutFire()) return true;
+        if (WorldHelper.isInNetherPortal(mod)) return true;
         for (BlockPos playerIn : WorldHelper.getBlocksTouchingPlayer(mod)) {
             if (_dragonBreathTracker.isTouchingDragonBreath(playerIn)) return true;
         }
-        if (!Baritone.settings().altoAutoEat.value) return true;
+        // auto eat is about the bot deciding by itself, a routine's eat node is somebody asking
+        if (!Baritone.settings().altoAutoEat.value && !_askedToEat) return true;
         // a lit creeper with nowhere to run: the shield or the cap has the hands
         if (mod.getMobDefenseChain().creeperBoxedIn()) return true;
+        // a fireball or an arrow is on its way and the shield is up for it: a bite swaps the food into the hand and lets go of the use
+        // key, and that is the shield gone
+        if (mod.getMobDefenseChain().projectileDodging(mod)) return true;
         // do NOT eat while in lava if we are escaping it (spaghetti code dependencies go brrrr)
         if (mod.getPlayer().isInLava()) return true;
         // We're in danger, don't eat now!!
@@ -461,7 +589,7 @@ public class FoodChain extends SingleTaskChain {
     private boolean wantsToEat() {
         if (shouldStop || _eatBlocked) return false;
         CombatRules.Stance stance = stance(_mod);
-        if (stance == CombatRules.Stance.EAT_GAPPLE) return true;
+        if (stance == CombatRules.Stance.EAT_GAPPLE || burnGapple(_mod, stance)) return true;
         if (!stance.mayEat()) return false;
         return rawNeedsToEat(true) || recoverMeal();
     }
@@ -484,6 +612,18 @@ public class FoodChain extends SingleTaskChain {
     // flesh too, it is only ever the pick when starving, and the older rules eat it there anyway)
     static boolean healFood(Item item) {
         return item != Items.CHORUS_FRUIT && item != Items.CHICKEN && item != Items.ROTTEN_FLESH;
+    }
+
+    // on fire with nothing putting it out and half the hearts gone: a gapple is the one food vanilla lets us eat on a full
+    // bar, and its regen outheals the burn for a while. ordinary food still waits for the bar to drop
+    static boolean burnGapple(boolean burning, float health, boolean hasGapple, boolean mayEat) {
+        return burning && health <= 10 && hasGapple && mayEat;
+    }
+
+    private static boolean burnGapple(AltoClef mod, CombatRules.Stance stance) {
+        LocalPlayer player = mod == null ? null : mod.getPlayer();
+        return player != null && burnGapple(player.isOnFire() && !player.hasEffect(MobEffects.FIRE_RESISTANCE), player.getHealth(),
+                mod.getItemStorage().hasItem(Items.GOLDEN_APPLE, Items.ENCHANTED_GOLDEN_APPLE), stance.mayEat());
     }
 
     // the chains are built one after another, so early on there may be no mob defense to ask yet
@@ -550,9 +690,18 @@ public class FoodChain extends SingleTaskChain {
         float health = player != null ? player.getHealth() : 20;
         float hunger = player != null ? player.getFoodData().getFoodLevel() : 20;
         float saturation = player != null ? player.getFoodData().getSaturationLevel() : 20;
+        // #gamer keeps the old rotten flesh rule whatever the player answered, the selector gets told which one this is
+        boolean gamer = mod.getUserTaskChain() != null && mod.getUserTaskChain().getCurrentTask() instanceof GamerTask;
         FoodSelector.Result result = FoodSelector.select(mod.getItemStorage().getItemStacksPlayerInventory(true),
-                stack -> ItemHelper.canThrowAwayStack(mod, stack), health, hunger, saturation, _config);
+                FoodChain::mayEat, health, hunger, saturation, _config, Baritone.settings().altoRottenFleshPolicy.value, gamer);
         return new Pair<>(result.foodTotal(), result.best());
+    }
+
+    // "may we eat it" is not "may we throw it away". CollectFoodTask protects every food from the bin while it runs, so
+    // with canThrowAwayStack here a bot out getting food sat at 5 hp next to eight cooked porkchops and never ate one.
+    // only altoImportantItems stay out of a meal, the selector's own kinds already keep gapples and pufferfish out
+    static boolean mayEat(ItemStack stack) {
+        return !stack.isEmpty() && !AltoSettings.isImportant(stack.getItem());
     }
 
     // walking the whole inventory and scoring every stack 20 times a second is a lot of work for an answer
@@ -581,6 +730,19 @@ public class FoodChain extends SingleTaskChain {
 
     public boolean hasFood() {
         return _hasFood;
+    }
+
+    // a routine's eat node: eat up to this line with no rule asking. it's the normal meal latch, so everything that can
+    // refuse a meal (a fight, a fall, no food) still can, and it lets go by itself at the line
+    public void requestFillup(int to) {
+        _fillTo = to;
+        _requestFillup = true;
+        _askedToEat = true;
+    }
+
+    public void cancelFillup() {
+        _requestFillup = false;
+        _askedToEat = false;
     }
 
     public void shouldStop(boolean shouldStopInput) {

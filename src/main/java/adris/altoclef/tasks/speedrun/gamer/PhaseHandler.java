@@ -43,6 +43,12 @@ public interface PhaseHandler {
         return false;
     }
 
+    // true = a night must not cut into this phase right now. only matters for phases NightSleep.phaseAllowed lets through, the
+    // rest are held whatever this says
+    default boolean nightHold() {
+        return false;
+    }
+
     // pure and cheap, the engine asks every tick. true = move on to the next phase
     boolean isDone(GamerFacts facts, RunState state, GamerConfig cfg);
 
@@ -61,11 +67,21 @@ public interface PhaseHandler {
     // Task.tick keeps the old child when isEqual says so but a new object per tick restarts its state
     Task tick(AltoClef mod, GamerContext ctx);
 
+    // we died and came back. a phase that holds a trip or a task in flight (they belong to the old body) lets go of it here; RunState stays
+    default void onRespawn() {
+    }
+
     default void onEnter(AltoClef mod, GamerContext ctx) {
     }
 
     // also called when the run stops or gets stuck
     default void onExit(AltoClef mod, GamerContext ctx) {
+    }
+
+    // true = the budget clock stands still right now (the stall timer does not). for a long walk or a capped side job that
+    // has its own limit, so the phase budget is spent on the work and not on getting there
+    default boolean holdsBudget() {
+        return false;
     }
 
     // seconds without progress before the watchdog times the phase out. 0 = never (waiting phases, they still have a budget)

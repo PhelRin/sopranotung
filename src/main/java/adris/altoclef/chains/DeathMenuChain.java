@@ -9,6 +9,7 @@ import adris.altoclef.tasksystem.TaskChain;
 import adris.altoclef.tasksystem.TaskRunner;
 import adris.altoclef.util.time.TimerGame;
 import adris.altoclef.util.time.TimerReal;
+import baritone.altoclef.AltoClefBridge;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.gui.screens.ConnectScreen;
@@ -106,7 +107,7 @@ public class DeathMenuChain extends TaskChain {
         // This might fix Weird fail to respawn that happened only once
         if (_prevScreen == DeathScreen.class) {
             if (_deathRetryTimer.elapsed()) {
-                Debug.logMessage("(RESPAWN RETRY WEIRD FIX...)");
+                Debug.logInternal("(RESPAWN RETRY WEIRD FIX...)");
                 _deathRetryTimer.reset();
                 _prevScreen = null;
             }
@@ -123,7 +124,7 @@ public class DeathMenuChain extends TaskChain {
                 _waitOnDeathScreenBeforeRespawnTimer.reset();
                 if (shouldAutoRespawn(mod)) {
                     _deathCount++;
-                    Debug.logMessage("RESPAWNING... (this is death #" + _deathCount + ")");
+                    Debug.logMessage("Respawning (death " + _deathCount + ").");
                     assert Minecraft.getInstance().player != null;
                     Component screenMessage = ((IDeathScreen) screen).getMessage();
                     String deathMessage = screenMessage != null ? screenMessage.getString() : "Unknown"; //"(not implemented yet)"; //screen.children().toString();
@@ -141,8 +142,9 @@ public class DeathMenuChain extends TaskChain {
                     Minecraft.getInstance().player.respawn();
                     Minecraft.getInstance().gui.setScreen(null);
                 } else {
-                    // Cancel if we die and are not auto-respawning.
-                    mod.cancelUserTask();
+                    // Cancel if we die and are not auto-respawning. through the bridge so a ";" line or a routine ends
+                    // too, the plain cancel ran the line's next part as if the dead task had finished
+                    AltoClefBridge.cancelUserTask();
                 }
             }
         } else {
@@ -151,16 +153,16 @@ public class DeathMenuChain extends TaskChain {
             }
             if (screen instanceof DisconnectedScreen) {
                 if (shouldAutoReconnect(mod)) {
-                    Debug.logMessage("RECONNECTING: Going to Multiplayer Screen");
+                    Debug.logMessage("Reconnecting...");
                     _reconnecting = true;
                     Minecraft.getInstance().gui.setScreen(new JoinMultiplayerScreen(new TitleScreen()));
                 } else {
-                    // Cancel if we disconnect and are not auto-reconnecting.
-                    mod.cancelUserTask();
+                    // Cancel if we disconnect and are not auto-reconnecting. same deal as the death one above
+                    AltoClefBridge.cancelUserTask();
                 }
             } else if (screen instanceof JoinMultiplayerScreen && _reconnecting && _reconnectTimer.elapsed()) {
                 _reconnectTimer.reset();
-                Debug.logMessage("RECONNECTING: Going ");
+                Debug.logInternal("RECONNECTING: Going ");
                 _reconnecting = false;
 
                 if (_prevServerEntry == null) {

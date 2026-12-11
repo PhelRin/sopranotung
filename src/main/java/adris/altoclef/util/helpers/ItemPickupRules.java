@@ -1,10 +1,13 @@
 package adris.altoclef.util.helpers;
 
+import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 // the one place that decides if a drop is worth walking to. the rule is: items in water are not, unless we can grab
@@ -49,6 +52,12 @@ public final class ItemPickupRules {
         return canMakeRoom ? Room.MAKE_ROOM : Room.GIVE_UP;
     }
 
+    // armor we would put on is worth a slot even when the bag is all things we keep: the death pile only gets one look, and
+    // the helmet is the thing we came back for. the slot comes from the last resort pick
+    public static boolean canMakeRoom(boolean canMakeRoom, boolean wearable, boolean lastResortThere) {
+        return canMakeRoom || (wearable && lastResortThere);
+    }
+
     public interface Terrain {
         // any water at all, source, flowing or waterlogged
         boolean water(int x, int y, int z);
@@ -58,6 +67,11 @@ public final class ItemPickupRules {
 
         // nothing to collide with and no liquid, so a body fits here
         boolean open(int x, int y, int z);
+
+        // burns whoever stands on it. off by default, only the lava exit cares and this interface has a lot of fakes
+        default boolean magma(int x, int y, int z) {
+            return false;
+        }
     }
 
     // any lava at all, source or flowing
@@ -116,12 +130,33 @@ public final class ItemPickupRules {
             }
 
             @Override
+            public boolean magma(int x, int y, int z) {
+                return level.getBlockState(new BlockPos(x, y, z)).is(Blocks.MAGMA_BLOCK);
+            }
+
+            @Override
             public boolean open(int x, int y, int z) {
                 BlockPos pos = new BlockPos(x, y, z);
                 BlockState state = level.getBlockState(pos);
                 return state.getFluidState().isEmpty() && state.getCollisionShape(level, pos).isEmpty();
             }
         };
+    }
+
+    // what a swim is worth: the eyes are what the stronghold hunt runs on (thrown over open ocean they land well off a bridge,
+    // where no dry spot is within reach), and the rest is a death pile that sank or a kit nobody remakes in a minute. the pickup
+    // water watchdog still drops any of these that we are not getting closer to
+    private static final Set<String> SWIM_FOR = Set.of(
+            "ender_eye", "ender_pearl", "blaze_rod", "diamond_pickaxe", "iron_sword", "diamond_sword", "shield", "water_bucket",
+            "iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots",
+            "diamond_helmet", "diamond_chestplate", "diamond_leggings", "diamond_boots");
+
+    public static boolean worthSwimming(String itemPath) {
+        return SWIM_FOR.contains(itemPath);
+    }
+
+    public static boolean worthSwimming(ItemEntity drop) {
+        return worthSwimming(BuiltInRegistries.ITEM.getKey(drop.getItem().getItem()).getPath());
     }
 
     public static boolean isPickupSafe(ItemEntity item) {

@@ -82,6 +82,47 @@ public class InputControlsTest {
         assertTrue(controls.isHeldDown(Input.CLICK_RIGHT));
     }
 
+    // the magma sneak lets go on its own name and the shield's sneak stays down
+    @Test
+    public void aSneakOwnerLettingGoLeavesTheShieldsSneak() {
+        Object magma = new Object();
+        Object shield = new Object();
+        controls.hold(Input.SNEAK, shield);
+        controls.hold(Input.SNEAK, magma);
+        assertTrue(controls.isHeldBy(Input.SNEAK, magma));
+        controls.releaseOwnedBy(magma);
+        assertFalse(controls.isHeldBy(Input.SNEAK, magma));
+        assertTrue(controls.isHeldBy(Input.SNEAK, shield));
+        assertTrue(controls.isHeldDown(Input.SNEAK));
+    }
+
+    // mining tasks release sneak by hand every tick: a pinned sneak rides it out and only the unpin lifts it
+    @Test
+    public void aPinnedKeySurvivesAPlainRelease() {
+        Object magma = new Object();
+        controls.pin(Input.SNEAK, magma);
+        controls.release(Input.SNEAK);
+        assertTrue(controls.isHeldDown(Input.SNEAK));
+        assertTrue(controls.isHeldBy(Input.SNEAK, magma));
+        controls.unpin(Input.SNEAK, magma);
+        assertFalse(controls.isHeldDown(Input.SNEAK));
+        // and a plain release works as it always did again
+        controls.hold(Input.SNEAK);
+        controls.release(Input.SNEAK);
+        assertFalse(controls.isHeldDown(Input.SNEAK));
+    }
+
+    @Test
+    public void unpinningLeavesAnotherOwnersSneak() {
+        Object magma = new Object();
+        Object shield = new Object();
+        controls.hold(Input.SNEAK, shield);
+        controls.pin(Input.SNEAK, magma);
+        controls.unpin(Input.SNEAK, magma);
+        assertTrue(controls.isHeldDown(Input.SNEAK));
+        assertTrue(controls.isHeldBy(Input.SNEAK, shield));
+    }
+
     // and the food chain's plain release still wins over every shield, eating needs the use key
     @Test
     public void aPlainReleaseLiftsEveryOwner() {
@@ -89,5 +130,54 @@ public class InputControlsTest {
         controls.hold(Input.CLICK_RIGHT, new Object());
         controls.release(Input.CLICK_RIGHT);
         assertFalse(controls.isHeldDown(Input.CLICK_RIGHT));
+    }
+
+    // the edge brake pins sneak on its own name: letting go must not lift the magma sneak's pin
+    @Test
+    public void twoPinnersShareASneakAndTheLastOneLiftsIt() {
+        Object magma = new Object();
+        Object brake = new Object();
+        controls.pin(Input.SNEAK, magma);
+        controls.pin(Input.SNEAK, brake);
+        controls.unpin(Input.SNEAK, brake);
+        assertFalse(controls.isPinnedBy(Input.SNEAK, brake));
+        assertTrue(controls.isPinnedBy(Input.SNEAK, magma));
+        controls.release(Input.SNEAK);
+        assertTrue(controls.isHeldDown(Input.SNEAK));
+        controls.unpin(Input.SNEAK, magma);
+        assertFalse(controls.isHeldDown(Input.SNEAK));
+    }
+
+    // a screen lets every key up, the next pin's fresh hold forgets the magma claim. the magma pin still has to hold it
+    @Test
+    public void aPinSurvivesAnotherPinnerAfterTheGameLetTheKeyUp() {
+        Object magma = new Object();
+        Object brake = new Object();
+        controls.pin(Input.SNEAK, magma);
+        keys.setDown(Input.SNEAK, false);
+        controls.pin(Input.SNEAK, brake);
+        controls.unpin(Input.SNEAK, brake);
+        assertTrue(controls.isHeldDown(Input.SNEAK));
+        controls.unpin(Input.SNEAK, magma);
+        assertFalse(controls.isHeldDown(Input.SNEAK));
+    }
+
+    private static final class Aura {
+    }
+
+    private static final class Magma {
+    }
+
+    // the lava sneak log line names its holders, so the next thing that sinks us has a name
+    @Test
+    public void holdersOfNamesEveryClaimAndThePin() {
+        assertEquals("nobody", controls.holdersOf(Input.SNEAK));
+        controls.hold(Input.SNEAK, new Aura());
+        assertEquals("Aura", controls.holdersOf(Input.SNEAK));
+        controls.pin(Input.SNEAK, new Magma());
+        String both = controls.holdersOf(Input.SNEAK);
+        assertTrue(both, both.contains("Aura") && both.contains("Magma") && both.endsWith("(pinned)"));
+        controls.hold(Input.JUMP);
+        assertEquals("nobody", controls.holdersOf(Input.JUMP));
     }
 }

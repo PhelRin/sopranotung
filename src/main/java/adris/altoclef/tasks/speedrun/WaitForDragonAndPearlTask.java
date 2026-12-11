@@ -1,5 +1,6 @@
 package adris.altoclef.tasks.speedrun;
 
+import adris.altoclef.tasks.speedrun.gamer.end.CrystalBlast;
 import adris.altoclef.AltoClef;
 import adris.altoclef.Debug;
 import adris.altoclef.tasks.entity.DoToClosestEntityTask;
@@ -59,6 +60,16 @@ public class WaitForDragonAndPearlTask extends Task implements IDragonWaiter {
     private Task _pillarUpFurther;
 
     private boolean _hasPillar = false;
+    // the bed strategy never pillars: from up there the bot could not get back down in time for a landing
+    private final boolean _groundOnly;
+
+    public WaitForDragonAndPearlTask() {
+        this(false);
+    }
+
+    public WaitForDragonAndPearlTask(boolean groundOnly) {
+        _groundOnly = groundOnly;
+    }
 
     @Override
     public void setExitPortalTop(BlockPos top) {
@@ -101,7 +112,7 @@ public class WaitForDragonAndPearlTask extends Task implements IDragonWaiter {
 
         // pearls decide it every tick: a pearl in the bag is the pillar and the throw, none is the ground. nothing is
         // remembered, so a pearl thrown (or never crafted) does not leave us climbing or hunting for another
-        if (DragonWaitRules.mode(mod.getItemStorage().hasItem(Items.ENDER_PEARL) ? 1 : 0) == DragonWaitRules.Mode.GROUND) {
+        if (_groundOnly || DragonWaitRules.mode(mod.getItemStorage().hasItem(Items.ENDER_PEARL) ? 1 : 0) == DragonWaitRules.Mode.GROUND) {
             return groundTick(mod);
         }
 
@@ -132,7 +143,7 @@ public class WaitForDragonAndPearlTask extends Task implements IDragonWaiter {
 
         // Our trigger to throw is that the dragon starts perching. We can be an arbitrary distance and we'll still do it lol
         if (_dragonIsPerching && LookHelper.cleanLineOfSight(mod.getPlayer(), _targetToPearl.above(), 300)) {
-            Debug.logMessage("THROWING PEARL!!");
+            Debug.logInternal("THROWING PEARL!!");
             return _throwPearlTask;
         }
         if (mod.getPlayer().blockPosition().getY() < minHeight) {
@@ -149,7 +160,7 @@ public class WaitForDragonAndPearlTask extends Task implements IDragonWaiter {
                 if (mod.getEntityTracker().entityFound(EndCrystal.class)) {
                     return new DoToClosestEntityTask(
                             (toDestroy) -> {
-                                if (toDestroy.closerThan(mod.getPlayer(), 7)) {
+                                if (toDestroy.closerThan(mod.getPlayer(), 7) && CrystalBlast.safeToSwing(CrystalStep.blastDamage(mod, mod.getPlayer(), toDestroy))) {
                                     mod.getControllerExtras().attack(toDestroy);
                                 }
                                 if (mod.getPlayer().blockPosition().getY() < minHeight) {
@@ -173,13 +184,13 @@ public class WaitForDragonAndPearlTask extends Task implements IDragonWaiter {
             Optional<Entity> dragonFireball = mod.getEntityTracker().getClosestEntity(DragonFireball.class);
             if (dragonFireball.isPresent() && dragonFireball.get().closerThan(mod.getPlayer(), DRAGON_FIREBALL_TOO_CLOSE_RANGE) && LookHelper.cleanLineOfSight(mod.getPlayer(), dragonFireball.get().position(), DRAGON_FIREBALL_TOO_CLOSE_RANGE)) {
                 _pillarUpFurther = new GetToYTask(mod.getPlayer().getBlockY() + 5);
-                Debug.logMessage("HOLDUP");
+                Debug.logInternal("HOLDUP");
                 return _pillarUpFurther;
             }
             if (mod.getEntityTracker().entityFound(EndCrystal.class)) {
                 return new DoToClosestEntityTask(
                         (toDestroy) -> {
-                            if (toDestroy.closerThan(mod.getPlayer(), 7)) {
+                            if (toDestroy.closerThan(mod.getPlayer(), 7) && CrystalBlast.safeToSwing(CrystalStep.blastDamage(mod, mod.getPlayer(), toDestroy))) {
                                 mod.getControllerExtras().attack(toDestroy);
                             }
                             if (mod.getPlayer().blockPosition().getY() < minHeight) {
@@ -228,8 +239,8 @@ public class WaitForDragonAndPearlTask extends Task implements IDragonWaiter {
         return _heightPillarTask;
     }
 
-    // no pearl to get down with: stand 8 to 12 out from the fountain on the ground and let the bed task walk up to its spot
-    // when the dragon perches. no pillar, no hunting, an enderman is not worth leaving the fight for
+    // no pearl to get down with: stand on the ground ring around the fountain (8 to 12, the bed fight's 13.5 to 16 outside the
+    // wings) and let the bed task walk up to its stand once the perched dragon's yaw is frozen. no pillar, no hunting, an enderman is not worth leaving the fight for
     private Task groundTick(AltoClef mod) {
         double px = mod.getPlayer().getX();
         double pz = mod.getPlayer().getZ();
@@ -262,8 +273,8 @@ public class WaitForDragonAndPearlTask extends Task implements IDragonWaiter {
             return _dodgeTask;
         }
 
-        DragonWaitRules.Spot spot = DragonWaitRules.groundSpot(px, pz, fx, fz);
-        boolean settled = DragonWaitRules.inGroundRing(px, pz, fx, fz);
+        DragonWaitRules.Spot spot = _groundOnly ? DragonWaitRules.bedSpot(px, pz, fx, fz) : DragonWaitRules.groundSpot(px, pz, fx, fz);
+        boolean settled = _groundOnly ? DragonWaitRules.inBedRing(px, pz, fx, fz) : DragonWaitRules.inGroundRing(px, pz, fx, fz);
         // walking back to the ring through a cloud that is still there is how we would stand in it again
         boolean cloudAtSpot = cloud.isPresent() && cloud.get() instanceof AreaEffectCloud c
                 && DragonWaitRules.clearOfCloud(spot.x(), spot.z(), c.getX(), c.getZ(), c.getRadius()) != null;
@@ -310,7 +321,7 @@ public class WaitForDragonAndPearlTask extends Task implements IDragonWaiter {
 
     @Override
     protected boolean isEqual(Task other) {
-        return other instanceof WaitForDragonAndPearlTask;
+        return other instanceof WaitForDragonAndPearlTask task && task._groundOnly == _groundOnly;
     }
 
     @Override

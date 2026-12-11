@@ -13,13 +13,23 @@ public final class BiteRules {
     public static final int USE_START_TICKS = 10;
     // presses again before we give up for a while, and how long a while is
     public static final int RETRIES = 3;
+    // a laggy server can leave a normal bite at about -32 before the completion arrives
+    public static final int STUCK_TICKS = 40;
     public static final int BACKOFF_TICKS = 40;
     // something with a name hit us this recently and a standing meal is off (the game forgets the damage source after 40)
     public static final int HIT_TICKS = 40;
+    // a knock is about this long in the air (hurtTime is ten too)
+    public static final int KNOCK_TICKS = 10;
     public static final int NO_HIT = Integer.MAX_VALUE;
     // starving and stuck behind a stop that does not come: ticks of wanting one, and the hunger that makes it an emergency
     public static final int ESCAPE_TICKS = 200;
     public static final int STARVING_HUNGER = 6;
+
+    // the shield was called for this tick or the one before (the food chain asks before mob defense has run). a stamp from the
+    // future is a clock that went backwards, a new world, and nothing there is dodging
+    public static boolean dodgeHolds(long now, long dodgeTick) {
+        return dodgeTick != Long.MIN_VALUE && now >= dodgeTick && now - dodgeTick <= 1;
+    }
 
     private BiteRules() {
     }
@@ -89,6 +99,9 @@ public final class BiteRules {
     }
 
     public static Verdict verdict(Scene s) {
+        // flying from a hit is the one time even the fight waits for a new bite: chewing cuts the move input to a fifth, and the
+        // lean that keeps a knock off a rim is move input. a bite already going is left alone
+        if (s.combat() && !s.meal() && airborne(s) && knocked(s.hitAge())) return Verdict.WAIT;
         // the fight code decides how it eats, we are not in that business
         if (s.combat()) return Verdict.CHEW_ON_THE_MOVE;
         // somebody just hit us. standing still to chew is the last thing to do, and the fight code gets to decide what
@@ -120,6 +133,10 @@ public final class BiteRules {
         return !s.onGround() && !s.inWater() && !s.onLadder() && !s.riding();
     }
 
+    static boolean knocked(int ticksSinceHit) {
+        return ticksSinceHit >= 0 && ticksSinceHit <= KNOCK_TICKS;
+    }
+
     // the damage source's own age is only known to the game for 40 ticks, the chain keeps its own count
     public static boolean recentlyHit(int ticksSinceHit) {
         return ticksSinceHit >= 0 && ticksSinceHit <= HIT_TICKS;
@@ -129,6 +146,23 @@ public final class BiteRules {
     // wither, falls, fire, lava and hunger have neither
     public static boolean entityHit(boolean hasAttacker, boolean hasDirectEntity) {
         return hasAttacker || hasDirectEntity;
+    }
+
+    // what drops a bite: a hit with a body that is not a projectile. an arrow or a fireball comes from a mob that is nowhere
+    // near, so standing to chew is not the wrong call for it (the shield rules have their own say), a zombie in contact is
+    public static boolean contactHit(boolean hasAttacker, boolean hasDirectEntity, boolean projectile) {
+        return !projectile && entityHit(hasAttacker, hasDirectEntity);
+    }
+
+    // a bite in progress gives way to the projectile shield only when the thing is about to land: raising it quick-moves the
+    // food out of the hand, and the bite starts over from nothing
+    public static final double SHIELD_IMPACT_TICKS = 10;
+    // a ghast ball speeds up on the way in and ticksToClosest assumes today's speed, so its clock reads long: 16 on it is
+    // about when the shield still has its 5 ticks to come up. a lost bite costs a second, a ghast ball costs the run
+    public static final double SHIELD_IMPACT_FIREBALL_TICKS = 16;
+
+    public static boolean shieldMayStart(boolean biting, double impactTicks, boolean fireball) {
+        return !biting || impactTicks <= (fireball ? SHIELD_IMPACT_FIREBALL_TICKS : SHIELD_IMPACT_TICKS);
     }
 
     // starving behind a stop that does not come. only water and a boat are worth the risk of chewing on the move: a swim
@@ -192,6 +226,8 @@ public final class BiteRules {
         HOLD,
         // let go of the key for this tick, the next hold is a clean rising edge
         PRESS_AGAIN,
+        // the use is on but never finishes: tell the server to let go of it (see UseWatch), then press again
+        RELEASE,
         // it will not start, stop trying for BACKOFF_TICKS
         BACK_OFF
     }
@@ -201,6 +237,8 @@ public final class BiteRules {
     public static final class UseWatch {
         private int idle;
         private int retries;
+        // separate from retries on purpose: a use that is on resets retries, and a stuck use is always on
+        private int stuck;
         private int backoff;
         private int steps;
         private int startedAt;
@@ -208,6 +246,12 @@ public final class BiteRules {
         private boolean started;
 
         public Press step(boolean using) {
+            return step(using, 0);
+        }
+
+        // remaining is the client's use timer. a bite that sits well below zero never got its completion from the server
+        // (the server is still "using" something else, a shield that broke under us), so more holding will not fix it
+        public Press step(boolean using, int remaining) {
             started = using && !wasUsing;
             wasUsing = using;
             if (started) {
@@ -217,6 +261,15 @@ public final class BiteRules {
             if (using) {
                 idle = 0;
                 retries = 0;
+                if (remaining < -STUCK_TICKS) {
+                    if (stuck >= RETRIES) {
+                        backoff = BACKOFF_TICKS;
+                        stuck = 0;
+                        return Press.BACK_OFF;
+                    }
+                    stuck++;
+                    return Press.RELEASE;
+                }
                 return Press.HOLD;
             }
             idle++;
@@ -257,6 +310,7 @@ public final class BiteRules {
         public void reset() {
             idle = 0;
             retries = 0;
+            stuck = 0;
             steps = 0;
             startedAt = 0;
             wasUsing = false;

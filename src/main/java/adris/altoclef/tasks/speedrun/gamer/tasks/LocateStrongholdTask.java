@@ -35,13 +35,16 @@ public class LocateStrongholdTask extends Task {
     private static final int STILL_TICKS = 4;
     // after a throw we wait this long for the eye entity to be gone so the item drop exists
     private static final double COLLECT_WAIT_SECONDS = 9;
-    private static final double DROP_SETTLE_SECONDS = 1.5;
-    private static final double PICKUP_SECONDS = 20;
+    // a drop over rough ground can take longer than 20 to reach, and a lost eye costs way more than the extra wait
+    private static final double PICKUP_SECONDS = 40;
     private static final double PICKUP_RANGE = 40;
     private static final int ADVISE_EVERY_TICKS = 10;
     private static final int FRAME_CHECK_EVERY_TICKS = 5;
     // two walk legs in a row that went nowhere = this place is not walkable the way the estimator wants
     private static final int MAX_STALLED_LEGS = 2;
+    // a water spot with no shore in reach is asked again this much later. pickColumn on open ocean is ~30k probes, same pace as
+    // the room search's no dry land retry
+    private static final double NO_SHORE_RETRY_SECONDS = 30;
 
     private final GamerContext ctx;
     private final Task _overworldTask = new DefaultGoToDimensionTask(Dimension.OVERWORLD);
@@ -53,12 +56,15 @@ public class LocateStrongholdTask extends Task {
     private LocateLegPlanner.Leg leg;
     private Stage stage = Stage.DECIDE;
     private Task legTask;
-    private Task pickupTask;
+    private PickupDroppedItemTask pickupTask;
+    // where the eye was the last tick we saw it, for the per throw log line. null = never seen
+    private double[] lastEyePos;
     private double legX;
     private double legZ;
     private boolean legIsArrive;
     private boolean legIsRelocate;
     private boolean forceThrow;
+    private final EyeThrowObserver.Streak interruptStreak = new EyeThrowObserver.Streak();
     // after a throw we got nothing from, throw somewhere else (the same spot would give the same nothing)
     private boolean forceWalk;
     private boolean started;
@@ -69,6 +75,9 @@ public class LocateStrongholdTask extends Task {
     private int tickCounter;
     private boolean done;
     private double stageSince;
+    private double noShoreUntil;
+    // when the eye entity was first seen gone while collecting. NaN = not yet
+    private double _eyeGoneAt = Double.NaN;
     private final TimerGame _pickupTimer = new TimerGame(PICKUP_SECONDS);
     private String step = "Throwing an Eye of Ender";
 
@@ -102,6 +111,8 @@ public class LocateStrongholdTask extends Task {
         for (RunState.Ray r : state.strongholdRays) {
             estimator.addRay(new StrongholdEstimator.Ray(r.ox, r.oz, r.dx, r.dz, r.dived));
         }
+        // eyeThrows counts every throw, rays only the accepted ones: the gap is rejected throws the fit has to remember
+        estimator.restoreRejects(state.eyeThrows - state.strongholdRays.size());
         List<StrongholdEstimator.Ray> known = estimator.rays();
         if (!known.isEmpty()) {
             lastThrowX = known.get(known.size() - 1).ox();
@@ -137,6 +148,11 @@ public class LocateStrongholdTask extends Task {
 
     @Override
     protected void onStop(AltoClef mod, Task interruptTask) {
+        // an eye thrown right before a stop is gone by the time we are back, that is not a dud throw. interrupt or a real
+        // stop of this same instance (the night trip, the food hunt), it keeps running afterwards either way
+        if (stage == Stage.OBSERVE && observer != null) {
+            observer.markInterrupted();
+        }
         mod.getBlockTracker().stopTracking(Blocks.END_PORTAL_FRAME);
     }
 
@@ -163,11 +179,14 @@ public class LocateStrongholdTask extends Task {
     private void enter(AltoClef mod, Stage next) {
         stage = next;
         stageSince = seconds(mod);
+        _eyeGoneAt = Double.NaN;
         stillTicks = 0;
     }
 
+    // the task's own clock, not game time: it only ticks while we are the running task, so a night trip or a fight
+    // in the middle of a leg (or of THROW) does not eat the leg budget. restarts keep it, see timeOnTaskSeconds
     private double seconds(AltoClef mod) {
-        return mod.getWorld().getGameTime() / 20.0;
+        return timeOnTaskSeconds();
     }
 
     private long ticks(AltoClef mod) {
@@ -177,13 +196,20 @@ public class LocateStrongholdTask extends Task {
     // a frame in line of sight on the way (a lucky ravine, a library window): the room phase can take it from here
     private boolean framesSeenOnTheWay(AltoClef mod) {
         List<int[]> frames = StrongholdScan.seenFrames(mod);
+        boolean seen = !frames.isEmpty();
+        if (!seen) {
+            // loaded but behind a wall still counts, same trust as #goto end_portal_frame
+            frames = StrongholdScan.knownFrames(mod, mod.getPlayer().getX(), mod.getPlayer().getZ());
+        }
         if (frames.isEmpty()) {
             return false;
         }
         int[] f = frames.get(0);
         ctx.state().strongholdStart = new RunState.Pos(f[0], f[1], f[2]);
         ctx.save();
-        ctx.log("saw an end portal frame, going straight for it");
+        ctx.log(seen ? "saw an end portal frame, going straight for it"
+                : "an end portal frame is loaded " + Math.round(Math.hypot(f[0] - mod.getPlayer().getX(), f[2] - mod.getPlayer().getZ()))
+                + " blocks away, going straight for it");
         done = true;
         return true;
     }
@@ -195,6 +221,9 @@ public class LocateStrongholdTask extends Task {
         // an eye still in the air or on the floor from before an interrupt: go and get it before anything else
         if (collectPending(mod)) {
             enter(mod, Stage.COLLECT);
+            return null;
+        }
+        if (waterHandOff(mod)) {
             return null;
         }
         if (estimator.rays().isEmpty() && state.relocateFrom != null && !legIsRelocate) {
@@ -215,7 +244,7 @@ public class LocateStrongholdTask extends Task {
             forceThrow = false;
             return beginThrow(mod);
         }
-        StrongholdEstimator.Advice a = estimator.advise(px, pz, walkedSinceThrow(px, pz));
+        StrongholdEstimator.Advice a = estimator.advise(px, pz, walkedSinceThrow(px, pz), mod.getItemStorage().getItemCount(Items.ENDER_EYE));
         switch (a.step()) {
             case THROW -> {
                 return beginThrow(mod);
@@ -252,6 +281,7 @@ public class LocateStrongholdTask extends Task {
         if (baseline <= 0) {
             return false;
         }
+        // same blind spot as collect(): a falling eye item reads as no drop, so this only holds up after an interrupt
         boolean pending = LocateLegPlanner.collectPending(baseline, mod.getItemStorage().getItemCount(Items.ENDER_EYE),
                 mod.getEntityTracker().entityFound(EyeOfEnder.class), nearDrop(mod));
         if (!pending) {
@@ -270,6 +300,36 @@ public class LocateStrongholdTask extends Task {
         ctx.progress("stronghold start found");
         ctx.log("the eye dived, the stronghold is right under " + (int) a.x() + ", " + (int) a.z());
         done = true;
+    }
+
+    // a settled estimate out over the water: the last legs would be rowed past drowned to throw the dive eye from a boat, and the dig
+    // after it would start from the surface. ROOM digs down from the nearest shore instead (StrongholdRoomSearchTask.toStart), so
+    // it gets the spot as soon as the column is loaded. no shore in reach = the usual way, the boat gets us there
+    private boolean waterHandOff(AltoClef mod) {
+        if (seconds(mod) < noShoreUntil) {
+            return false;
+        }
+        Optional<double[]> spot = estimator.settledSpot(mod.getItemStorage().getItemCount(Items.ENDER_EYE));
+        if (spot.isEmpty()) {
+            return false;
+        }
+        int x = (int) Math.floor(spot.get()[0]);
+        int z = (int) Math.floor(spot.get()[1]);
+        RoomRetarget.Probe probe = StrongholdRoomSearchTask.probe(mod);
+        // the cheap half first, the shore pick only for water we can see
+        if (!RoomRetarget.underWater(probe, x, z)) {
+            return false;
+        }
+        if (RoomRetarget.shoreFor(probe, x, z).isEmpty()) {
+            noShoreUntil = seconds(mod) + NO_SHORE_RETRY_SECONDS;
+            return false;
+        }
+        ctx.state().strongholdStart = new RunState.Pos(x, 0, z);
+        persist();
+        ctx.progress("stronghold start found");
+        ctx.log("the estimate at " + x + ", " + z + " is under water, the room search digs in from the shore");
+        done = true;
+        return true;
     }
 
     private void startLeg(AltoClef mod, double x, double z, boolean arrive) {
@@ -296,7 +356,7 @@ public class LocateStrongholdTask extends Task {
             return legDone(mod);
         }
         if (leg.expired(now)) {
-            Debug.logMessage("walk leg gave up: " + leg.why(now) + ", throwing from here");
+            Debug.logInternal("walk leg gave up: " + leg.why(now) + ", throwing from here");
             stalledLegs++;
             if (stalledLegs > MAX_STALLED_LEGS) {
                 ctx.fail("cannot make progress walking toward the stronghold");
@@ -306,6 +366,9 @@ public class LocateStrongholdTask extends Task {
             clearRelocate();
             forceThrow = true;
             enter(mod, Stage.DECIDE);
+            return null;
+        }
+        if (tickCounter % ADVISE_EVERY_TICKS == 0 && !legIsRelocate && waterHandOff(mod)) {
             return null;
         }
         if (tickCounter % ADVISE_EVERY_TICKS == 0 && adviceChanged(mod, px, pz)) {
@@ -320,7 +383,7 @@ public class LocateStrongholdTask extends Task {
         if (legIsRelocate) {
             return false;
         }
-        StrongholdEstimator.Advice a = estimator.advise(px, pz, walkedSinceThrow(px, pz));
+        StrongholdEstimator.Advice a = estimator.advise(px, pz, walkedSinceThrow(px, pz), mod.getItemStorage().getItemCount(Items.ENDER_EYE));
         if (a.step() == StrongholdEstimator.Step.WALK || a.step() == StrongholdEstimator.Step.ARRIVE) {
             return Math.hypot(a.x() - legX, a.z() - legZ) > 8;
         }
@@ -382,6 +445,8 @@ public class LocateStrongholdTask extends Task {
         }
         // persisted so a relog or an interrupt between the throw and the pickup still knows an eye is out there
         ctx.state().eyeBaseline = mod.getItemStorage().getItemCount(Items.ENDER_EYE);
+        Debug.logInternal(throwLine(mod));
+        lastEyePos = null;
         observer = new EyeThrowObserver(mod.getPlayer().getX(), mod.getPlayer().getZ(), ticks(mod));
         Minecraft.getInstance().gameMode.useItem(mod.getPlayer(), InteractionHand.MAIN_HAND);
         enter(mod, Stage.OBSERVE);
@@ -392,15 +457,28 @@ public class LocateStrongholdTask extends Task {
         step = "Following the eyes";
         setDebugState("Watching the eye", step);
         Optional<Entity> eye = mod.getEntityTracker().getClosestEntity(EyeOfEnder.class);
+        eye.ifPresent(e -> lastEyePos = new double[]{e.getX(), e.getY(), e.getZ()});
         EyeThrowObserver.Result r = eye.isPresent()
                 ? observer.observe(ticks(mod), true, eye.get().getX(), eye.get().getY(), eye.get().getZ())
                 : observer.observe(ticks(mod), false, 0, 0, 0);
-        switch (r.outcome()) {
+        EyeThrowObserver.Outcome booked = interruptStreak.book(r.outcome());
+        if (booked != EyeThrowObserver.Outcome.PENDING) {
+            Debug.logInternal("eyes: observed " + booked + " (" + r.why() + "), last eye pos " + describePos(lastEyePos));
+        }
+        switch (booked) {
             case PENDING -> {
+            }
+            case INTERRUPTED -> {
+                // no dud on the ledger, the throw just never got watched. the baseline stays, and decide() runs collectPending
+                // first so a stray eye gets picked up before the next throw overwrites it. forceThrow skips the estimator advice and
+                // throws again from here, and it stays set across a collect detour so the throw still happens after it)
+                observer = null;
+                forceThrow = true;
+                enter(mod, Stage.DECIDE);
             }
             case EMPTY -> {
                 ledger.empty();
-                Debug.logMessage("empty eye throw: " + r.why());
+                Debug.logInternal("empty eye throw: " + r.why());
                 if (ledger.tooManyEmpty()) {
                     ctx.fail("threw an Eye of Ender " + ledger.counted() + " times and no eye ever appeared");
                     return null;
@@ -428,7 +506,7 @@ public class LocateStrongholdTask extends Task {
         lastThrowX = observer.originX();
         lastThrowZ = observer.originZ();
         if (!estimator.addRay(r.ray())) {
-            Debug.logMessage("estimator rejected the ray (parallel, behind us or an outlier)");
+            Debug.logInternal("estimator rejected the ray (parallel, behind us or an outlier)");
         }
         persist();
         ctx.progress("eye thrown");
@@ -443,37 +521,78 @@ public class LocateStrongholdTask extends Task {
         double waited = seconds(mod) - stageSince;
         int baseline = Math.max(1, ctx.state().eyeBaseline);
         if (pickupTask != null) {
-            if (_pickupTimer.elapsed() || mod.getItemStorage().getItemCount(Items.ENDER_EYE) >= baseline) {
+            boolean back = mod.getItemStorage().getItemCount(Items.ENDER_EYE) >= baseline;
+            String gaveUp = pickupTask.gaveUpReason();
+            if (_pickupTimer.elapsed() || back || gaveUp != null) {
                 pickupTask = null;
-                return endCollect(mod);
+                return endCollect(mod, baseline, back ? "back" : gaveUp != null ? "gave up, " + gaveUp : "timed out");
             }
             return pickupTask;
         }
         if (flying && waited < COLLECT_WAIT_SECONDS) {
             return null;
         }
-        if (waited < DROP_SETTLE_SECONDS && !flying) {
-            // the item entity shows up a moment after the eye goes
-            if (!mod.getEntityTracker().itemDropped(Items.ENDER_EYE)) {
-                return null;
-            }
+        if (!flying && Double.isNaN(_eyeGoneAt)) {
+            _eyeGoneAt = seconds(mod);
+        }
+        // the item falls from ~8 blocks up and the tracker only lists it once it is near the ground, so the clock
+        // runs from when the eye went, not from when we entered collect
+        if (LocateLegPlanner.settleWait(flying, seconds(mod) - _eyeGoneAt,
+                mod.getEntityTracker().itemDropped(Items.ENDER_EYE))) {
+            return null;
         }
         if (mod.getItemStorage().getItemCount(Items.ENDER_EYE) < baseline && nearDrop(mod)) {
             pickupTask = new PickupDroppedItemTask(Items.ENDER_EYE, baseline);
+            Debug.logInternal("eyes: drop at " + describePos(mod.getEntityTracker().getClosestItemDrop(Items.ENDER_EYE)
+                    .map(d -> new double[]{d.getX(), d.getY(), d.getZ()}).orElse(null)) + ", walking to it");
             _pickupTimer.reset();
             return pickupTask;
         }
-        return endCollect(mod);
+        boolean back = mod.getItemStorage().getItemCount(Items.ENDER_EYE) >= baseline;
+        Debug.logInternal("eyes: drop " + (back ? "already picked up" : "none within " + (int) PICKUP_RANGE));
+        if (!back) {
+            Debug.logInternal("eyes: raw eye items in the world " + rawEyeItems(mod));
+        }
+        return endCollect(mod, baseline, back ? "back" : "shattered or never seen");
+    }
+
+    // one line per throw: what we held going in, which throw it is, and where the guess stands
+    private String throwLine(AltoClef mod) {
+        String est = estimator.estimate().map(e -> " est=" + Math.round(e.x()) + "," + Math.round(e.z()) + " dist="
+                + Math.round(Math.hypot(e.x() - mod.getPlayer().getX(), e.z() - mod.getPlayer().getZ()))
+                + " radius=" + Math.round(e.radius())).orElse(" est=none");
+        return "eyes: throw #" + (ledger.counted() + 1) + " held=" + ctx.state().eyeBaseline + est;
     }
 
     // the eye is back, or it shattered, or we gave up on it: nothing left to collect
-    private Task endCollect(AltoClef mod) {
+    private Task endCollect(AltoClef mod, int baseline, String how) {
+        Debug.logInternal("eyes: collect over, " + how + " (held " + mod.getItemStorage().getItemCount(Items.ENDER_EYE)
+                + ", before the throw " + baseline + ")");
         ctx.state().eyeBaseline = 0;
         enter(mod, Stage.DECIDE);
         return null;
     }
 
-    private boolean nearDrop(AltoClef mod) {        return mod.getEntityTracker().getClosestItemDrop(Items.ENDER_EYE)
+    private static String describePos(double[] p) {
+        return p == null ? "none" : Math.round(p[0]) + "," + Math.round(p[1]) + "," + Math.round(p[2]);
+    }
+
+    // every ender eye item the client knows of, grounded or not, past the tracker's filters: a lost throw with one of these in it
+    // is a pickup we missed, an empty list is a real shatter (debug: losses well over the 20% break rate need telling apart)
+    private String rawEyeItems(AltoClef mod) {
+        StringBuilder out = new StringBuilder();
+        for (net.minecraft.world.entity.Entity e : mod.getWorld().entitiesForRendering()) {
+            if (e instanceof net.minecraft.world.entity.item.ItemEntity item && item.getItem().is(Items.ENDER_EYE)) {
+                out.append(" [").append(describePos(new double[]{e.getX(), e.getY(), e.getZ()}))
+                        .append(" ground=").append(e.onGround()).append(" d=").append(Math.round(e.distanceTo(mod.getPlayer())))
+                        .append("]");
+            }
+        }
+        return (out.length() == 0 ? "none" : out.toString()) + ", last eye " + describePos(lastEyePos);
+    }
+
+    private boolean nearDrop(AltoClef mod) {
+        return mod.getEntityTracker().getClosestItemDrop(Items.ENDER_EYE)
                 .map(e -> e.distanceTo(mod.getPlayer()) <= PICKUP_RANGE).orElse(false);
     }
 

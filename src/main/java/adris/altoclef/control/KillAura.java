@@ -27,8 +27,6 @@ import net.minecraft.world.entity.monster.illager.Pillager;
 import net.minecraft.world.entity.monster.skeleton.Skeleton;
 import net.minecraft.world.entity.monster.skeleton.Stray;
 import net.minecraft.world.entity.monster.Witch;
-import net.minecraft.world.entity.monster.Zoglin;
-import net.minecraft.world.entity.monster.hoglin.Hoglin;
 import net.minecraft.world.entity.monster.piglin.Piglin;
 import net.minecraft.world.entity.monster.warden.Warden;
 import net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball;
@@ -56,7 +54,11 @@ public class KillAura {
     private boolean _kiting = false;
     private boolean _shieldAllowed = true;
     private boolean _fighting = false;
+    // the shield that is up came up holding us still, see startShielding
+    private boolean _stoodStill = false;
     private int _committedId = -1;
+    // a run on a lava rim with a knocker on us: shield up, swings at that one foe only, see rimGuard
+    private int _rimGuardId = -1;
     // whose name the shield keys go under. a task that brings its own aura passes itself, so the task's own key cleanup (a
     // finished root task is let go of without onStop) still lifts them
     private final Object _owner;
@@ -70,8 +72,12 @@ public class KillAura {
     }
 
     public static void equipWeapon(AltoClef mod) {
-        // same pick as the kill tasks use. this loop used to equip a sword per inventory sword, every call
-        AbstractKillEntityTask.equipWeapon(mod);
+        equipWeapon(mod, null);
+    }
+
+    // same pick as the kill tasks use. this loop used to equip a sword per inventory sword, every call
+    public static void equipWeapon(AltoClef mod, Entity target) {
+        AbstractKillEntityTask.equipWeapon(mod, false, target);
     }
 
     public void tickStart() {
@@ -113,7 +119,53 @@ public class KillAura {
         }, entity -> entity.distanceToSqr(mod.getPlayer()));
     }
 
+    // the id the brain's rim shield for a run is up for (CombatBrain.auraRimGuard), -1 for none. only read while kiting, set
+    // every tick. the aim is that foe and nobody else: a creeper closer to us would not get the shield from tickEnd either
+    public void setRimGuard(int foeId) {
+        _rimGuardId = foeId;
+    }
+
+    // a blocked hit skips the knockback, and on a rim the knock is the lava. the shield pauses the path for as long as the brain
+    // holds the guard, and the brain caps that (RimHold). a cube we only block never dies, so the guard foe gets swung at from the
+    // stand, and only it: pick() would take the nearest of the swing list and turn our front only shield away from the cube.
+    // shielded swings are plain ones, CritTiming vetoes the hop (and its walk up) while we're blocking
+    private void rimGuard(AltoClef mod) {
+        Optional<Entity> nearest = _targets.stream().filter(entity -> entity.getId() == _rimGuardId).findFirst();
+        Item offhandItem = StorageHelper.getItemStackInSlot(PlayerSlot.OFFHAND_SLOT).getItem();
+        if (nearest.isEmpty() || !_shieldAllowed || mod.getFoodChain().needsToEat() || mod.getMLGBucketChain().isFallingOhNo(mod)
+                || !mod.getMLGBucketChain().doneMLG() || mod.getMLGBucketChain().isChorusFruiting()
+                || !(mod.getItemStorage().hasItem(Items.SHIELD) || mod.getItemStorage().hasItemInOffhand(Items.SHIELD))
+                || mod.getPlayer().getCooldowns().isOnCooldown(new ItemStack(offhandItem))) {
+            stopShielding(mod);
+            return;
+        }
+        Entity guard = nearest.get();
+        mod.getControllerExtras().aimAt(guard, CombatAim.Priority.AURA);
+        if (StorageHelper.getItemStackInSlot(PlayerSlot.OFFHAND_SLOT).getItem() != Items.SHIELD) {
+            mod.getSlotHandler().forceEquipItemToOffhand(Items.SHIELD);
+            return;
+        }
+        startShielding(mod);
+        // no swing on a tick the shield isn't held: without it CritTiming has no shielding veto and may hop or walk us up to the
+        // cube, on a rim. same gate as performDelayedAttack after that, the weapon goes in hand before the cooldown is judged
+        if (!_shielding) return;
+        readyTheWeapon(mod, guard);
+        if (!mod.getControllerExtras().attackReady() && !mod.getControllerExtras().wantsCritTick()) return;
+        attack(mod, guard, true, true);
+    }
+
     public void tickEnd(AltoClef mod) {
+        // in lava the aura keeps its hands off: its aim lands after EscapeFromLavaTask's look every tick there's no path (the
+        // combat ask resolves in LookBehavior after the task's forceLook) and the escape swims wherever we face. no swing either,
+        // a swing that can't aim is a swing at the lava
+        if (mod.getPlayer().isInLava()) {
+            stopShielding(mod);
+            return;
+        }
+        if (_kiting && _rimGuardId >= 0) {
+            rimGuard(mod);
+            return;
+        }
         if (_kiting) {
             stopShielding(mod);
             // ghast balls are still worth the turn
@@ -133,19 +185,18 @@ public class KillAura {
                 !mod.getMLGBucketChain().isChorusFruiting()) {
             PlayerSlot offhandSlot = PlayerSlot.OFFHAND_SLOT;
             Item offhandItem = StorageHelper.getItemStackInSlot(offhandSlot).getItem();
-            // (one zombie does not get the shield, it stops us walking and vetoes the crit hop. two hitting us do, see
-            // CombatRules.pileShield)
+            // (the brain asks for the shield in every committed melee fight, see CombatRules.fightShield. a hoglin hit that is
+            // blocked still throws us but costs nothing, and the throw comes either way, so they get it too)
             if (!_shieldAllowed) {
                 stopShielding(mod);
-            } else if (entities.get().getClass() != Creeper.class && entities.get().getClass() != Hoglin.class &&
-                    entities.get().getClass() != Zoglin.class && entities.get().getClass() != Warden.class &&
+            } else if (entities.get().getClass() != Creeper.class && entities.get().getClass() != Warden.class &&
                     entities.get().getClass() != WitherBoss.class
                     && (mod.getItemStorage().hasItem(Items.SHIELD) || mod.getItemStorage().hasItemInOffhand(Items.SHIELD))
                     && !mod.getPlayer().getCooldowns().isOnCooldown(new ItemStack(offhandItem))
                     // mid movement or knocked back mid movement the path is never safe to cancel, and a fight waiting for it
                     // took its hits with the shield down. same deal as the arrow shield in MobDefenseChain
                     && (_fighting || mod.getClientBaritone().getPathingBehavior().isSafeToCancel())) {
-                // (the creeper and hoglin check above stays on the nearest one, the aim is the fight's own target)
+                // (the creeper check above stays on the nearest one, the aim is the fight's own target)
                 mod.getControllerExtras().aimAt(pick(mod), CombatAim.Priority.AURA);
                 ItemStack shieldSlot = StorageHelper.getItemStackInSlot(PlayerSlot.OFFHAND_SLOT);
                 if (shieldSlot.getItem() != Items.SHIELD) {
@@ -164,7 +215,7 @@ public class KillAura {
                 performFastestAttack(mod);
                 break;
             case SMART:
-                // a committed fight is paced swings at one mob. the crowd branch below is 0.2 s uncharged pokes at the nearest
+                // a committed fight is paced swings at one mob. the crowd branch below is 0.2 s pokes at the nearest (a sword waits for its charge in there)
                 if (_fighting || _targets.size() <= 2 || _targets.stream().allMatch(entity -> entity instanceof Skeleton) ||
                         _targets.stream().allMatch(entity -> entity instanceof Witch) ||
                         _targets.stream().allMatch(entity -> entity instanceof Pillager) ||
@@ -180,7 +231,7 @@ public class KillAura {
                             attack(mod, _forceHit, true);
                         }
                         // pre 1.9 the clicker in attack() paces this, the fixed 0.2 s would be half a hand's cps
-                        if (LegacyCombat.active() || _hitDelay.elapsed()) {
+                        if (LegacyCombat.active() || mod.getControllerExtras().swordInHand() || _hitDelay.elapsed()) {
                             _hitDelay.reset();
 
                             Optional<Entity> toHit = Optional.ofNullable(pick(mod));
@@ -233,7 +284,7 @@ public class KillAura {
         if (entity instanceof Mob mob && EntityHelper.isCalmNeutral(mod, mob)) return;
         if (inFieldRange(mod, entity)) {
             mod.getControllerExtras().aimAt(entity, CombatAim.Priority.AURA);
-            equipWeapon(mod);
+            equipWeapon(mod, entity);
         }
     }
 
@@ -266,7 +317,7 @@ public class KillAura {
     }
 
     // crit is only for the paced swings of the delayed aura. the crowd mode swings every 0.2 s whether the cooldown is back
-    // or not, and a machine that gets asked every fourth tick can't steer a jump
+    // or not (a sword is asked every tick and waits for the charge itself), and a machine that gets asked every fourth tick can't steer a jump
     private void attack(AltoClef mod, Entity entity, boolean equipSword, boolean crit) {
         if (entity == null) return;
         // second guard: a wolf nobody poked is not our enemy, whatever put it in the target list
@@ -276,19 +327,22 @@ public class KillAura {
         }
         if (inFieldRange(mod, entity)) {
             if (entity instanceof LargeFireball) {
+                // shield up for it already: it blocks the ball, a swing would only drop our guard for the swing
+                if (mod.getPlayer().isBlocking()) return;
                 mod.getControllerExtras().attack(entity);
                 return;
             }
             boolean canAttack;
             if (equipSword) {
-                equipWeapon(mod);
+                equipWeapon(mod, entity);
                 canAttack = true;
             } else {
                 // Equip non-tool
                 canAttack = mod.getSlotHandler().forceDeequipHitTool();
             }
             if (canAttack) {
-                if (crit && !(entity instanceof LargeFireball)) {
+                // a sword always goes through melee: it waits for the charge and sets up the sweep (fireballs returned above)
+                if ((crit || mod.getControllerExtras().swordInHand()) && !(entity instanceof LargeFireball)) {
                     mod.getControllerExtras().melee(entity);
                 } else if (mod.getPlayer().onGround() || mod.getPlayer().getDeltaMovement().y() < 0 || mod.getPlayer().isInWater()
                         || !mod.getControllerExtras().critInFlight()) {
@@ -299,14 +353,32 @@ public class KillAura {
     }
 
     public void startShielding(AltoClef mod) {
+        CombatRules.LiquidShield liquid = CombatRules.shieldInLiquid(mod.getPlayer().isInLava(), mod.getPlayer().isInWater(), mod.getPlayer().onGround(),
+                mod.getPlayer().isPassenger());
+        if (liquid == CombatRules.LiquidShield.NONE) {
+            stopShielding(mod);
+            return;
+        }
         _shielding = true;
+        boolean standStill = CombatRules.auraShieldStandsStill(_fighting) && liquid == CombatRules.LiquidShield.NORMAL;
+        // the rim guard handed over to a fight (or we started swimming) with its sneak still down. the magma pin has its own
+        // owner, so this only lifts ours
+        if (_stoodStill && !standStill) {
+            mod.getInputControls().releaseOwnedBy(_owner);
+            mod.getExtraBaritoneSettings().setInteractionPaused(false);
+        }
+        _stoodStill = standStill;
         // our own name on the keys: MobDefenseChain's shield letting go in the same tick must not lift ours, a shield only
         // blocks after 5 ticks of use and every lift starts that over. (passed by hand: the chain calls us from getPriority,
         // where Task.currentOwner() is nobody)
-        mod.getInputControls().hold(Input.SNEAK, _owner);
+        if (standStill) {
+            mod.getInputControls().hold(Input.SNEAK, _owner);
+        }
         mod.getInputControls().hold(Input.CLICK_RIGHT, _owner);
-        mod.getClientBaritone().getPathingBehavior().requestPause();
-        mod.getExtraBaritoneSettings().setInteractionPaused(true);
+        if (standStill) {
+            mod.getClientBaritone().getPathingBehavior().requestPause();
+            mod.getExtraBaritoneSettings().setInteractionPaused(true);
+        }
         if (!mod.getPlayer().isBlocking()) {
             ItemStack handItem = StorageHelper.getItemStackInSlot(PlayerSlot.getEquipSlot());
             if (handItem.getItem().components().has(DataComponents.FOOD)) {
@@ -340,6 +412,7 @@ public class KillAura {
             mod.getInputControls().releaseOwnedBy(_owner);
             mod.getExtraBaritoneSettings().setInteractionPaused(false);
             _shielding = false;
+            _stoodStill = false;
         }
     }
 

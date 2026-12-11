@@ -21,6 +21,11 @@ final class StationAttempt {
     static final int NO_SPOT_TICKS = 10;
     // holes we dig for room before we try walking somewhere else. a hole that didn't help, it's the wall's fault, not ours
     static final int MAX_CARVES = 3;
+    // the swim back to the last dry land, only this far. past that it is an ocean crossing, not a detour for a crafting table
+    static final double DRY_LAND_RANGE = 512;
+
+    // where a relocate goes: the bank (afloat), a better patch of floor, back to where we last stood on land, or nowhere
+    enum Move { SHORE, STANDPOINT, DRY_LAND, NONE }
 
     enum Phase {
         // choose a spot
@@ -126,7 +131,8 @@ final class StationAttempt {
 
     // one pick came back empty. a walk only follows an answer that held for NO_SPOT_TICKS grounded ticks in a row: a hop, a
     // knockback or a mob standing in the only cell is a bad answer for a moment, not a bad patch of floor. a tick in the air
-    // doesn't count and starts the wait over. the digs and the old placer come after the walks and don't wait
+    // doesn't count and starts the wait over. a steady swim counts as grounded, the caller says so (onGround is never true in
+    // deep water, so the wait would never run out). the digs and the old placer come after the walks and don't wait
     void noSpot(boolean grounded) {
         if (relocations >= MAX_RELOCATIONS) {
             noSpot();
@@ -215,6 +221,22 @@ final class StationAttempt {
             fallbackWhy = "nowhere better to stand within " + StationSpots.MAX_MOVE + " blocks, and " + carves + " holes dug didn't help";
             enter(Phase.FALLBACK);
         }
+    }
+
+    // the bank and the floor around us first, they are close. the dry land is the way out when we are wet and both came back
+    // empty, which is open sea with the shore past the 32 the bank search looks at. once per attempt: we went, we looked, if
+    // that did not help another swim to the same place will not either. dryLandDistance < 0 = we never stood on land here
+    static Move relocateMove(boolean shore, boolean standpoint, boolean inWater, double dryLandDistance, boolean dryLandUsed) {
+        if (shore) {
+            return Move.SHORE;
+        }
+        if (standpoint) {
+            return Move.STANDPOINT;
+        }
+        if (inWater && !dryLandUsed && dryLandDistance >= 0 && dryLandDistance <= DRY_LAND_RANGE) {
+            return Move.DRY_LAND;
+        }
+        return Move.NONE;
     }
 
     // we are at the new patch (or the walk timed out, same thing: look again from where we are)

@@ -2,6 +2,7 @@ package adris.altoclef.tasks.speedrun.gamer;
 
 import baritone.api.utils.Dimension;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -10,6 +11,7 @@ import java.util.Map;
 public class FakeFacts implements GamerFacts {
     public final Map<Item, Integer> items = new HashMap<>();
     public final java.util.Set<Item> worn = new java.util.HashSet<>();
+    public boolean offhandShield = true;
     // picks in the bag that are too worn to count (see KitPlanner.wornOut), held but not in items
     public final Map<Item, Integer> spent = new HashMap<>();
     public Dimension dimension = Dimension.OVERWORLD;
@@ -32,6 +34,15 @@ public class FakeFacts implements GamerFacts {
     public boolean cookSuspended;
     // the diamond pick dig ran out of time (RunState.diamondHuntGaveUp), false like a fresh run
     public boolean diamondHuntGaveUp;
+    // the gold dig ran out of time, and a gold ore is in the loaded chunks near us
+    public boolean goldHuntGaveUp;
+    public boolean woolHuntGaveUp;
+    public boolean spawnBedOwed;
+    public int bedsOutOfBag;
+    // an edible animal is loaded close by, and the dry spell latch (FoodDry)
+    public boolean preyNear;
+    public boolean foodDryLatched;
+    public boolean goldOreKnown;
     // the station a running cook committed to
     public String cookStation;
     public int fingerprint;
@@ -95,6 +106,13 @@ public class FakeFacts implements GamerFacts {
         return items.getOrDefault(item, 0);
     }
 
+    public int wornSwords;
+
+    @Override
+    public int wornSwords() {
+        return wornSwords;
+    }
+
     @Override
     public int spent(Item item) {
         return spent.getOrDefault(item, 0);
@@ -102,7 +120,8 @@ public class FakeFacts implements GamerFacts {
 
     @Override
     public boolean armorEquipped(Item item) {
-        return worn.contains(item);
+        // every kit these tests build has its shield already in the offhand, the ones about the swap turn it off
+        return worn.contains(item) || (offhandShield && item == Items.SHIELD);
     }
 
     @Override
@@ -171,6 +190,41 @@ public class FakeFacts implements GamerFacts {
     }
 
     @Override
+    public boolean goldHuntGaveUp() {
+        return goldHuntGaveUp;
+    }
+
+    @Override
+    public boolean preyNear() {
+        return preyNear;
+    }
+
+    @Override
+    public boolean foodDryLatched() {
+        return foodDryLatched;
+    }
+
+    @Override
+    public boolean woolHuntGaveUp() {
+        return woolHuntGaveUp;
+    }
+
+    @Override
+    public int bedsInBag() {
+        return count(adris.altoclef.util.helpers.ItemHelper.BED) - bedsOutOfBag;
+    }
+
+    @Override
+    public boolean spawnBedOwed() {
+        return spawnBedOwed;
+    }
+
+    @Override
+    public boolean goldOreKnown() {
+        return goldOreKnown;
+    }
+
+    @Override
     public boolean diamondHuntGaveUp() {
         return diamondHuntGaveUp;
     }
@@ -219,5 +273,10 @@ public class FakeFacts implements GamerFacts {
     @Override
     public int inventoryFingerprint() {
         return fingerprint;
+    }
+
+    @Override
+    public Map<Item, Integer> inventoryCounts() {
+        return items;
     }
 }

@@ -1,10 +1,21 @@
-# Parkour Lab v8 (bot v18)
+# Parkour Lab v8 (bot v19)
 
 A test course for Soprano's parkour: 26 sections, each aimed at one kind of jump, ending in a finale that strings a bit of every section together. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
 
 The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs east (+x) for about 890 blocks. Gold pads are checkpoints. Fall below y 140, or into lava, and you're put back on your last one.
 
-## What's new in bot v18 (same course, v8)
+## What's new in bot v19 (same course, v8)
+
+**Soprano 1.1.7 underneath.** Main Soprano's 1.1.7 and 1.1.8 nightlies are merged in: the new settings page (Parkour sits next to Movement), the command bar, the food offer, the walk back onto a ledge when sneak is left hanging off it, upstream Baritone's fixes and the faster search. Plain chat no longer runs commands, start them with `#`. The jar is `soprano-standalone-fabric-1.1.7.jar` now, so take the 1.1.6 one out of mods.
+
+Kept for parkour:
+- Main Soprano now sinks out of a water block it keeps failing to swim out of. Not out of one hanging in the air: under a parkour map's water block that's a fall.
+- The updater looks at this fork's releases, not Soprano's, so it can't swap the parkour build for plain Soprano.
+- Main Soprano now skips jump moves that are turned off before searching. It checks the same settings the neo, momentum and climb jumps check, and never skips the Tungsten ones.
+
+**How v19 did in the sim** (scorecard before and after the merge): with Tungsten on, every section plans the same path and lands the same number of runs as v18. With Tungsten off, the ladder climbs in sections 10 and 26 no longer plan: main Soprano won't take a climb grab when a miss falls into nothing, which on a floating course it always does. Tungsten plans those climbs anyway. Section 25 doesn't plan from its checkpoint in the sim, before or after: in game the v18 swim to the middle of the block does it. Not yet run in the real game.
+
+## What was new in bot v18 (same course, v8)
 
 **No more giving up at the edge of the water.** In a lone water block (the CubeCraft kind), the bot found no way on from the edge of the block but did from the middle. After its retries ran out it stopped looking for good. Four things fixed it:
 - **Jumps out of a water block are tried from more places**: the middle, the edge on the way out, and the other edges, from the bottom of the block and from near its top. They used to be tried from the middle only. A real fall into the water never ends up in the middle, and some of the way on from the Lab's section 25 blocks (1766 165 995 and 1768 162 995) wasn't found from there at all.

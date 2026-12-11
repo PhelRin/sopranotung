@@ -1,5 +1,6 @@
 package adris.altoclef.tasks.resources;
 
+import adris.altoclef.ui.HudText;
 import adris.altoclef.AltoClef;
 import adris.altoclef.Debug;
 import adris.altoclef.tasks.container.AsyncSmelting;
@@ -40,8 +41,14 @@ public class CookRawFoodTask extends Task {
 
     @Override
     protected void onStart(AltoClef mod) {
-        smelt = null;
-        smelting = null;
+        // a fight is not the end of the cook. with the whole pile in the slot the bag reads no raw meat, so a fresh look says done and
+        // walks off without it. anything else gets a new smelt: its target counts the bag as it is now, a bite on the walk over
+        // leaves the old one short for ever
+        if (!keepSmelt(smelt instanceof SmeltInSmokerTask task && task.holdsMeat(), handedOff(),
+                smelting == null ? 0 : mod.getItemStorage().getItemCount(smelting))) {
+            smelt = null;
+            smelting = null;
+        }
         lastRaw = -1;
         lastCooked = -1;
         lastFuel = -1;
@@ -114,8 +121,8 @@ public class CookRawFoodTask extends Task {
             lastFuel = fuel;
             lastChange = now;
         }
-        if (FurnacePlan.cookGaveUp(lastChange, now)) {
-            Debug.logMessage("Cooking the " + smelting.getDescriptionId() + " is going nowhere, leaving it raw for a while.");
+        if (FurnacePlan.cookGaveUp(lastChange, now) || smelt instanceof SmeltInSmokerTask task && task.outOfFuel()) {
+            Debug.logMessage("Cooking the " + HudText.item(smelting) + " is going nowhere, leaving it raw for a while.");
             CookTrip.suspend(now);
             gaveUp = true;
             // a long coal trip with the meat already in the station: it is not in the bag and not a job, so without this it sits
@@ -147,6 +154,11 @@ public class CookRawFoodTask extends Task {
         return smelt instanceof AsyncSmelting.Handoff handoff && handoff.handedOff();
     }
 
+    // coming back to a smoker we saw our meat in with none of this kind left in the bag: the rest of it is in that smoker
+    static boolean keepSmelt(boolean holdsMeat, boolean handedOff, int rawOfKindInBag) {
+        return holdsMeat && !handedOff && rawOfKindInBag == 0;
+    }
+
     // every road that hands back no child ends here, so the hud says why instead of sitting silent (the 35 s freeze left nothing
     // in the log at all). all three are finishes: the planner drops the need once the job lands or the station is let go of. if
     // it is still asking for us seconds later something upstream is holding a finished task, and the log says which kind
@@ -170,6 +182,7 @@ public class CookRawFoodTask extends Task {
         if (smoker) {
             SmeltInSmokerTask task = new SmeltInSmokerTask(target);
             task.ignoreMaterials();
+            task.keepToTheBag();
             return task;
         }
         SmeltInFurnaceTask task = new SmeltInFurnaceTask(target);
@@ -180,9 +193,11 @@ public class CookRawFoodTask extends Task {
     @Override
     protected void onStop(AltoClef mod, Task interruptTask) {
         // the smelt task closes its own screen. a chain taking over for a bit is not the end of the cook, the station stays picked
+        // (the pin stays), but the meat in it gets its job now either way: a fight that ends in a death never comes back to this
+        // task, and meat in a station with no job is meat nobody knows about (also the planner moving on mid fuel trip). the load
+        // finishing later records over it, FurnaceJobs.record keeps one job per spot
+        recordLeftBehind(mod);
         if (!isInterrupting()) {
-            // the planner moved on mid fuel trip (the coal it picked up made some other need the head) with the meat in the station
-            recordLeftBehind(mod);
             CookTrip.release();
         }
     }

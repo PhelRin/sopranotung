@@ -29,6 +29,7 @@ import baritone.api.utils.*;
 import baritone.api.utils.input.Input;
 import baritone.behavior.PathingBehavior;
 import baritone.pathing.calc.AbstractNodeCostSearch;
+import baritone.pathing.movement.LavaWake;
 import baritone.pathing.movement.Movement;
 import baritone.pathing.movement.FailedMoves;
 import baritone.pathing.movement.MovementHelper;
@@ -91,6 +92,8 @@ public class PathExecutor implements IPathExecutor, Helper {
     // planned versus real ticks per movement, handed on with the rest when a splice or a cut makes a new executor
     private MovementTimer timer = new MovementTimer();
     private boolean failed;
+    // the movement that failed us was a sneak bridge giving up while we hang over a drop (MovementTraverse.bridgeStall)
+    private boolean bailedOverDrop;
     private boolean recalcBP = true;
     private HashSet<BlockPos> toBreak = new HashSet<>();
     private HashSet<BlockPos> toPlace = new HashSet<>();
@@ -437,8 +440,10 @@ public class PathExecutor implements IPathExecutor, Helper {
         long lt2 = LagMeter.start();
         MovementStatus movementStatus = movement.update();
         LagMeter.stop("exec.update." + movement.getClass().getSimpleName(), lt2);
+        behavior.noteTicked(movement);
         if (movementStatus == UNREACHABLE || movementStatus == FAILED) {
             logDebug("Movement returns status " + movementStatus);
+            bailedOverDrop = movement instanceof MovementTraverse traverse && traverse.bailedOverDrop();
             rememberFailure(movement, false);
             cancel();
             return true;
@@ -478,7 +483,8 @@ public class PathExecutor implements IPathExecutor, Helper {
                 // as you break the blocks required, the remaining cost goes down, to the point where
                 // ticksOnCurrent is greater than recalculateCost + 100
                 // this is why we cache cost at the beginning, and don't recalculate for this comparison every tick
-                logDebug("This movement has taken too long (" + ticksOnCurrent + " ticks, expected " + currentMovementOriginalCostEstimate + "). Cancelling.");
+                logDebug("This movement has taken too long (" + ticksOnCurrent + " ticks, expected " + currentMovementOriginalCostEstimate + ", "
+                        + movement.getClass().getSimpleName() + " " + movement.getSrc() + " -> " + movement.getDest() + "). Cancelling.");
                 rememberFailure(movement, true);
                 cancel();
                 return true;
@@ -540,6 +546,9 @@ public class PathExecutor implements IPathExecutor, Helper {
             Movement next = (Movement) path.movements().get(i);
             if (!(next instanceof MovementTraverse || next instanceof MovementDiagonal)) {
                 return false;
+            }
+            if (next instanceof MovementTraverse ? ((MovementTraverse) next).onLavaShore() : ((MovementDiagonal) next).onLavaShore(bsi)) {
+                return false; // the shortcut sprints every node it covers, the lava shore veto has to hold there too
             }
             next.resetBlockCache();
             return next.toBreak(bsi).isEmpty() && next.toPlace(bsi).isEmpty() && next.toWalkInto(bsi).isEmpty()
@@ -903,6 +912,10 @@ public class PathExecutor implements IPathExecutor, Helper {
             return no("allowSprint off or food");
         }
         IMovement current = path.movements().get(pathPosition);
+        if (current instanceof Movement && ((Movement) current).standingUp()) {
+            // the swim escape wants us upright, the ascend/stair rules below would turn sprint right back on
+            return no("standing up out of water");
+        }
 
         if (ExperimentalMovement.sprintJumping(ctx.world()) && !behavior.baritone.getInputOverrideHandler().isInputForcedDown(Input.SNEAK)
                 && (flight = SprintJump.plan(ctx, path, pathPosition)) != null) {
@@ -995,7 +1008,12 @@ public class PathExecutor implements IPathExecutor, Helper {
             if (pathPosition < path.length() - 2) {
                 IMovement next = path.movements().get(pathPosition + 1);
                 if (next instanceof MovementAscend && current.getDirection().above().equals(next.getDirection().below())) {
-                    // a descend then an ascend in the same direction
+                    // a descend then an ascend in the same direction. the skip is an overshoot into the wall, so it gets the same
+                    // carefulSprint as the other shortcuts. refused is a flat no: skipToAscend forces safeMode on and the check above
+                    // lets it through on purpose, so falling out of here would reach the sprint rules below with nothing guarding them
+                    if (carefulSprint()) {
+                        return no("descend to ascend skip, careful");
+                    }
                     pathPosition++;
                     onChangeInPathPosition();
                     // okay to skip clearKeys and / or onChangeInPathPosition here since this isn't possible to repeat, since it's asymmetric
@@ -1501,6 +1519,10 @@ public class PathExecutor implements IPathExecutor, Helper {
             if (!MovementHelper.canWalkOn(ctx, next.getDest().below())) {
                 break;
             }
+            // aiming here moves the landing, so it has to pass the same rule the planned one did in dynamicFallCost
+            if (LavaWake.besideLanding(behavior.secretInternalGetCalculationContext().lavaCells, next.getDest().x, next.getDest().y, next.getDest().z)) {
+                break;
+            }
         }
         i--;
         if (i == pathPosition) {
@@ -1803,6 +1825,10 @@ public class PathExecutor implements IPathExecutor, Helper {
 
     public boolean failed() {
         return failed;
+    }
+
+    public boolean bailedOverDrop() {
+        return failed && bailedOverDrop;
     }
 
     public boolean finished() {

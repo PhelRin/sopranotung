@@ -26,6 +26,7 @@ public class PhaseMachineTest {
         final GamerConfig cfg = new GamerConfig();
         final FakeFacts facts = new FakeFacts();
         final List<String> said = new ArrayList<>();
+        final List<String> noted = new ArrayList<>();
         int saves;
         int resets;
         boolean walkOnPortal;
@@ -53,6 +54,11 @@ public class PhaseMachineTest {
         @Override
         public void say(String line) {
             said.add(line);
+        }
+
+        @Override
+        public void note(String line) {
+            noted.add(line);
         }
 
         @Override
@@ -165,7 +171,7 @@ public class PhaseMachineTest {
     }
 
     @Test
-    public void aBudgetOverrunRetriesOnceThenGetsStuck() {
+    public void aBudgetOverrunRetriesThenStartsOverThenGetsStuck() {
         start();
         // gather budget is 8 minutes. stall off so only the budget speaks
         h(GamerPhase.GATHER).stall = 0;
@@ -177,15 +183,191 @@ public class PhaseMachineTest {
         // the retry has its own fresh budget
         tickAfter(8 * 60 - 1);
         assertFalse(machine.ended());
+        // out of retries on the clock: back in at attempt 1 with a fresh budget, nobody gave up
         tickAfter(2);
+        assertStartedOver(GamerPhase.GATHER, "took longer than 8 minutes");
+        assertEquals(List.of("enter1", "timeout1", "exit", "enter2", "timeout2", "exit", "enter1"), h(GamerPhase.GATHER).events);
+        // the same road again, and this time it really is the end
+        tickAfter(8 * 60 + 1);
+        assertEquals(2, host.state.attemptsOf(GamerPhase.GATHER));
+        assertFalse(machine.ended());
+        tickAfter(8 * 60 + 1);
         assertTrue(machine.ended());
         assertTrue(host.state.stuck);
         assertTrue(host.state.stuckReason, host.state.stuckReason.contains("8 minutes"));
         // the phase stays where it was, so #gamer resumes there
         assertEquals(GamerPhase.GATHER, host.state.phase);
+        assertTrue(host.said.get(host.said.size() - 1).contains("Gave up at"));
         assertTrue(host.said.get(host.said.size() - 1).contains("State saved, type #gamer to pick it back up."));
         assertTrue(host.said.get(host.said.size() - 1).contains("getting started"));
         assertNull(machine.tick(null));
+    }
+
+    // what a restart has to leave behind, whichever clock ran out
+    private void assertStartedOver(GamerPhase phase, String reason) {
+        assertFalse(machine.ended());
+        assertFalse(host.state.stuck);
+        assertTrue(host.state.restartedThisPhase);
+        assertEquals(phase, host.state.phase);
+        assertEquals(1, host.state.attemptsOf(phase));
+        assertEquals(0, machine.secondsInPhase(), 1e-9);
+        assertEquals(0, machine.watchdog().secondsSinceProgress(machine.now()), 1e-9);
+        assertEquals(host.facts.gameTime, host.state.phaseEnteredGameTime);
+        String line = host.said.get(host.said.size() - 1);
+        assertTrue(line, line.contains("starting this part over"));
+        assertTrue(line, line.contains(reason));
+        // the harness reads these three as the end of a game (or a resume)
+        assertFalse(line, line.contains("Gave up at"));
+        assertFalse(line, line.contains("Resuming"));
+        assertFalse(line, line.contains("spawned over a lava lake"));
+    }
+
+    @Test
+    public void aStalledPhaseRetriesThenStartsOverThenGetsStuck() {
+        start();
+        tickAfter(121);
+        assertEquals(2, host.state.attemptsOf(GamerPhase.GATHER));
+        tickAfter(121);
+        assertStartedOver(GamerPhase.GATHER, "no progress for 121 seconds");
+        tickAfter(121);
+        assertFalse(machine.ended());
+        tickAfter(121);
+        assertTrue(host.state.stuck);
+        assertTrue(host.state.stuckReason, host.state.stuckReason.contains("no progress"));
+        assertTrue(host.said.get(host.said.size() - 1).contains("Gave up at"));
+    }
+
+    @Test
+    public void aHandlerThatSaysStuckOnTheClockStartsOverToo() {
+        // the portal and dragon shape: no retry left in the handler's own opinion, from the first timeout
+        h(GamerPhase.GATHER).onTimeout = Timeout.STUCK;
+        start();
+        tickAfter(121);
+        assertStartedOver(GamerPhase.GATHER, "no progress");
+        tickAfter(121);
+        assertTrue(host.state.stuck);
+    }
+
+    @Test
+    public void aDeathCapOnTheClockStopsWithNoRestart() {
+        h(GamerPhase.DRAGON).onTimeout = Timeout.STUCK_NO_RESTART;
+        host.state.phase = GamerPhase.DRAGON;
+        start();
+        tickAfter(121);
+        assertTrue(host.state.stuck);
+        assertFalse(host.state.restartedThisPhase);
+        assertTrue(host.said.stream().noneMatch(s -> s.contains("starting this part over")));
+    }
+
+    @Test
+    public void aFailWithNoRetriesLeftStopsWithNoRestart() {
+        start();
+        machine.fail("first");
+        machine.tick(null);
+        machine.fail("the dragon killed us");
+        machine.tick(null);
+        assertTrue(host.state.stuck);
+        assertFalse(host.state.restartedThisPhase);
+        assertEquals("the dragon killed us", host.state.stuckReason);
+        assertEquals(1, host.said.stream().filter(s -> s.startsWith("Gave up at")).count());
+        assertTrue(host.said.stream().noneMatch(s -> s.contains("starting this part over")));
+    }
+
+    @Test
+    public void aThrowingOnTimeoutOnTheClockStopsWithNoRestart() {
+        FakeHandler gather = new FakeHandler(GamerPhase.GATHER) {
+            @Override
+            public Timeout onTimeout(GamerContext ctx, int attempt, String reason) {
+                throw new IllegalArgumentException("bad handler");
+            }
+        };
+        List<PhaseHandler> hs = new ArrayList<>(handlers);
+        hs.set(0, gather);
+        machine = new PhaseMachine(hs, host);
+        machine.begin(null);
+        host.facts.seconds(121);
+        machine.tick(null);
+        assertTrue(host.state.stuck);
+        assertFalse(host.state.restartedThisPhase);
+        assertTrue(host.said.stream().noneMatch(s -> s.contains("starting this part over")));
+    }
+
+    @Test
+    public void aNewPhaseGetsItsOwnRestart() {
+        start();
+        tickAfter(121);
+        tickAfter(121);
+        assertTrue(host.state.restartedThisPhase);
+        h(GamerPhase.GATHER).alwaysDone();
+        machine.tick(null);
+        assertEquals(GamerPhase.IRON, host.state.phase);
+        assertFalse(host.state.restartedThisPhase);
+        tickAfter(121);
+        tickAfter(121);
+        assertStartedOver(GamerPhase.IRON, "no progress");
+    }
+
+    @Test
+    public void aRelogDoesNotBuyAnotherRestart() {
+        host.facts.gameTime = 20 * 10000;
+        host.state.phase = GamerPhase.IRON;
+        host.state.phaseEnteredGameTime = host.facts.gameTime - 60 * 20;
+        host.state.phaseAttempts.put(GamerPhase.IRON.name(), 2);
+        host.state.restartedThisPhase = true;
+        machine.begin(null, true);
+        assertTrue(host.state.restartedThisPhase);
+        tickAfter(121);
+        assertTrue(host.state.stuck);
+    }
+
+    @Test
+    public void aRestartKeepsTheDeathsAndTheRegressCounts() {
+        start();
+        host.state.deathsThisPhase = 5;
+        host.state.regressCounts.put("LOCATE>NETHER", 2);
+        tickAfter(121);
+        tickAfter(121);
+        assertStartedOver(GamerPhase.GATHER, "no progress");
+        assertEquals(5, host.state.deathsThisPhase);
+        assertEquals(Integer.valueOf(2), host.state.regressCounts.get("LOCATE>NETHER"));
+    }
+
+    @Test
+    public void aRestartDumpsTheTraceAndSaves() {
+        start();
+        tickAfter(121);
+        int saves = host.saves;
+        List<String> dumped = new ArrayList<>();
+        Trace.setSink(dumped::add);
+        try {
+            tickAfter(121);
+        } finally {
+            Trace.setSink(null);
+        }
+        assertTrue(dumped.get(0), dumped.get(0).startsWith("TRACE DUMP (restart: no progress for 121 seconds) build "));
+        assertTrue(dumped.get(dumped.size() - 1).startsWith("END TRACE DUMP"));
+        assertTrue(host.saves > saves);
+    }
+
+    @Test
+    public void aRestartDropsTheOldChildBeforeTheEnter() {
+        List<String> order = new ArrayList<>();
+        TestHost h2 = new TestHost() {
+            @Override
+            public void onPhaseReset() {
+                order.add("reset");
+            }
+        };
+        List<FakeHandler> hs = FakeHandler.full();
+        hs.forEach(fh -> fh.shared = order);
+        PhaseMachine m = new PhaseMachine(new ArrayList<PhaseHandler>(hs), h2);
+        m.begin(null);
+        h2.facts.seconds(121);
+        m.tick(null);
+        order.clear();
+        h2.facts.seconds(121);
+        m.tick(null);
+        assertEquals(List.of("GATHER:timeout2", "GATHER:exit", "reset", "GATHER:enter1"), order);
     }
 
     @Test
@@ -218,7 +400,7 @@ public class PhaseMachineTest {
         start();
         // 100 s of nothing, then the inventory changes: the stall timer starts over
         tickAfter(100);
-        host.facts.fingerprint++;
+        host.facts.give(Items.COBBLESTONE, 1);
         tickAfter(100);
         tickAfter(100);
         assertEquals(List.of("enter1"), h(GamerPhase.GATHER).events);
@@ -250,6 +432,52 @@ public class PhaseMachineTest {
             m2.tick(null);
         }
         assertEquals(List.of("enter1"), hs.get(0).events);
+    }
+
+    @Test
+    public void walkingSixOutAndSixBackOnlyCountsTheWayOut() {
+        start();
+        tickAfter(100);
+        host.facts.x += 7;
+        tickAfter(100);
+        host.facts.x -= 7;
+        tickAfter(100);
+        tickAfter(30);
+        // the way out re-armed the timer, the way back did not: 130 s since the way out is over the 120 s stall limit
+        assertTrue(h(GamerPhase.GATHER).events.contains("timeout1"));
+    }
+
+    @Test
+    public void comingBackAroundAThreePointLoopDoesNotRearmTheStallTimer() {
+        host.cfg.budgets.gather = 10000;
+        start();
+        tickAfter(100);
+        host.facts.x += 7;
+        tickAfter(100);
+        host.facts.z += 7;
+        tickAfter(100);
+        // back to the first point, then it sits there past the stall limit
+        host.facts.x -= 7;
+        host.facts.z -= 7;
+        tickAfter(100);
+        tickAfter(100);
+        assertTrue(h(GamerPhase.GATHER).events.contains("timeout1"));
+    }
+
+    @Test
+    public void aRealMoveAwayAfterALoopStillCountsAsProgress() {
+        host.cfg.budgets.gather = 10000;
+        start();
+        host.facts.x += 7;
+        tickAfter(100);
+        host.facts.x -= 7;
+        tickAfter(100);
+        // the way back did not count, this fresh spot does
+        host.facts.x -= 7;
+        tickAfter(100);
+        host.facts.x -= 7;
+        tickAfter(100);
+        assertEquals(List.of("enter1"), h(GamerPhase.GATHER).events);
     }
 
     @Test
@@ -320,6 +548,30 @@ public class PhaseMachineTest {
     }
 
     @Test
+    public void theRodsGiveUpSurvivesARetryAndClearsOnAFreshNetherEntry() {
+        host.state.phase = GamerPhase.NETHER;
+        host.state.netherRodsGaveUp = true;
+        FakeHandler nether = h(GamerPhase.NETHER);
+        nether.tickThrows = new IllegalStateException("boom");
+        start();
+        machine.tick(null);
+        nether.tickThrows = null;
+        machine.tick(null);
+        // the retry entered the handler again and kept the flag
+        assertEquals(List.of("enter1", "timeout1", "exit", "enter2"), nether.events);
+        assertTrue(host.state.netherRodsGaveUp);
+        // coming back to the nether from a later phase is a fresh entry
+        host.state.phase = GamerPhase.LOCATE;
+        h(GamerPhase.LOCATE).regress = Optional.of(GamerPhase.NETHER);
+        h(GamerPhase.LOCATE).stall = 0;
+        machine.begin(null);
+        host.facts.seconds(100);
+        machine.tick(null);
+        assertEquals(GamerPhase.NETHER, host.state.phase);
+        assertFalse(host.state.netherRodsGaveUp);
+    }
+
+    @Test
     public void aThrowingHandlerIsAFailedAttemptNeverARethrow() {
         FakeHandler gather = h(GamerPhase.GATHER);
         gather.tickThrows = new IllegalStateException("boom");
@@ -377,8 +629,11 @@ public class PhaseMachineTest {
         assertEquals(42, machine.secondsInPhase(), 1e-6);
         machine.walkOnEndPortal(true);
         assertTrue(host.walkOnPortal);
+        int saidBefore = host.said.size();
         machine.log("hello");
-        assertEquals(List.of("hello"), host.said);
+        // the play by play goes to the log, chat is for phase moves and give ups
+        assertEquals(List.of("hello"), host.noted);
+        assertEquals(saidBefore, host.said.size());
         int before = host.saves;
         machine.save();
         assertEquals(before + 1, host.saves);
@@ -406,6 +661,46 @@ public class PhaseMachineTest {
         // and the budget still bites once the real time is up
         tickAfter(60 + 1);
         assertEquals(2, host.state.attemptsOf(GamerPhase.GATHER));
+    }
+
+    @Test
+    public void aHandlerThatHoldsTheBudgetKeepsItButNotTheStallTimer() {
+        start();
+        FakeHandler g = h(GamerPhase.GATHER);
+        g.holdsBudget = true;
+        // 20 minutes of one second ticks walking, gather has 8: the budget never bites
+        for (int i = 0; i < 1200; i++) {
+            host.facts.seconds(1);
+            machine.progress();
+            machine.tick(null);
+        }
+        assertEquals(1, machine.attempt());
+        // it stops asking and the clock runs again from where it was parked
+        g.holdsBudget = false;
+        tickAfter(1);
+        assertEquals(1, machine.attempt());
+        // the stall timer was never held
+        g.stall = 120;
+        tickAfter(121);
+        assertEquals(2, host.state.attemptsOf(GamerPhase.GATHER));
+    }
+
+    @Test
+    public void aBudgetHoldAndARecoveryHoldDoNotCreditTheSameStretchTwice() {
+        start();
+        h(GamerPhase.GATHER).holdsBudget = true;
+        h(GamerPhase.GATHER).stall = 0;
+        host.facts.seconds(1);
+        machine.tick(null);
+        long entered = host.state.phaseEnteredGameTime;
+        for (int i = 0; i < 10; i++) {
+            host.facts.seconds(1);
+            machine.holdClocks();
+        }
+        host.facts.seconds(1);
+        machine.tick(null);
+        // 10 held seconds given back once, the tick after the recovery adds nothing for the same stretch
+        assertEquals(entered + 10 * 20, host.state.phaseEnteredGameTime);
     }
 
     @Test
@@ -628,6 +923,68 @@ public class PhaseMachineTest {
         assertTrue(host.state.stuckReason, host.state.stuckReason.contains("phase ping pong"));
         // the phase stays where it was, #gamer resumes there
         assertEquals(GamerPhase.LOCATE, host.state.phase);
+    }
+
+    // a nether death throws the bag on the floor and the kit gets rebuilt: that's the recovery, the death caps judge it, not
+    // the ping pong cap. the third nether death used to end runs with half the deaths left
+    @Test
+    public void aRegressAfterADeathInThePhaseIsNotPingPong() {
+        host.state.phase = GamerPhase.LOCATE;
+        FakeHandler locate = h(GamerPhase.LOCATE);
+        locate.regress = Optional.of(GamerPhase.NETHER);
+        for (GamerPhase p : new GamerPhase[]{GamerPhase.LOCATE, GamerPhase.NETHER, GamerPhase.EYES, GamerPhase.RETURN}) {
+            h(p).stall = 0;
+        }
+        start();
+        h(GamerPhase.NETHER).alwaysDone();
+        h(GamerPhase.EYES).alwaysDone();
+        h(GamerPhase.RETURN).alwaysDone();
+        for (int round = 1; round <= PhaseMachine.MAX_REGRESS_PER_PAIR + 3; round++) {
+            host.state.deathsThisPhase = 1;
+            host.facts.seconds(61);
+            machine.tick(null);
+            assertFalse("regress " + round, host.state.stuck);
+            assertEquals("regress " + round, GamerPhase.NETHER, host.state.phase);
+            assertNull(host.state.regressCounts.get("LOCATE>NETHER"));
+            // the move zeroed the phase's deaths, the next one has to die again to be free
+            assertEquals(0, host.state.deathsThisPhase);
+            machine.tick(null);
+            assertEquals(GamerPhase.LOCATE, host.state.phase);
+        }
+    }
+
+    @Test
+    public void aDeathOnlyBuysTheOneRegressAfterIt() {
+        host.state.phase = GamerPhase.LOCATE;
+        FakeHandler locate = h(GamerPhase.LOCATE);
+        locate.regress = Optional.of(GamerPhase.NETHER);
+        for (GamerPhase p : new GamerPhase[]{GamerPhase.LOCATE, GamerPhase.NETHER, GamerPhase.EYES, GamerPhase.RETURN}) {
+            h(p).stall = 0;
+        }
+        host.state.regressCounts.put("LOCATE>NETHER", PhaseMachine.MAX_REGRESS_PER_PAIR);
+        start();
+        h(GamerPhase.NETHER).alwaysDone();
+        h(GamerPhase.EYES).alwaysDone();
+        h(GamerPhase.RETURN).alwaysDone();
+        host.state.deathsThisPhase = 1;
+        host.facts.seconds(61);
+        machine.tick(null);
+        assertFalse(host.state.stuck);
+        assertEquals(GamerPhase.NETHER, host.state.phase);
+        machine.tick(null);
+        assertEquals(GamerPhase.LOCATE, host.state.phase);
+        // no death this time: the old count stands and this one is the loop
+        host.facts.seconds(61);
+        machine.tick(null);
+        assertTrue(host.state.stuck);
+        assertTrue(host.state.stuckReason, host.state.stuckReason.contains("phase ping pong"));
+    }
+
+    @Test
+    public void onlyADeathlessRegressCountsTowardThePingPongCap() {
+        assertTrue(PhaseMachine.countsAsPingPong(0));
+        assertFalse(PhaseMachine.countsAsPingPong(1));
+        assertFalse(PhaseMachine.countsAsPingPong(3));
     }
 
     @Test

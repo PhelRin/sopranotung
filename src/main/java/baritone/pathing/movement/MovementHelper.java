@@ -49,11 +49,12 @@ import baritone.behavior.LegacyCombat;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.*;
 import net.minecraft.world.level.block.piston.MovingPistonBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BooleanProperty;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoorHingeSide;
 import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.block.state.properties.SlabType;
@@ -80,6 +81,10 @@ import static baritone.pathing.precompute.Ternary.*;
  * @author leijurv
  */
 public interface MovementHelper extends ActionCosts, Helper {
+
+    // what crossing a cell that only the avoid list shuts costs: about six blocks of walking, so a short way around wins and a
+    // long one doesn't
+    double AVOIDED_PASSABLE_COST = 30;
 
     static boolean avoidBreaking(CalculationContext context, int x, int y, int z, BlockState state) {
         // same as the one below except the "is this block ever ok to break" bit is precomputed instead of a list scan every time
@@ -230,6 +235,21 @@ public interface MovementHelper extends ActionCosts, Helper {
         if (AltoClefSettings.getInstance().shouldAvoidWalkThroughForce(x, y, z)) {
             return false;
         }
+        return canWalkThroughBlock(bsi, x, y, z, state);
+    }
+
+    // a cell that's open (air, grass, a flower) and only shut by altoclef's avoid list. nothing to break there, so prepared()
+    // walks on instead of clicking at it, and the planner prices it as AVOIDED_PASSABLE_COST instead of a one tick break
+    static boolean passableButAvoided(BlockStateInterface bsi, int x, int y, int z) {
+        return AltoClefSettings.getInstance().shouldAvoidWalkThroughForce(x, y, z) && canWalkThroughBlock(bsi, x, y, z, bsi.get0(x, y, z));
+    }
+
+    static boolean passableButAvoided(IPlayerContext ctx, BetterBlockPos pos) {
+        return passableButAvoided(new BlockStateInterface(ctx), pos.x, pos.y, pos.z);
+    }
+
+    // canWalkThrough minus the avoid list
+    private static boolean canWalkThroughBlock(BlockStateInterface bsi, int x, int y, int z, BlockState state) {
         Ternary canWalkThrough = canWalkThroughBlockState(state);
         if (canWalkThrough == YES) {
             return true;
@@ -568,7 +588,7 @@ public interface MovementHelper extends ActionCosts, Helper {
         if (block instanceof StairBlock) {
             return YES;
         }
-        if (isWater(state)) {
+        if (isWater(state) && !isWaterloggedSolidTop(state)) {
             return MAYBE;
         }
         if (MovementHelper.isLava(state) && Baritone.settings().assumeWalkOnLava.value) {
@@ -644,6 +664,21 @@ public interface MovementHelper extends ActionCosts, Helper {
         return canWalkOn(bsi, x, y, z, bsi.get0(x, y, z));
     }
 
+    static boolean hasFrostWalker(IPlayerContext ctx) {
+        for (EquipmentSlot slot : EquipmentSlot.values()) {
+            ItemEnchantments itemEnchantments = ctx
+                .player()
+                .getItemBySlot(slot)
+                .getEnchantments();
+            for (Holder<Enchantment> enchant : itemEnchantments.keySet()) {
+                if (enchant.is(Enchantments.FROST_WALKER) && enchant.value().matchingSlot(slot)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     static boolean canUseFrostWalker(CalculationContext context, BlockState state) {
         return context.frostWalker != 0
                 && state == FrostedIceBlock.meltsInto()
@@ -651,19 +686,7 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     static boolean canUseFrostWalker(IPlayerContext ctx, BlockPos pos) {
-        boolean hasFrostWalker = false;
-        OUTER: for (EquipmentSlot slot : EquipmentSlot.values()) {
-            ItemEnchantments itemEnchantments = ctx
-                .player()
-                .getItemBySlot(slot)
-                .getEnchantments();
-            for (Holder<Enchantment> enchant : itemEnchantments.keySet()) {
-                if (enchant.is(Enchantments.FROST_WALKER)) {
-                    hasFrostWalker = true;
-                    break OUTER;
-                }
-            }
-        }
+        boolean hasFrostWalker = hasFrostWalker(ctx);
         BlockState state = BlockStateInterface.get(ctx, pos);
         return hasFrostWalker
                 && state == FrostedIceBlock.meltsInto()
@@ -868,6 +891,9 @@ public interface MovementHelper extends ActionCosts, Helper {
     static double getMiningDurationTicks0(CalculationContext context, int x, int y, int z, BlockState state, boolean includeFalling) {
         Block block = state.getBlock();
         if (!canWalkThrough(context, x, y, z, state)) {
+            if (context.altoActive && context.precomputedData.canWalkThrough(context.bsi, x, y, z, state)) {
+                return avoidedPassableCost(context, x, y, z, state);
+            }
             if (!state.getFluidState().isEmpty()) {
                 return COST_INF;
             }
@@ -908,6 +934,18 @@ public interface MovementHelper extends ActionCosts, Helper {
     // about to jump on, a head, a flower pot, a candle (see IPlayerContext.playerFeet)
     static boolean isHalfFloor(BlockState state) {
         return isBottomSlab(state) || baritone.api.utils.IPlayerContext.smallFloor(state.getBlock());
+    }
+
+    // open, and only the avoid list says no (canWalkThrough's context half has nothing else that can). this used to go down the
+    // mining branch and come out as a one tick break of air: the planner happily cut through, and the movement then stood at the
+    // edge clicking at nothing until the path timed out. now it's a real price, so paths go around when there's an around and
+    // still cross when there isn't (a bot standing in a cloud needs its way out). the walls that are also break protected (the
+    // pack zones, see RunZones.blocksAt) stay walls
+    static double avoidedPassableCost(CalculationContext context, int x, int y, int z, BlockState state) {
+        if (context.breakCostMultiplierAt(x, y, z, state) >= COST_INF || avoidBreaking(context, x, y, z, state)) {
+            return COST_INF;
+        }
+        return AVOIDED_PASSABLE_COST;
     }
 
     static boolean isBottomSlab(BlockState state) {
@@ -1016,6 +1054,19 @@ public interface MovementHelper extends ActionCosts, Helper {
         return isWater(BlockStateInterface.get(ctx, bp));
     }
 
+    /**
+     * Returns whether or not the block is waterlogged with a full, sturdy top face, such as a top slab. Its water
+     * stays below the feet of anything standing on it, so it is a floor like its dry form, not water to swim in
+     * or to break a fall.
+     *
+     * @param state The block state
+     * @return Whether or not the block is a waterlogged block with a solid top
+     */
+    static boolean isWaterloggedSolidTop(BlockState state) {
+        return state.hasProperty(BlockStateProperties.WATERLOGGED) && state.getValue(BlockStateProperties.WATERLOGGED)
+                && state.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.UP);
+    }
+
     static boolean isLava(BlockState state) {
         Fluid f = state.getFluidState().getType();
         return f == Fluids.LAVA || f == Fluids.FLOWING_LAVA;
@@ -1093,7 +1144,7 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     // every movement wants this one: the block is for the path in front of us, so protected throwaways are fair game
-    static PlaceResult attemptToPlaceABlock(MovementState state, IBaritone baritone, BlockPos placeAt, boolean preferDown, boolean wouldSneak) {
+    public static PlaceResult attemptToPlaceABlock(MovementState state, IBaritone baritone, BlockPos placeAt, boolean preferDown, boolean wouldSneak) {
         return attemptToPlaceABlock(state, baritone, placeAt, preferDown, wouldSneak, true, true);
     }
 
@@ -1278,7 +1329,7 @@ public interface MovementHelper extends ActionCosts, Helper {
         return PlaceResult.NO_OPTION;
     }
 
-    enum PlaceResult {
+    public enum PlaceResult {
         // BLOCKED: a mob is in the cell, hold still and do not click
         READY_TO_PLACE, ATTEMPTING, NO_OPTION, BLOCKED;
     }

@@ -13,19 +13,22 @@ import adris.altoclef.trackers.EntityTracker;
 import adris.altoclef.ui.HudText;
 import adris.altoclef.util.ItemTarget;
 import adris.altoclef.util.MiningRequirement;
+import adris.altoclef.util.helpers.DropRoom;
 import adris.altoclef.util.helpers.EntityHelper;
 import adris.altoclef.util.helpers.ItemPickupRules;
+import adris.altoclef.util.helpers.ItemValue;
 import adris.altoclef.util.helpers.StorageHelper;
 import adris.altoclef.util.time.TimerGame;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.FluidTags;
-import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.Vec3;
@@ -55,6 +58,7 @@ public class RecoverItemsTask extends Task {
     private PickupThisDrop _pickup;
     private boolean _finished;
     private boolean _started;
+    private boolean _bagLogged;
     // at least one drop of ours was the target, so an empty pile at the end means we got it
     private boolean _wentForADrop;
     // a deep pile and bare hands: a wooden pick first (see RecoverRules.pickFirst). latched so a flicker of the chunk does not
@@ -93,9 +97,16 @@ public class RecoverItemsTask extends Task {
 
     @Override
     protected Task onTick(AltoClef mod) {
-        if (overTimeOnTask(RecoverRules.stretched(_budgetSeconds, _pickSeconds))) {
+        double budget = RecoverRules.stretched(_budgetSeconds, _pickSeconds);
+        if (overTimeOnTask(budget)) {
+            // armor we already hold goes on before we leave, a trip that timed out mid equip left it in the bag for good
+            Task lateWear = WearFromBag.task(mod, _toWear.get());
+            if (lateWear != null && RecoverRules.wearPastBudget(true, timeOnTaskSeconds(), budget)) {
+                setDebugState("Putting on armor from the pile.", "Putting on armor");
+                return lateWear;
+            }
             setDebugState("Out of time.", "Giving up on our stuff");
-            Debug.logMessage("death: out of time on our stuff, leaving it.");
+            Debug.logMessage("Ran out of time getting our stuff back, leaving it.");
             _finished = true;
             return null;
         }
@@ -105,10 +116,11 @@ public class RecoverItemsTask extends Task {
             return null;
         }
         // whatever killed us is probably still standing on it. walking in again is how the same two zombies got us twice
-        List<Entity> threats = threatsAtPile(mod);
+        List<Entity> threats = RecoverRules.crowdCounts(Math.sqrt(mod.getPlayer().blockPosition().distSqr(_deathPos)))
+                ? threatsAtPile(mod) : List.of();
         switch (_gate.update(mod.getWorld().getGameTime() / 20.0, threats.size())) {
             case GIVE_UP -> {
-                Debug.logMessage("Still " + threats.size() + " hostile(s) on our stuff after " + (int) RecoverRules.WAIT_SECONDS
+                Debug.logMessage("Still " + HudText.count(threats.size(), "hostile mob") + " on our stuff after " + (int) RecoverRules.WAIT_SECONDS
                         + " s, giving it up.");
                 setDebugState("Crowded.", "Giving up on our stuff");
                 _finished = true;
@@ -156,6 +168,15 @@ public class RecoverItemsTask extends Task {
             setDebugState("Walking back to where we died.", "Going back for our stuff");
             return _walk;
         }
+        if (!_bagLogged) {
+            // what we walked in with. a full bag refusing pile drops is unreadable without it
+            _bagLogged = true;
+            Debug.logInternal("death: at the pile, pearls " + mod.getItemStorage().getItemCount(Items.ENDER_PEARL)
+                    + " eyes " + mod.getItemStorage().getItemCount(Items.ENDER_EYE)
+                    + " rods " + mod.getItemStorage().getItemCount(Items.BLAZE_ROD)
+                    + " powder " + mod.getItemStorage().getItemCount(Items.BLAZE_POWDER)
+                    + ", bag " + StorageHelper.garbageView(mod).dump());
+        }
         // armor off the pile goes on before anything else. in the bag it is one more stack a full bag would rather throw, and the
         // slot it frees is room the next pickup does not have to make
         Task wear = WearFromBag.task(mod, _toWear.get());
@@ -170,7 +191,7 @@ public class RecoverItemsTask extends Task {
             setDebugState("Nothing left here.", "Looking for our stuff");
             if (_empty.elapsed()) {
                 // two ways to get here: we picked it all up, or there was never anything (despawned, burned, taken)
-                Debug.logMessage(_wentForADrop ? "death: picked up what was at the pile." : "death: nothing at the pile, moving on.");
+                Debug.logMessage(_wentForADrop ? "Got our stuff back." : "Nothing left where we died, moving on.");
                 _finished = true;
             }
             return null;
@@ -179,7 +200,7 @@ public class RecoverItemsTask extends Task {
         if (_chase.update(drop.getId(), mod.getWorld().getGameTime() / 20.0)) {
             // visible, "reachable" and still not ours after all that: the pickup task's own retries reset every time we get a
             // block closer, so this is the only count that ever ends
-            Debug.logMessage("Can't get at " + drop.getItem().getItem().getDescriptionId() + " after "
+            Debug.logMessage("Can't get at the " + HudText.item(drop.getItem()) + " after "
                     + (int) RecoverRules.CHASE_SECONDS + " s, leaving it.");
             BanPolicy.recoverGaveUp(mod.getBans(), drop.getId(), EntityTracker.describe(drop));
             _pickup = null;
@@ -224,7 +245,7 @@ public class RecoverItemsTask extends Task {
         // this doesn't, the drop just gets rebuilt every tick until the chase writes it off
         static boolean refuses(ItemEntity drop) {
             return ItemPickupRules.lavaBlocksPickup(drop)
-                    || (!Baritone.settings().altoPickupItemsInWater.value && !ItemPickupRules.isPickupSafe(drop));
+                    || (!Baritone.settings().altoPickupItemsInWater.value && !ItemPickupRules.worthSwimming(drop) && !ItemPickupRules.isPickupSafe(drop));
         }
 
         private boolean _stalled;
@@ -268,18 +289,25 @@ public class RecoverItemsTask extends Task {
     }
 
     // the angry ones near the pile, if the world has loaded them (from far away it hasn't, they show up as we get closer
-    // and the gate takes it from there)
+    // and the gate takes it from there). creepers count asleep too, but an idle one only when it is close or can see us (RecoverRules.threatensAt)
     private List<Entity> threatsAtPile(AltoClef mod) {
         List<Entity> out = new ArrayList<>();
         try {
-            for (Entity entity : mod.getEntityTracker().getHostiles()) {
-                if (!(entity instanceof Mob mob) || !EntityHelper.isAngryAtPlayer(mod, mob)) continue;
-                if (RecoverRules.threatens(mob.getX() - (_deathPos.getX() + 0.5), mob.getY() - _deathPos.getY(),
-                        mob.getZ() - (_deathPos.getZ() + 0.5))) {
+            List<Entity> candidates = new ArrayList<>(mod.getEntityTracker().getHostiles());
+            // getHostiles only holds the angry ones, so the quiet creepers come straight from the tracker
+            for (Creeper creeper : mod.getEntityTracker().getTrackedEntities(Creeper.class)) {
+                if (!candidates.contains(creeper)) candidates.add(creeper);
+            }
+            for (Entity entity : candidates) {
+                if (!(entity instanceof Mob mob) || !mob.isAlive()) continue;
+                if (!RecoverRules.isThreat(mob instanceof Creeper, EntityHelper.isAngryAtPlayer(mod, mob))) continue;
+                boolean aggressive = EntityHelper.isAngryAtPlayer(mod, mob);
+                if (RecoverRules.threatensAt(aggressive, mob.hasLineOfSight(mod.getPlayer()), mob.getX() - (_deathPos.getX() + 0.5),
+                        mob.getY() - _deathPos.getY(), mob.getZ() - (_deathPos.getZ() + 0.5))) {
                     out.add(mob);
                 }
             }
-        } catch (ConcurrentModificationException ignored) {
+        } catch (ConcurrentModificationException | ArrayIndexOutOfBoundsException | NullPointerException ignored) {
             // the tracker rebuilds its lists on another thread, an empty look this tick just means one more tick of walking
         }
         return out;
@@ -350,30 +378,33 @@ public class RecoverItemsTask extends Task {
         Level level = mod.getWorld();
         ItemEntity best = null;
         double bestDist = Double.MAX_VALUE;
-        boolean bestIsPick = false;
+        int bestTier = Integer.MAX_VALUE;
         FullBag full = new FullBag(mod);
         for (ItemEntity e : drops) {
+            // the death spot says what's on the pile, we say which of it is closest
             double d = e.position().distanceToSqr(_deathPos.getX() + 0.5, _deathPos.getY() + 0.5, _deathPos.getZ() + 0.5);
             if (d > RecoverRules.DROP_RADIUS * RecoverRules.DROP_RADIUS || _noPaths.skips(e.getId())) {
                 continue;
             }
-            boolean isPick = e.getItem().is(ItemTags.PICKAXES);
-            if (best != null && !RecoverRules.better(!holdsPick, isPick, d, bestIsPick, bestDist)) {
+            int tier = ItemValue.tierOf(mod, e.getItem(), !holdsPick);
+            double near = e.distanceToSqr(mod.getPlayer());
+            if (best != null && !RecoverRules.better(tier, near, bestTier, bestDist)) {
                 continue;
             }
             // a drop that slid into lava is a drop we are not going swimming for
             boolean lost = RecoverRules.hopeless(level.getFluidState(e.blockPosition()).is(FluidTags.LAVA), e.blockPosition().getY(), level.getMinY());
             // the bag question last, every drop in the world goes through this loop and most are not ours
             if (!lost && mod.getEntityTracker().isEntityReachable(e) && !full.skips(e.getItem())) {
-                bestDist = d;
-                bestIsPick = isPick;
+                bestDist = near;
+                bestTier = tier;
                 best = e;
             }
         }
         return best;
     }
 
-    // a full bag at the pile: the drop that would be the next thing thrown is not worth making room for (see RecoverRules.skipWhenFull).
+    // a full bag at the pile: a drop with no room (StorageHelper.GarbageView.room says NONE, the same answer the pickup acts on)
+    // is skipped right here, no walk, no touch, no ban. same for junk once the block reserve is full (see RecoverRules.skipWhenFull).
     // the bag is only read once a pile drop does not fit, and then once per tick no matter how many drops ask
     private static final class FullBag {
         private final AltoClef _mod;
@@ -397,7 +428,7 @@ public class RecoverItemsTask extends Task {
             // turns (cobble in pushes the first block stack out, which is the netherrack, and round again)
             boolean junk = _view.isThrowaway(item)
                     && (!(item instanceof BlockItem) || _blocksHeld >= Baritone.settings().altoReservedBuildingBlockCount.value);
-            return RecoverRules.skipWhenFull(false, junk, !junk && _view.dropIsNext(drop));
+            return RecoverRules.skipWhenFull(false, junk, !junk && _view.room(drop).kind() == DropRoom.Kind.NONE);
         }
     }
 

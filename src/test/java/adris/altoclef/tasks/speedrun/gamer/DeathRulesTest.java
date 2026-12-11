@@ -82,7 +82,7 @@ public class DeathRulesTest {
     }
 
     private static String why(double blocks, DeathRules.Worth worth, int killedBefore) {
-        return DeathRules.refuse(true, blocks, 1000, worth, FOOD_LINE, killedBefore, false);
+        return DeathRules.refuse(true, blocks, 1000, worth, FOOD_LINE, killedBefore, false, false);
     }
 
     @Test
@@ -136,7 +136,7 @@ public class DeathRulesTest {
     @Test
     public void dyingAtThePileWeWereGoingBackForEndsItWhateverIsInTheBag() {
         assertEquals("it killed us on the way back for the last pile",
-                DeathRules.refuse(true, 80, 1000, rich(), FOOD_LINE, 0, true));
+                DeathRules.refuse(true, 80, 1000, rich(), FOOD_LINE, 0, true, false));
     }
 
     @Test
@@ -146,7 +146,7 @@ public class DeathRulesTest {
 
     @Test
     public void aPileInAnotherDimensionIsNotThisRulesBusiness() {
-        assertEquals("it is in another dimension", DeathRules.refuse(false, 10, 1000, rich(), FOOD_LINE, 0, false));
+        assertEquals("it is in another dimension", DeathRules.refuse(false, 10, 1000, rich(), FOOD_LINE, 0, false, false));
     }
 
     private static RunState.Death death(Dimension dimension, int x, int z) {
@@ -196,5 +196,117 @@ public class DeathRulesTest {
         assertEquals("death: going back for the pile, 450 blocks, run items", DeathRules.going(450, bag(0, 0, false, 0, true)));
         assertEquals("death: going back for the pile, 12 blocks", DeathRules.going(12, null));
         assertEquals("death: leaving the pile, it is a long way", DeathRules.leaving("it is a long way"));
+    }
+
+    // ---- night, no armor, a pick
+
+    private static String night(double blocks, DeathRules.Worth worth, boolean darkAndBare) {
+        return DeathRules.refuse(true, blocks, 1000, worth, FOOD_LINE, 0, false, darkAndBare);
+    }
+
+    @Test
+    public void aPickAloneIsNotWorthANightBare() {
+        assertEquals("it is night and we have no armor for a pick", night(40, bag(0, 0, true, 10, false), true));
+    }
+
+    @Test
+    public void aBagWithNoPickStillSaysNearlyEmptyAtNight() {
+        assertTrue(night(40, bag(0, 0, false, 10, false), true).startsWith("the bag was nearly empty"));
+    }
+
+    @Test
+    public void aRichPileStillGoesAtNight() {
+        assertNull(night(40, rich(), true));
+    }
+
+    @Test
+    public void aPickByDayOrArmoredStillGoes() {
+        assertNull(night(40, bag(0, 0, true, 10, false), false));
+    }
+
+    @Test
+    public void aBagWeNeverSawStillGoesAtNight() {
+        assertNull(night(40, null, true));
+    }
+
+    @Test
+    public void tooFarSaysFurtherEvenAtNight() {
+        assertTrue(night(1001, bag(0, 0, true, 10, false), true).contains("further than"));
+    }
+
+    @Test
+    public void aRichPileGetsTheLongReach() {
+        assertEquals(3000, DeathRules.reachFor(rich(), FOOD_LINE, 1000));
+        assertEquals(3000, DeathRules.reachFor(bag(0, 0, false, 0, true), FOOD_LINE, 1000));
+    }
+
+    @Test
+    public void aPoorOrUnseenPileKeepsThePlainReach() {
+        assertEquals(1000, DeathRules.reachFor(bag(0, 0, true, 6, false), FOOD_LINE, 1000));
+        assertEquals(1000, DeathRules.reachFor(null, FOOD_LINE, 1000));
+    }
+
+    @Test
+    public void aReachSetHigherOrToZeroIsRespected() {
+        assertEquals(5000, DeathRules.reachFor(rich(), FOOD_LINE, 5000));
+        assertEquals(0, DeathRules.reachFor(rich(), FOOD_LINE, 0));
+    }
+
+    @Test
+    public void theLongReachWalksTo1271ButNotPast3000() {
+        int reach = DeathRules.reachFor(rich(), FOOD_LINE, 1000);
+        assertNull(DeathRules.refuse(true, 1271, reach, rich(), FOOD_LINE, 0, false, false));
+        assertTrue(DeathRules.refuse(true, 3001, reach, rich(), FOOD_LINE, 0, false, false).contains("further than"));
+    }
+
+    @Test
+    public void diedAtThePileStillStopsTheRetryLoopForARichPile() {
+        assertEquals("it killed us on the way back for the last pile",
+                DeathRules.refuse(true, 1271, 3000, rich(), FOOD_LINE, 0, true, false));
+    }
+
+    @Test
+    public void aRichPileAtNightWithNoArmorWaitsForTheDayInsteadOfBeingDropped() {
+        // refuse() still lets it through, waitsForDay is the extra say
+        assertNull(DeathRules.refuse(true, 1271, 3000, rich(), FOOD_LINE, 0, false, true));
+        assertTrue(DeathRules.waitsForDay(true, rich(), FOOD_LINE, true));
+        assertFalse(DeathRules.waitsForDay(false, rich(), FOOD_LINE, true));
+        assertFalse(DeathRules.waitsForDay(true, bag(0, 0, true, 6, false), FOOD_LINE, true));
+        assertFalse(DeathRules.waitsForDay(true, null, FOOD_LINE, true));
+    }
+
+    @Test
+    public void aRichPileInsideTheTickingAreaIsFetchedNowNotWaitedFor() {
+        // loaded chunks keep ticking, the items on the floor despawn while we wait
+        assertFalse(DeathRules.waitsForDay(true, rich(), FOOD_LINE, DeathRules.pileUnloaded(100, 90, 176)));
+        assertTrue(DeathRules.waitsForDay(true, rich(), FOOD_LINE, DeathRules.pileUnloaded(1271, 0, 176)));
+    }
+
+    @Test
+    public void theTickingAreaIsASquareAroundUs() {
+        assertFalse(DeathRules.pileUnloaded(176, -176, 176));
+        assertTrue(DeathRules.pileUnloaded(-177, 10, 176));
+        assertTrue(DeathRules.pileUnloaded(10, 177, 176));
+        // 150 each way is 212 round, still loaded
+        assertFalse(DeathRules.pileUnloaded(150, 150, 176));
+    }
+
+    // a far nether pile is only put off for the eye makings: rods, powder, pearls, eyes
+    @Test
+    public void eyePartsAreTheOnlyThingsAFarNetherPileWaitsFor() {
+        for (net.minecraft.world.item.Item item : new net.minecraft.world.item.Item[] {Items.ENDER_EYE, Items.ENDER_PEARL, Items.BLAZE_ROD,
+                Items.BLAZE_POWDER}) {
+            DeathRules.Worth bag = DeathRules.worth(new FakeFacts().give(item, 1));
+            assertTrue(item.toString(), bag.eyeParts());
+            assertTrue(item.toString(), adris.altoclef.tasks.speedrun.gamer.tasks.NetherTripRules.defersFor(bag));
+        }
+        // a stick, a water bucket, iron and armor all come back with the rebuild
+        FakeFacts rest = new FakeFacts().give(Items.STICK, 1).give(Items.WATER_BUCKET, 1).give(Items.IRON_INGOT, 20).give(Items.IRON_SWORD, 1);
+        rest.worn.add(Items.IRON_CHESTPLATE);
+        DeathRules.Worth bag = DeathRules.worth(rest);
+        assertFalse(bag.eyeParts());
+        assertFalse(adris.altoclef.tasks.speedrun.gamer.tasks.NetherTripRules.defersFor(bag));
+        // no bag seen at all is no reason to wait either
+        assertFalse(adris.altoclef.tasks.speedrun.gamer.tasks.NetherTripRules.defersFor(null));
     }
 }

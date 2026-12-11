@@ -18,6 +18,7 @@
 package adris.altoclef.chains;
 
 import adris.altoclef.util.helpers.FoodHelper;
+import baritone.Baritone;
 import adris.altoclef.util.helpers.ItemFixture;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.item.Item;
@@ -177,5 +178,49 @@ public class FoodSelectorTest {
         FoodSelector.Result result = pick(inv(Items.CHICKEN, 2), 10);
         assertEquals(Optional.of(Items.CHICKEN), result.best());
         assertEquals(2 * Items.CHICKEN.components().get(net.minecraft.core.component.DataComponents.FOOD).nutrition(), result.foodTotal());
+    }
+
+    @Test
+    public void aMealKeepsItsFoodWhileEatingEvenWhenThePickMoves() {
+        Optional<Item> pick = Optional.of(Items.COOKED_BEEF);
+        assertEquals(Optional.of(Items.BREAD), FoodSelector.latch(pick, Items.BREAD, true, 3));
+        // not eating, no latch
+        assertEquals(pick, FoodSelector.latch(pick, Items.BREAD, false, 3));
+        // nothing latched yet
+        assertEquals(pick, FoodSelector.latch(pick, null, true, 3));
+        // the stack ran out
+        assertEquals(pick, FoodSelector.latch(pick, Items.BREAD, true, 0));
+    }
+
+    @Test
+    public void healthCrossingEightMidMealDoesNotChangeTheLatchedFood() {
+        List<ItemStack> stacks = inv(Items.COOKED_MUTTON, 4, Items.COOKED_PORKCHOP, 4);
+        Optional<Item> high = FoodSelector.select(stacks, s -> true, 9, 10, 2, CONFIG).best();
+        Optional<Item> low = FoodSelector.select(stacks, s -> true, 7.9f, 10, 2, CONFIG).best();
+        assertTrue(high.isPresent() && low.isPresent());
+        // whatever the raw pick does at the line, a latched meal ignores it
+        Item latched = high.get();
+        assertEquals(Optional.of(latched), FoodSelector.latch(low, latched, true, 4));
+        assertEquals(Optional.of(latched), FoodSelector.latch(high, latched, true, 4));
+    }
+
+    // CollectFoodTask protects every food from the bin while it runs. that's no reason to sit hurt next to a stack of it
+    @Test
+    public void eatsFoodATaskKeepsFromTheBin() {
+        List<ItemStack> bag = inv(Items.COOKED_PORKCHOP, 8);
+        assertTrue(FoodChain.mayEat(bag.get(0)));
+        assertEquals(Optional.of(Items.COOKED_PORKCHOP), FoodSelector.select(bag, FoodChain::mayEat, 5, 16, 0, CONFIG).best());
+    }
+
+    @Test
+    public void leavesImportantItemsOutOfAMeal() {
+        List<Item> was = Baritone.settings().altoImportantItems.value;
+        try {
+            Baritone.settings().altoImportantItems.value = List.of(Items.COOKED_PORKCHOP);
+            assertFalse(FoodChain.mayEat(new ItemStack(Items.COOKED_PORKCHOP, 8)));
+            assertTrue(FoodChain.mayEat(new ItemStack(Items.BREAD, 8)));
+        } finally {
+            Baritone.settings().altoImportantItems.value = was;
+        }
     }
 }

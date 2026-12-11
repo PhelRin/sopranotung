@@ -6,10 +6,10 @@ package adris.altoclef.util.helpers;
 // until we have healed, regen gave up, or it has gone on long enough. pure numbers like the rest of the machine
 public final class RecoverHold {
 
-    // a run that ends under this is a hold. a run is what a hurt bot does, so its line is above the flee line: at 11 one
-    // skeleton volley and we are back at the respawn screen's door. the bail line rides on the last hit now and starts
-    // runs as high as 14 at armor 0, so the hold has to cover those too or a run from 14 walks straight back in at 14
-    public static final float RUN_BELOW = 15;
+    // a run that ends under this is a hold, and it is the same line the hold lets go at: a run that ends at 15.6 used to
+    // walk straight back to the ore it ran from, toward the skeleton, with a bar and a half less than DONE_AT thinks is fine.
+    // ending a run under DONE_AT and not holding was the gap, so there is none now
+    public static final float RUN_BELOW = 18;
     // a fight that ends at or under the flee line. a fight we won at 10 is a won fight, the task carries on
     public static final float FIGHT_AT = CombatRules.FLEE_HEALTH;
     // healed enough to go back in. 14 was one creeper short: a pack in the dark takes 6 a blast through iron, and two of
@@ -23,15 +23,38 @@ public final class RecoverHold {
     public static final long CAP_TICKS = 900;
     // anything this close while we hold is a run again, cooldown or not. same line as the run's bite
     public static final double RERUN_RANGE = CombatRules.RUN_BITE_START;
+    // a projectile that hit us this recently, thrown by a blaze or a skeleton type, is a re-run in the hold even when the hostile
+    // list never carried the thrower (a blaze only shows up charged, a skeleton can be past the foe range). two seconds
+    public static final long SHOT_SOURCE_TICKS = 40;
+
+    // who counts: not the ghast (it shoots from sixty blocks, "run 24" in the nether is lava, the shield is the answer to its
+    // balls), not the wither skeleton (it is a melee mob). the drowned is in: a trident flies further than RERUN_RANGE and the
+    // thrower is usually under water where the hostile list can't be bothered
+    public static boolean rerunSource(String entityType) {
+        return switch (entityType) {
+            case "blaze", "skeleton", "stray", "bogged", "parched", "drowned" -> true;
+            default -> false;
+        };
+    }
+
     // meals while holding go to a full bar, saturation regen only kicks in at 20
     public static final int FILL_TO = 20;
 
     // what the body and the bag say, for the hold. healFood: the food chain's pick passes the heal meal's filter (no chorus,
     // no raw chicken, no rotten flesh). barred: a task that fights on its own terms has mob defense excluded (golem, dragon,
-    // blaze rods), or we are in the end. eating: a bite is under way
-    public record Body(int hunger, boolean healFood, boolean barred, boolean eating) {
+    // blaze rods), or we are in the end. eating: a bite is under way. lingering: wither, poison or fire is still ticking.
+    // inWater: wading or swimming, the same question Drowned.okTarget asks about us
+    public record Body(int hunger, boolean healFood, boolean barred, boolean eating, boolean lingering, boolean inWater) {
         // nobody said: no hold. the chain always says, the machine's own tests mostly do not care
-        public static final Body NONE = new Body(20, false, true, false);
+        public static final Body NONE = new Body(20, false, true, false, false, false);
+
+        public Body(int hunger, boolean healFood, boolean barred, boolean eating, boolean lingering) {
+            this(hunger, healFood, barred, eating, lingering, false);
+        }
+
+        public Body(int hunger, boolean healFood, boolean barred, boolean eating) {
+            this(hunger, healFood, barred, eating, false);
+        }
 
         // regen can happen: the bar is already at the regen line, or there is something decent to eat
         public boolean canRegen() {
@@ -41,15 +64,23 @@ public final class RecoverHold {
 
     // a commitment of this kind ended at this hp: is that a hold
     public static boolean wants(CombatCommit.Mode ended, float health) {
+        return wants(ended, health, false);
+    }
+
+    // a fight that ends at 8.5 with wither still ticking is not a won fight, the next tick it is 7. lingering holds it too
+    public static boolean wants(CombatCommit.Mode ended, float health, boolean lingering) {
         return switch (ended) {
             case RUN -> health < RUN_BELOW;
-            case FIGHT -> health <= FIGHT_AT;
+            case FIGHT -> health <= FIGHT_AT || (lingering && health < DONE_AT);
             default -> false;
         };
     }
 
+    // never in the water. standing still afloat is standing still next to the drowned that just shot us, and in the day a
+    // drowned only goes after a player who is in the water (Drowned.okTarget). the walk carries on to dry land instead, which
+    // ends the whole thing by itself
     public static boolean mayStart(Body body) {
-        return !body.barred() && body.canRegen();
+        return !body.barred() && !body.inWater() && body.canRegen();
     }
 
     private boolean on;
@@ -87,7 +118,7 @@ public final class RecoverHold {
         }
         // (a dead player is not recovering, whatever else ended on the same tick)
         if (health <= 0) return;
-        if (on || !wants(mode, health) || !mayStart(body)) return;
+        if (on || !wants(mode, health, body.lingering()) || !mayStart(body)) return;
         on = true;
         startTick = now;
         stallTicks = 0;
@@ -103,7 +134,9 @@ public final class RecoverHold {
         lastTick = now;
         boolean gained = health > lastHealth;
         lastHealth = health;
-        if (body.barred() || health >= DONE_AT) {
+        // (in the water mid hold: same reason mayStart says no, let the task walk us out. not mid re-run though: a re-run across a
+        // stream that ends on the bank is still the same hold, or its end would start a fresh one and dodge the cap)
+        if (body.barred() || (body.inWater() && !committed) || health >= DONE_AT) {
             on = false;
             return;
         }
@@ -113,7 +146,8 @@ public final class RecoverHold {
             skipNextEnd = committed;
             return;
         }
-        if (committed || gained) {
+        // (wither drains while we wait, so hp not rising says nothing until the effect is gone. the cap above still ends it)
+        if (committed || gained || body.lingering()) {
             stallTicks = 0;
         } else if (!body.eating()) {
             stallTicks += dt;

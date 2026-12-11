@@ -53,7 +53,12 @@ public interface GamerContext {
     // this phase cannot work the way it is going: hands the decision to the handler's onTimeout
     void fail(String reason);
 
-    // one line in chat, soprano prefix, for things the user should know ("giving up on casting, mining obsidian")
+    // the run is over and nothing here can fix it: say message as is and stop. stubs just fail the step
+    default void giveUp(String reason, String message) {
+        fail(reason);
+    }
+
+    // the client log, not chat. chat hears about phase moves, retries and give ups from the machine itself
     void log(String line);
 
     // lets baritone path over end portal blocks (volatile toggle in AltoClefSettings), reset by the engine on stop

@@ -25,6 +25,11 @@ import static org.junit.Assert.assertTrue;
 // the pure bits of the overworld phases: isDone over fake facts, the config defaults, and the small helpers
 public class OverworldPhasesTest {
     private final GamerConfig cfg = new GamerConfig();
+    // the spare shields have their own test (KitPlannerTest), the budgets here are the kit as it was
+    {
+        cfg.overworld.netherSpareShields = 0;
+        cfg.overworld.netherSpareSwords = 0;
+    }
     private final RunState state = new RunState();
 
     @BeforeClass
@@ -46,7 +51,7 @@ public class OverworldPhasesTest {
         GatherPhase gather = new GatherPhase();
         FakeFacts f = new FakeFacts();
         assertFalse(gather.isDone(f, state, cfg));
-        f.give(Items.STONE_PICKAXE, 1).give(Items.STONE_AXE, 1);
+        f.give(Items.STONE_PICKAXE, 1).give(Items.STONE_SWORD, 1);
         f.foodUnits = 70;
         assertFalse("one pick, no axe, no wood", gather.isDone(f, state, cfg));
         f.give(Items.STONE_PICKAXE, 1).give(Items.WOODEN_AXE, 1);
@@ -78,15 +83,15 @@ public class OverworldPhasesTest {
         IronPhase iron = new IronPhase();
         FakeFacts f = new FakeFacts();
         assertFalse(iron.isDone(f, state, cfg));
-        for (var i : List.of(Items.STONE_PICKAXE, Items.STONE_AXE, Items.IRON_PICKAXE, Items.IRON_AXE, Items.FLINT_AND_STEEL,
+        for (var i : List.of(Items.STONE_PICKAXE, Items.STONE_SWORD, Items.IRON_PICKAXE, Items.IRON_SWORD, Items.FLINT_AND_STEEL,
                 Items.SHIELD, Items.SHEARS, Items.IRON_CHESTPLATE, Items.IRON_HELMET, Items.IRON_LEGGINGS, Items.IRON_BOOTS)) {
             f.give(i, 1);
         }
         f.worn.addAll(List.of(Items.IRON_CHESTPLATE, Items.IRON_HELMET, Items.IRON_LEGGINGS, Items.IRON_BOOTS));
-        f.give(Items.BUCKET, 2).give(Items.LADDER, 3);
+        f.give(Items.BUCKET, 2).give(Items.LADDER, 3).give(Items.OAK_BOAT, 1);
         f.foodUnits = 100;
         assertFalse("no wool", iron.isDone(f, state, cfg));
-        f.give(Items.WOOL.green(), 24);
+        f.give(Items.WOOL.green(), 3 * cfg.end.beds);
         assertFalse("no diamond pick yet", iron.isDone(f, state, cfg));
         f.diamondHuntGaveUp = true;
         assertTrue("the dig ran out of time, the iron pick it is", iron.isDone(f, state, cfg));
@@ -103,11 +108,11 @@ public class OverworldPhasesTest {
         cfg.end.beds = 2;
         cfg.overworld.armorPlan = OverworldConfig.ArmorPlan.NONE;
         FakeFacts f = new FakeFacts().give(Items.WOOL.white(), 6);
-        for (var i : List.of(Items.STONE_PICKAXE, Items.STONE_AXE, Items.IRON_PICKAXE, Items.IRON_AXE, Items.FLINT_AND_STEEL,
+        for (var i : List.of(Items.STONE_PICKAXE, Items.STONE_SWORD, Items.IRON_PICKAXE, Items.IRON_SWORD, Items.FLINT_AND_STEEL,
                 Items.SHIELD, Items.SHEARS, Items.DIAMOND_PICKAXE)) {
             f.give(i, 1);
         }
-        f.give(Items.BUCKET, 2).give(Items.LADDER, 3);
+        f.give(Items.BUCKET, 2).give(Items.LADDER, 3).give(Items.OAK_BOAT, 1);
         f.foodUnits = 100;
         assertTrue("the kit is whole", iron.isDone(f, state, cfg));
         // a job nobody collected (more ingots than the kit needed): leaving now would leave them in the furnace
@@ -117,7 +122,7 @@ public class OverworldPhasesTest {
 
     // a kit that is whole and a bag that is fed, so the only thing left to say "not done" is a station of ours
     private static FakeFacts gatherDone() {
-        FakeFacts f = new FakeFacts().give(Items.STONE_PICKAXE, 2).give(Items.STONE_AXE, 1).give(Items.WOODEN_AXE, 1)
+        FakeFacts f = new FakeFacts().give(Items.STONE_PICKAXE, 2).give(Items.STONE_SWORD, 1).give(Items.WOODEN_AXE, 1)
                 .give(Items.OAK_LOG, 64).give(Items.FURNACE, 1);
         f.foodUnits = 70;
         return f;
@@ -127,11 +132,11 @@ public class OverworldPhasesTest {
         cfg.end.beds = 2;
         cfg.overworld.armorPlan = OverworldConfig.ArmorPlan.NONE;
         FakeFacts f = new FakeFacts().give(Items.WOOL.white(), 6);
-        for (var i : List.of(Items.STONE_PICKAXE, Items.STONE_AXE, Items.IRON_PICKAXE, Items.IRON_AXE, Items.FLINT_AND_STEEL,
+        for (var i : List.of(Items.STONE_PICKAXE, Items.STONE_SWORD, Items.IRON_PICKAXE, Items.IRON_SWORD, Items.FLINT_AND_STEEL,
                 Items.SHIELD, Items.SHEARS, Items.DIAMOND_PICKAXE)) {
             f.give(i, 1);
         }
-        f.give(Items.BUCKET, 2).give(Items.LADDER, 3);
+        f.give(Items.BUCKET, 2).give(Items.LADDER, 3).give(Items.OAK_BOAT, 1);
         f.foodUnits = 100;
         return f;
     }
@@ -205,11 +210,11 @@ public class OverworldPhasesTest {
         IronPhase iron = new IronPhase();
         cfg.end.beds = 2;
         FakeFacts f = new FakeFacts().give(Items.WOOL.white(), 6);
-        for (var i : List.of(Items.STONE_PICKAXE, Items.STONE_AXE, Items.IRON_PICKAXE, Items.IRON_AXE, Items.FLINT_AND_STEEL,
+        for (var i : List.of(Items.STONE_PICKAXE, Items.STONE_SWORD, Items.IRON_PICKAXE, Items.IRON_SWORD, Items.FLINT_AND_STEEL,
                 Items.SHIELD, Items.SHEARS, Items.DIAMOND_PICKAXE)) {
             f.give(i, 1);
         }
-        f.give(Items.BUCKET, 2).give(Items.LADDER, 3);
+        f.give(Items.BUCKET, 2).give(Items.LADDER, 3).give(Items.OAK_BOAT, 1);
         f.foodUnits = 100;
         cfg.overworld.armorPlan = OverworldConfig.ArmorPlan.NONE;
         assertTrue(iron.isDone(f, state, cfg));
@@ -224,6 +229,19 @@ public class OverworldPhasesTest {
         assertFalse(portal.isDone(f, state, cfg));
         f.dimension = Dimension.NETHER;
         assertTrue(portal.isDone(f, state, cfg));
+    }
+
+    @Test
+    public void aSlowDragonFightKeepsGoingAndOnlyTheEndDeathsEndIt() {
+        DragonPhase dragon = new DragonPhase();
+        StubContext ctx = new StubContext();
+        assertEquals(Timeout.RETRY, dragon.onTimeout(ctx, ctx.cfg.maxAttempts + 50, "slow"));
+        for (int i = 0; i < ctx.cfg.end.attempts; i++) {
+            RunState.Death d = new RunState.Death();
+            d.dimension = "END";
+            ctx.state.deaths.add(d);
+        }
+        assertEquals(Timeout.STUCK_NO_RESTART, dragon.onTimeout(ctx, 1, "slow"));
     }
 
     @Test
@@ -283,6 +301,8 @@ public class OverworldPhasesTest {
         assertEquals(120.0, o.villageBedSeconds, 0);
         assertEquals(20.0, o.villageBedEachSeconds, 0);
         assertEquals(32, o.portalBuildBlocks);
+        assertEquals(56, o.netherEntryBlocks);
+        assertEquals(40, o.netherEntryBlocksLow);
         assertEquals(32, o.golemHuntRadius);
         assertEquals(5, o.golemMinBlocks);
         assertEquals(14.0, o.golemMinHealth, 0);
@@ -293,7 +313,7 @@ public class OverworldPhasesTest {
         assertTrue(o.golemAbortHealth < o.golemMinHealth);
         assertTrue(o.noLavaSeconds < o.castGiveUpMinutes * 60);
         assertEquals(OverworldConfig.ArmorPlan.FULL_IRON, o.armorPlan);
-        assertEquals(7, o.ironKit.size());
+        assertEquals(8, o.ironKit.size());
         // axe, two stone picks (one spare), sword, furnace
         assertEquals(4, o.starterKit.size());
     }

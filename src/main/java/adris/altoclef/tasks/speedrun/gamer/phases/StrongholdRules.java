@@ -36,6 +36,15 @@ public final class StrongholdRules {
         return total < HOPELESS_TOTAL ? Optional.of(GamerPhase.NETHER) : Optional.empty();
     }
 
+    // the numbers behind a regressForEyes, for the log
+    public static String hopelessLine(GamerFacts facts, RunState state) {
+        int held = facts.count(Items.ENDER_EYE);
+        int craftable = craftableEyes(facts);
+        return "eyes: hopeless, going back to the nether (held " + held + " + frames " + state.framesFilled + " + craftable "
+                + craftable + " + flight " + IN_FLIGHT + " = " + (held + state.framesFilled + craftable + IN_FLIGHT)
+                + " < " + HOPELESS_TOTAL + ")";
+    }
+
     // OPEN: short of eyes for the frames that are still empty
     public static boolean starved(GamerFacts facts, RunState state) {
         if (state.endPortalOpened) {
@@ -47,7 +56,7 @@ public final class StrongholdRules {
 
     // OPEN regress: only after the shortage has stood for a few seconds (openNoEyesSince is kept by the handler tick)
     public static Optional<GamerPhase> regressForOpen(GamerFacts facts, RunState state) {
-        if (state.netherRevisits >= 1 || state.openNoEyesSince == 0 || !starved(facts, state)) {
+        if (state.netherRevisits >= 1 || state.openNoEyesSince == 0 || !starved(facts, state) || OpenTopUp.running(state)) {
             return Optional.empty();
         }
         return facts.gameTime() - state.openNoEyesSince >= STARVED_GRACE_TICKS ? Optional.of(GamerPhase.NETHER) : Optional.empty();
@@ -55,7 +64,7 @@ public final class StrongholdRules {
 
     // true when the shortage stood long enough and a nether trip is no longer allowed: the handler fails the phase
     public static boolean starvedForGood(GamerFacts facts, RunState state) {
-        return state.netherRevisits >= 1 && state.openNoEyesSince != 0 && starved(facts, state)
+        return state.netherRevisits >= 1 && state.openNoEyesSince != 0 && starved(facts, state) && !OpenTopUp.running(state)
                 && facts.gameTime() - state.openNoEyesSince >= STARVED_GRACE_TICKS;
     }
 
@@ -67,5 +76,12 @@ public final class StrongholdRules {
         return watchdog && !exhausted && chunksReachedThisWindow > 0;
     }
     private StrongholdRules() {
+    }
+
+    // the free "still moving" retries a room window gets, a spiral that crawls forever is not a long legit search
+    public static final int MAX_MOVING_RETRIES = 2;
+
+    public static boolean mayRetryMoving(int movingRetries) {
+        return movingRetries < MAX_MOVING_RETRIES;
     }
 }

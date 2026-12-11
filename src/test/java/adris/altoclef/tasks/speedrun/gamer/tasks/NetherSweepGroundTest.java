@@ -61,6 +61,12 @@ public class NetherSweepGroundTest {
         });
     }
 
+    // the cell starts on the mirror side of the same leg: a bot that never left the spot where its cell began is never
+    // given up on (see pinned), so the stuck walks below start somewhere else
+    private void begin(int px) {
+        planner.step(Goal.FORTRESS, -px, 0, 0);
+    }
+
     // once a second like the task does
     private Action walk(int px, int pz, int from, int to) {
         Action a = null;
@@ -135,10 +141,15 @@ public class NetherSweepGroundTest {
 
     @Test
     public void noCloserInTwentySecondsGivesTheWaypointUp() {
+        begin(-300);
         // t 0 is the first look, 20 more walking seconds without getting closer
         assertEquals(0, walk(-300, 0, 0, 19).x());
-        Action a = walk(-300, 0, 20, 20);
-        assertEquals(100, a.x());
+        // the first time is a retry of the same waypoint, nothing logged
+        assertEquals(0, walk(-300, 0, 20, 20).x());
+        assertTrue(lines.isEmpty());
+        // stuck again from the same spot: same pocket, the cell is dropped
+        Action a = walk(-300, 0, 21, 41);
+        assertEquals(1000, a.x());
         assertEquals(List.of("sweep: gave up on 0 0, no closer in 20 s (300 away)"), lines);
     }
 
@@ -156,7 +167,7 @@ public class NetherSweepGroundTest {
 
     @Test
     public void aSlowCrawlStillHitsTheNinetySecondBackstop() {
-        int px = -300;
+        int px = -225;
         for (int t = 0; t < 90; t++) {
             if (t > 0 && t % 15 == 0) {
                 px += 8;
@@ -169,19 +180,25 @@ public class NetherSweepGroundTest {
 
     @Test
     public void aWaypointGivenUpOnIsNeverHandedBack() {
+        begin(-300);
         walk(-300, 0, 0, 20);
+        walk(-300, 0, 21, 41);
+        // the pocket deferred it, take that back so the cell is fresh again and only the dead waypoint is left to check
+        state.deferredCells.remove("0,0");
         planner.giveUpFortress();
-        assertEquals(100, walk(-300, 0, 21, 21).x());
+        assertEquals(100, walk(-300, 0, 42, 42).x());
     }
 
     @Test
     public void timeSpentOnSomethingElseDoesNotCountAsNoCloser() {
+        begin(-300);
         walk(-300, 0, 0, 10);
         // a fight, a ghast, a pick craft: the sweep is not asked for a minute
         assertEquals(0, walk(-300, 0, 70, 70).x());
         // the clock starts over after a gap, 19 walking seconds later it is still alive and the twentieth drops it
         assertEquals(0, walk(-300, 0, 71, 89).x());
-        assertEquals(100, walk(-300, 0, 90, 90).x());
+        assertEquals(0, walk(-300, 0, 90, 90).x());
+        assertEquals(1000, walk(-300, 0, 91, 111).x());
     }
 
     @Test
@@ -190,17 +207,20 @@ public class NetherSweepGroundTest {
         // the fight ended 40 blocks further out than the best we had
         assertEquals(0, walk(-340, 0, 60, 60).x());
         assertEquals(0, walk(-340, 0, 61, 78).x());
-        assertEquals(100, walk(-340, 0, 79, 80).x());
+        assertEquals(0, walk(-340, 0, 79, 80).x());
+        assertEquals(1000, walk(-340, 0, 81, 101).x());
     }
 
     @Test
     public void aWaypointThatKeepsGettingInterruptedIsStillGivenUpOnEventually() {
+        begin(-300);
         walk(-300, 0, 0, 15);
         walk(-300, 0, 60, 75);
         walk(-300, 0, 120, 135);
         // the third gap no longer wipes the 15 stuck seconds, so five more walking seconds are enough
         assertEquals(0, walk(-300, 0, 200, 204).x());
-        assertEquals(100, walk(-300, 0, 205, 205).x());
+        assertEquals(0, walk(-300, 0, 205, 205).x());
+        assertEquals(1000, walk(-300, 0, 206, 226).x());
     }
 
     @Test
@@ -213,7 +233,8 @@ public class NetherSweepGroundTest {
     @Test
     public void switchingTheNoProgressRuleOffLeavesOnlyTheBackstop() {
         cfg.waypointNoProgressSeconds = 0;
-        assertEquals(0, walk(-300, 0, 0, 89).x());
-        assertEquals(100, walk(-300, 0, 90, 90).x());
+        begin(-225);
+        assertEquals(0, walk(-225, 0, 0, 89).x());
+        assertEquals(100, walk(-225, 0, 90, 90).x());
     }
 }

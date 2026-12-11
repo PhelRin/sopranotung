@@ -5,7 +5,7 @@ import adris.altoclef.Debug;
 import adris.altoclef.TaskCatalogue;
 import adris.altoclef.eventbus.EventBus;
 import adris.altoclef.eventbus.Subscription;
-import adris.altoclef.eventbus.events.ChatMessageEvent;
+import adris.altoclef.eventbus.events.SystemChatEvent;
 import adris.altoclef.eventbus.events.GameOverlayEvent;
 import adris.altoclef.tasks.DoToClosestBlockTask;
 import adris.altoclef.tasks.InteractWithBlockTask;
@@ -37,6 +37,7 @@ import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -93,16 +94,23 @@ public class PlaceBedAndSetSpawnTask extends Task {
     private final TimerGame _inBedTimer = new TimerGame(1);
     private final MovementProgressChecker _progressChecker = new MovementProgressChecker();
     private boolean _stayInBed;
+    // only the spawn matters, not the sleep: nearby monsters block sleeping but not the spawn set, so they are not worth a fight
+    private boolean _spawnOnly;
     private BlockPos _currentBedRegion;
+    // a spot the bed must keep clear of (the portal we just lit), and how far. null for no such spot
+    private BlockPos _awayFrom;
+    private int _awayDist;
     // spots dropped for a slow block in the clear box. the search only asks canBreak about part of that box, so without
     // this it would hand the same spot straight back
     private final java.util.Set<BlockPos> _slowRegions = new java.util.HashSet<>();
     private BlockPos _currentStructure, _currentBreak;
     private boolean _spawnSet;
-    private Subscription<ChatMessageEvent> _respawnPointSetMessageCheck;
+    private Subscription<SystemChatEvent> _respawnPointSetMessageCheck;
     private Subscription<GameOverlayEvent> _respawnFailureMessageCheck;
     private boolean _sleepAttemptMade;
     private boolean _wasSleeping;
+    // the timeout branch below runs every tick until the in-bed timer lets go, one line per start is plenty
+    private boolean _bedTimeoutLogged;
     private BlockPos _bedForSpawnPoint;
     // the search for a spot ended because the wander looking for one was stuck, not because a spawn got set. sticky
     // until resetSleep: onStart runs again after every interrupt and the wander (same instance) is still the stuck one
@@ -110,6 +118,15 @@ public class PlaceBedAndSetSpawnTask extends Task {
     // ticks spent in the search branch and how far we got from where it started, see the branch
     private int _searchTicks;
     private WanderGiveUp.Excursion _searchExcursion = new WanderGiveUp.Excursion();
+    // no bed in the bag and none standing close is the end of it, never the catalogue's "get a bed" (that one mines any bed the
+    // tracker knows and goes sheep hunting). the ticks we have waited for the tracker to show us one
+    private boolean _noFetch;
+    private int _noBedTicks;
+    private boolean _noBedInHand;
+    // a fresh tracker needs a scan or two before it knows the bed that's right next to us
+    private static final int NO_BED_WAIT_TICKS = 100;
+    // the bed to click, from a caller that already found it standing (PortalBedStep). null = the nearest the tracker knows
+    private BlockPos _bedAt;
 
     public PlaceBedAndSetSpawnTask() {
 
@@ -123,6 +140,88 @@ public class PlaceBedAndSetSpawnTask extends Task {
     public PlaceBedAndSetSpawnTask stayInBed() {
         this._stayInBed = true;
         return this;
+    }
+
+    public PlaceBedAndSetSpawnTask spawnOnly() {
+        this._spawnOnly = true;
+        return this;
+    }
+
+    // only ever a bed we hold or one standing close, see _noFetch
+    public PlaceBedAndSetSpawnTask noFetch() {
+        this._noFetch = true;
+        return this;
+    }
+
+    // click this bed while it stands, never the tracker's nearest and never a placed one. the portal bed is the reason: the
+    // tracker finds blocks through baritone's world search, which drops anything we said not to break, so the bed standing
+    // right by the portal never showed up and a second one got placed next to it
+    public PlaceBedAndSetSpawnTask bedAt(BlockPos bed) {
+        this._bedAt = bed;
+        return this;
+    }
+
+    // the clear box and its floor stay awayDist blocks off this spot, the chebyshev way, on every axis
+    public PlaceBedAndSetSpawnTask awayFrom(BlockPos spot, int dist) {
+        this._awayFrom = spot;
+        this._awayDist = dist;
+        return this;
+    }
+
+    // the gap between a point and what the bed task touches: the clear box from origin, and the floor row under it, which
+    // sits one block further out on the z side (BED_BOTTOM_PLATFORM runs z -1..1, the box runs z 0..2). 0 when the point is
+    // inside either. static and pure so it can be tested without a world
+    static int gapToBedBox(BlockPos origin, Vec3i clearSize, BlockPos spot) {
+        int x0 = origin.getX(), x1 = origin.getX() + clearSize.getX() - 1;
+        int box = Math.max(axisGap(spot.getX(), x0, x1), Math.max(
+                axisGap(spot.getY(), origin.getY(), origin.getY() + clearSize.getY() - 1),
+                axisGap(spot.getZ(), origin.getZ(), origin.getZ() + clearSize.getZ() - 1)));
+        int floor = Math.max(axisGap(spot.getX(), x0, x1), Math.max(
+                axisGap(spot.getY(), origin.getY() - 1, origin.getY() - 1),
+                axisGap(spot.getZ(), origin.getZ() - 1, origin.getZ() + 1)));
+        return Math.min(box, floor);
+    }
+
+    private static int axisGap(int v, int lo, int hi) {
+        return v < lo ? lo - v : Math.max(v - hi, 0);
+    }
+
+    // a region that comes closer than dist to the spot is out. no spot, no rule
+    static boolean tooCloseToSpot(BlockPos origin, Vec3i clearSize, BlockPos spot, int dist) {
+        return spot != null && gapToBedBox(origin, clearSize, spot) < dist;
+    }
+
+    // lava this close (chebyshev) to the dug box or its floor is out: digging the box opens a side to it and it pours in on us.
+    // the spot check only looks at a 2x1x2 core and its neighbours, the dig takes the whole 3x2x3
+    static final int LAVA_MARGIN = 1;
+
+    static boolean lavaNearBox(BlockPos origin, Vec3i clearSize, List<BlockPos> lava) {
+        for (BlockPos l : lava) {
+            if (gapToBedBox(origin, clearSize, l) <= LAVA_MARGIN) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // blocks the clear loop never digs: a frame, or a portal. a bed is never worth either
+    static boolean neverDigForBed(Block block) {
+        return block == Blocks.OBSIDIAN || block == Blocks.CRYING_OBSIDIAN || block == Blocks.NETHER_PORTAL;
+    }
+
+    // the first protected block in a clear box, or null. the predicate is the world, the rest is just the box
+    static BlockPos protectedInBox(BlockPos origin, Vec3i clearSize, Predicate<BlockPos> isProtected) {
+        for (int dx = 0; dx < clearSize.getX(); ++dx) {
+            for (int dz = 0; dz < clearSize.getZ(); ++dz) {
+                for (int dy = 0; dy < clearSize.getY(); ++dy) {
+                    BlockPos cell = origin.offset(dx, dy, dz);
+                    if (isProtected.test(cell)) {
+                        return cell;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -141,6 +240,7 @@ public class PlaceBedAndSetSpawnTask extends Task {
 
             // Reset progress checker
             _progressChecker.reset();
+            _bedTimeoutLogged = false;
 
             // Reset current bed region
             _currentBedRegion = null;
@@ -178,9 +278,9 @@ public class PlaceBedAndSetSpawnTask extends Task {
             _wasSleeping = false;
 
             // Subscribe to respawn point set message event
-            _respawnPointSetMessageCheck = EventBus.subscribe(ChatMessageEvent.class, evt -> {
-                String msg = evt.toString();
-                if (msg.contains("Respawn point set")) {
+            // (a system line, ChatMessageEvent only carries players' chat and this used to wait for a line that never came)
+            _respawnPointSetMessageCheck = EventBus.subscribe(SystemChatEvent.class, evt -> {
+                if (evt.message.contains("Respawn point set")) {
                     _spawnSet = true;
                     _inBedTimer.reset();
                 }
@@ -211,9 +311,12 @@ public class PlaceBedAndSetSpawnTask extends Task {
         _noBedSpot = false;
         _searchTicks = 0;
         _searchExcursion = new WanderGiveUp.Excursion();
+        _noBedTicks = 0;
+        _noBedInHand = false;
         _spawnSet = false;
         _sleepAttemptMade = false;
         _wasSleeping = false;
+        _bedTimeoutLogged = false;
     }
 
     @Override
@@ -227,7 +330,7 @@ public class PlaceBedAndSetSpawnTask extends Task {
         //      Place on the middle block, reliably placing the bed.
         if (!_progressChecker.check(mod) && _currentBedRegion != null) {
             _progressChecker.reset();
-            Debug.logMessage("Searching new bed region.");
+            Debug.logInternal("Searching new bed region.");
             _currentBedRegion = null;
         }
         if (mod.getPlayer().isInWater() && mod.getItemStorage().hasItem(ItemHelper.BED)) {
@@ -257,13 +360,20 @@ public class PlaceBedAndSetSpawnTask extends Task {
 
         if (_sleepAttemptMade) {
             if (_bedInteractTimeout.elapsed()) {
-                Debug.logMessage("Failed to get \"Respawn point set\" message or sleeping, assuming that this bed already contains our spawn.");
+                if (!_bedTimeoutLogged) {
+                    _bedTimeoutLogged = true;
+                    Debug.logInternal("Failed to get \"Respawn point set\" message or sleeping, assuming that this bed already contains our spawn.");
+                }
                 _spawnSet = true;
                 return null;
             }
         }
         Block[] copperBlocks = ItemHelper.itemsToBlocks(ItemHelper.COPPER_BLOCKS);
-        Optional<BlockPos> nearestBed = mod.getBlockTracker().getNearestTracking(ItemHelper.itemsToBlocks(ItemHelper.BED));
+        Optional<BlockPos> nearestBed = preferredBed(mod);
+        boolean preferred = nearestBed.isPresent();
+        if (!preferred) {
+            nearestBed = mod.getBlockTracker().getNearestTracking(ItemHelper.itemsToBlocks(ItemHelper.BED));
+        }
         if (nearestBed.isPresent() && !WorldHelper.isAir(mod, nearestBed.get())) {
             Block bed = mod.getWorld().getBlockState(nearestBed.get()).getBlock();
             for (Block CopperBlock : copperBlocks) {
@@ -273,12 +383,13 @@ public class PlaceBedAndSetSpawnTask extends Task {
                     return null;
                 }
             }
-            if (nearestBed.get().closerToCenterThan(mod.getPlayer().position(), 40)) {
+            // (a told bed is walked to from any distance, giving up on it here would place a second one next to it)
+            if (preferred || nearestBed.get().closerToCenterThan(mod.getPlayer().position(), 40)) {
                 // Check if there are monsters nearby
                 Vec3 vec3d = Vec3.atBottomCenterOf(nearestBed.get());
                 // 1.21.2 made isPreventingPlayerRest want a ServerLevel we do not have. every monster says true except zombified piglins, who want to be angry at us
                 List<Monster> list = mod.getWorld().getEntitiesOfClass(Monster.class, new AABB(vec3d.x() - 8.0, vec3d.y() - 5.0, vec3d.z() - 8.0, vec3d.x() + 8.0, vec3d.y() + 5.0, vec3d.z() + 8.0), (entity) -> !(entity instanceof ZombifiedPiglin) || EntityHelper.isAngryAtPlayer(mod, entity));
-                if (!list.isEmpty()) {
+                if (!_spawnOnly && !list.isEmpty()) {
                     for (Monster entity : list) {
                         setDebugState("Killing monster nearby");
                         Predicate<Entity> valid = e -> e == entity;
@@ -287,48 +398,12 @@ public class PlaceBedAndSetSpawnTask extends Task {
                 }
                 // Sleep in the nearest bed
                 setDebugState("Going to bed to sleep...");
-                return new DoToClosestBlockTask(toSleepIn -> {
-                    boolean closeEnough = toSleepIn.closerToCenterThan(mod.getPlayer().position(), 3);
-                    if (closeEnough) {
-                        // why 0.2? I'm tired.
-                        Vec3 centerBed = new Vec3(toSleepIn.getX() + 0.5, toSleepIn.getY() + 0.2, toSleepIn.getZ() + 0.5);
-                        BlockHitResult hit = LookHelper.raycast(mod.getPlayer(), centerBed, 6);
-                        // TODO: Kinda ugly, but I'm tired and fixing for the 2nd attempt speedrun so I will fix this block later
-                        closeEnough = false;
-                        if (hit.getType() != HitResult.Type.MISS) {
-                            // At this poinAt, if we miss, we probably are close enough.
-                            BlockPos p = hit.getBlockPos();
-                            if (ArrayUtils.contains(new Block[]{bed}, mod.getWorld().getBlockState(p).getBlock())) {
-                                // We have a bed!
-                                closeEnough = true;
-                            }
-                        }
-                    }
-                    _bedForSpawnPoint = WorldHelper.getBedHead(mod, toSleepIn);
-                    if (_bedForSpawnPoint == null) {
-                        _bedForSpawnPoint = toSleepIn;
-                    }
-                    if (!closeEnough) {
-                        try {
-                            Direction face = mod.getWorld().getBlockState(toSleepIn).getValue(BedBlock.FACING);
-                            Direction side = face.getClockWise();
-                    /*
-                    BlockPos targetMove = toSleepIn.offset(side).offset(side); // Twice, juust to make sure...
-                     */
-                            return new GetToBlockTask(_bedForSpawnPoint.offset(side.getUnitVec3i()));
-                        } catch (IllegalArgumentException e) {
-                            // If bed is not loaded, this will happen. In that case just get to the bed first.
-                        }
-                    } else {
-                        _inBedTimer.reset();
-                    }
-                    if (closeEnough) {
-                        _inBedTimer.reset();
-                    }
-                    // Keep track of where our spawn point is
-                    _progressChecker.reset();
-                    return new InteractWithBlockTask(_bedForSpawnPoint);
-                }, bed);
+                // the bed we were told to use (PortalBedStep's standing one): straight to it, the closest-block search goes through
+                // the tracker again and the tracker never lists a bed nobody may break
+                if (preferred) {
+                    return goSleepIn(mod, nearestBed.get(), bed);
+                }
+                return new DoToClosestBlockTask(toSleepIn -> goSleepIn(mod, toSleepIn, bed), bed);
             }
         }
         if (_currentBedRegion != null) {
@@ -342,13 +417,20 @@ public class PlaceBedAndSetSpawnTask extends Task {
         }
         // Get a bed if we don't have one.
         if (!mod.getItemStorage().hasItem(ItemHelper.BED)) {
+            if (_noFetch) {
+                setDebugState("No bed in the bag, looking for the one standing here");
+                if (++_noBedTicks > NO_BED_WAIT_TICKS) {
+                    _noBedInHand = true;
+                }
+                return null;
+            }
             setDebugState("Getting a bed first", "Getting a bed");
             return TaskCatalogue.getItemTask("bed", 1);
         }
 
         if (_currentBedRegion == null) {
             if (_regionScanTimer.elapsed()) {
-                Debug.logMessage("Rescanning for nearby bed place position...");
+                Debug.logInternal("Rescanning for nearby bed place position...");
                 _regionScanTimer.reset();
                 _currentBedRegion = this.locateBedRegion(mod, mod.getPlayer().blockPosition());
             }
@@ -382,6 +464,16 @@ public class PlaceBedAndSetSpawnTask extends Task {
                 _currentStructure = toPlace;
                 break;
             }
+        }
+
+        // a frame in the way is not a slow block, it is a no. same exit though: this spot goes and the search starts over.
+        // skipping the block would leave a half cleared box and the bed placed into stone
+        if (protectedInBox(_currentBedRegion, BED_CLEAR_SIZE, cell -> neverDigForBed(mod.getWorld().getBlockState(cell).getBlock())) != null) {
+            _slowRegions.add(_currentBedRegion.immutable());
+            _currentBedRegion = null;
+            _currentBreak = null;
+            _currentStructure = null;
+            return null;
         }
 
         outer:
@@ -521,6 +613,58 @@ public class PlaceBedAndSetSpawnTask extends Task {
         }
     }
 
+    // the bedAt bed while the world shows it standing. an unloaded chunk reads as air, and then the tracker's nearest is all we have
+    private Optional<BlockPos> preferredBed(AltoClef mod) {
+        if (_bedAt == null || !mod.getWorld().hasChunkAt(_bedAt) || !(mod.getWorld().getBlockState(_bedAt).getBlock() instanceof BedBlock)) {
+            return Optional.empty();
+        }
+        return Optional.of(_bedAt);
+    }
+
+    // walk next to the bed and click it, see onTick
+    private Task goSleepIn(AltoClef mod, BlockPos toSleepIn, Block bed) {
+        boolean closeEnough = toSleepIn.closerToCenterThan(mod.getPlayer().position(), 3);
+        if (closeEnough) {
+            // why 0.2? I'm tired.
+            Vec3 centerBed = new Vec3(toSleepIn.getX() + 0.5, toSleepIn.getY() + 0.2, toSleepIn.getZ() + 0.5);
+            BlockHitResult hit = LookHelper.raycast(mod.getPlayer(), centerBed, 6);
+            // TODO: Kinda ugly, but I'm tired and fixing for the 2nd attempt speedrun so I will fix this block later
+            closeEnough = false;
+            if (hit.getType() != HitResult.Type.MISS) {
+                // At this poinAt, if we miss, we probably are close enough.
+                BlockPos p = hit.getBlockPos();
+                if (ArrayUtils.contains(new Block[]{bed}, mod.getWorld().getBlockState(p).getBlock())) {
+                    // We have a bed!
+                    closeEnough = true;
+                }
+            }
+        }
+        _bedForSpawnPoint = WorldHelper.getBedHead(mod, toSleepIn);
+        if (_bedForSpawnPoint == null) {
+            _bedForSpawnPoint = toSleepIn;
+        }
+        if (!closeEnough) {
+            try {
+                Direction face = mod.getWorld().getBlockState(toSleepIn).getValue(BedBlock.FACING);
+                Direction side = face.getClockWise();
+        /*
+        BlockPos targetMove = toSleepIn.offset(side).offset(side); // Twice, juust to make sure...
+         */
+                return new GetToBlockTask(_bedForSpawnPoint.offset(side.getUnitVec3i()));
+            } catch (IllegalArgumentException e) {
+                // If bed is not loaded, this will happen. In that case just get to the bed first.
+            }
+        } else {
+            _inBedTimer.reset();
+        }
+        if (closeEnough) {
+            _inBedTimer.reset();
+        }
+        // Keep track of where our spawn point is
+        _progressChecker.reset();
+        return new InteractWithBlockTask(_bedForSpawnPoint);
+    }
+
     /**
      * Check if the player is finished with the sleeping task.
      *
@@ -534,7 +678,7 @@ public class PlaceBedAndSetSpawnTask extends Task {
             return true; // If not in the overworld, the player is considered finished
         }
 
-        if (_noBedSpot) {
+        if (_noBedSpot || _noBedInHand) {
             return true;
         }
 
@@ -552,7 +696,12 @@ public class PlaceBedAndSetSpawnTask extends Task {
 
     // finished, but only because there was nowhere to put a bed. a caller that reads finished as "spawn is set" has to ask
     public boolean gaveUp() {
-        return _noBedSpot;
+        return _noBedSpot || _noBedInHand;
+    }
+
+    // why gaveUp, for the caller's log line
+    public String gaveUpReason() {
+        return _noBedInHand ? "no bed in the bag and none standing close" : _noBedSpot ? "nowhere to put a bed" : "";
     }
 
     /**
@@ -585,6 +734,8 @@ public class PlaceBedAndSetSpawnTask extends Task {
      */
     private BlockPos locateBedRegion(AltoClef mod, BlockPos origin) {
         final int SCAN_RANGE = 10;
+        // read once a scan, then every candidate box is held against the list (8000 boxes times 100 reads each is no)
+        List<BlockPos> lava = lavaAround(mod, origin, SCAN_RANGE + LAVA_MARGIN + BED_CLEAR_SIZE.getX());
 
         BlockPos closestGood = null; // The closest good position found so far
         double closestDist = Double.POSITIVE_INFINITY; // The closest distance found so far
@@ -599,7 +750,8 @@ public class PlaceBedAndSetSpawnTask extends Task {
                         continue; // Skip if the distance is greater than the closest distance found so far
                     }
 
-                    if (!_slowRegions.contains(attemptPos) && isGoodPosition(mod, attemptPos)) {
+                    if (!_slowRegions.contains(attemptPos) && !tooCloseToSpot(attemptPos, BED_CLEAR_SIZE, _awayFrom, _awayDist) && isGoodPosition(mod, attemptPos)
+                            && !lavaNearBox(attemptPos, BED_CLEAR_SIZE, lava)) {
                         closestGood = attemptPos;
                         closestDist = distance;
                     }
@@ -608,6 +760,16 @@ public class PlaceBedAndSetSpawnTask extends Task {
         }
 
         return closestGood;
+    }
+
+    private static List<BlockPos> lavaAround(AltoClef mod, BlockPos origin, int range) {
+        List<BlockPos> out = new java.util.ArrayList<>();
+        for (BlockPos p : BlockPos.betweenClosed(origin.offset(-range, -range, -range), origin.offset(range, range, range))) {
+            if (mod.getWorld().getBlockState(p).getBlock() == Blocks.LAVA) {
+                out.add(p.immutable());
+            }
+        }
+        return out;
     }
 
     /**

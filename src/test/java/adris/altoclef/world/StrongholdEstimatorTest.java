@@ -634,6 +634,24 @@ public class StrongholdEstimatorTest {
     }
 
     @Test
+    public void theBentWalkGoalStaysPutWhileWeWalkToIt() {
+        // the walk leg replans when its goal moves more than 8 blocks, so a goal that slides as we walk repaths every leg
+        StrongholdEstimator e = twoGood();
+        Estimate s = get(e);
+        double px = s.x() + 1000;
+        double pz = s.z();
+        Advice first = e.advise(px, pz, 10);
+        assertEquals(Step.WALK, first.step());
+        double dx = first.x() - px;
+        double dz = first.z() - pz;
+        double len = Math.hypot(dx, dz);
+        Advice later = e.advise(px + dx / len * 200, pz + dz / len * 200, 210);
+        assertEquals(Step.WALK, later.step());
+        assertEquals(first.x(), later.x(), 1e-6);
+        assertEquals(first.z(), later.z(), 1e-6);
+    }
+
+    @Test
     public void farButNotThatFarUsesTheOneTwentyFloor() {
         StrongholdEstimator e = twoGood();
         Estimate s = get(e);
@@ -641,6 +659,70 @@ public class StrongholdEstimatorTest {
         double pz = s.z();
         assertEquals(Step.WALK, e.advise(px, pz, 119).step());
         assertEquals(Step.THROW, e.advise(px, pz, 120).step());
+    }
+
+    @Test
+    public void farButSettledWalksInsteadOfThrowingAnotherBaseline() {
+        // a tight fit that is not snapped (a snapped one walks on its own), slid in from a few third-ray origins
+        boolean found = false;
+        for (int back = 200; back <= 1400 && !found; back += 100) {
+            StrongholdEstimator e = twoGood();
+            if (!e.addRay(toTarget(back, -300 - back / 2.0))) {
+                continue;
+            }
+            Estimate s = get(e);
+            double px = s.x() + 1000;
+            if (s.snapped() || s.radius() > 24 || e.advise(px, s.z(), 400, 14).step() != Step.WALK) {
+                continue;
+            }
+            // but a very long silent walk earns a new baseline anyway
+            assertEquals(Step.THROW, e.advise(px, s.z(), 900, 14).step());
+            found = true;
+        }
+        assertTrue(found);
+        // two rays is not enough to call it settled
+        StrongholdEstimator two = twoGood();
+        assertEquals(Step.THROW, two.advise(get(two).x() + 1000, get(two).z(), 400, 14).step());
+    }
+
+    @Test
+    public void restoredRejectsKeepAFitFromCountingAsSettled() {
+        boolean found = false;
+        for (int back = 200; back <= 1400 && !found; back += 100) {
+            StrongholdEstimator e = twoGood();
+            if (!e.addRay(toTarget(back, -300 - back / 2.0))) {
+                continue;
+            }
+            Estimate s = get(e);
+            double px = s.x() + 1000;
+            if (s.snapped() || s.radius() > 24 || e.advise(px, s.z(), 400, 14).step() != Step.WALK) {
+                continue;
+            }
+            // a reloaded estimator that lost a rejected throw must stop trusting the fit
+            e.restoreRejects(1);
+            assertEquals(Step.THROW, e.advise(px, s.z(), 400, 14).step());
+            found = true;
+        }
+        assertTrue(found);
+    }
+
+    @Test
+    public void lowEyesWalkOnAMidSizedFitButFullBagsKeepThrowing() {
+        // slide a third ray's origin until the fit lands between the settled radius and the low-eyes one
+        boolean found = false;
+        for (int back = 200; back <= 1400 && !found; back += 100) {
+            StrongholdEstimator e = twoBlurry();
+            if (!e.addRay(toTarget(back, -300 - back / 2.0))) {
+                continue;
+            }
+            Estimate s = get(e);
+            if (e.advise(s.x() + 1000, s.z(), 400).step() == Step.THROW && s.radius() <= 100) {
+                assertEquals(Step.THROW, e.advise(s.x() + 1000, s.z(), 400, 14).step());
+                assertEquals(Step.WALK, e.advise(s.x() + 1000, s.z(), 400, 12).step());
+                found = true;
+            }
+        }
+        assertTrue(found);
     }
 
     @Test
@@ -675,6 +757,25 @@ public class StrongholdEstimatorTest {
         assertEquals(Step.WALK, a.step());
         assertEquals(TX, a.x(), 1.0);
         assertEquals(TZ, a.z(), 1.0);
+    }
+
+    @Test
+    public void snappedEstimateFarOutWalksWithoutThrowingNoMatterHowFarWeWalked() {
+        StrongholdEstimator e = tight();
+        assertTrue(get(e).snapped());
+        for (double walked : new double[]{0, 150, 400, 5000}) {
+            Advice a = e.advise(TX + 1000, TZ, walked);
+            assertEquals(Step.WALK, a.step());
+            assertEquals(TX, a.x(), 1.0);
+            assertEquals(TZ, a.z(), 1.0);
+        }
+    }
+
+    @Test
+    public void snappedEstimateStillDoesTheDiveThrowOnTheSpot() {
+        StrongholdEstimator e = tight();
+        assertEquals(Step.WALK, e.advise(TX + 151, TZ, 1000).step());
+        assertEquals(Step.THROW, e.advise(TX + 5, TZ - 4, 30).step());
     }
 
     @Test
@@ -774,5 +875,17 @@ public class StrongholdEstimatorTest {
                 }
             }
         }
+    }
+
+    // the water hand-off takes a snapped fit at the start chunk middle (the DIG advice's + 4), nothing from one ray or a blurry two
+    @Test
+    public void aSettledSpotIsOnlyGivenForAFitWorthDiggingFrom() {
+        StrongholdEstimator one = est();
+        assertTrue(one.addRay(toTarget(0, 0)));
+        assertFalse(one.settledSpot(16).isPresent());
+        assertFalse(twoBlurry().settledSpot(16).isPresent());
+        double[] spot = tight().settledSpot(16).orElseThrow();
+        assertEquals(TX + 4, spot[0], 0);
+        assertEquals(TZ + 4, spot[1], 0);
     }
 }

@@ -17,6 +17,9 @@ public final class RecoverRules {
     public static final double WAIT_SECONDS = 30;
     // and how far from the threats we wait
     public static final double SAFE_DISTANCE = 24;
+    // the crowd only counts from here in. the tracker sees a zombie on the pile from a hundred blocks off, and waiting out the clock
+    // from there can't tell if it leaves. threat radius plus safe distance: this is the spot the stand off would back us up to anyway
+    public static final double CROWD_CLOCK_BLOCKS = THREAT_RADIUS + SAFE_DISTANCE;
 
     private RecoverRules() {
     }
@@ -30,9 +33,32 @@ public final class RecoverRules {
         GIVE_UP
     }
 
+    // too far off to judge the pile, keep walking
+    public static boolean crowdCounts(double blocksToPile) {
+        return blocksToPile <= CROWD_CLOCK_BLOCKS;
+    }
+
     // offsets from the death spot
     public static boolean threatens(double dx, double dy, double dz) {
         return dx * dx + dz * dz <= THREAT_RADIUS * THREAT_RADIUS && Math.abs(dy) <= THREAT_HEIGHT;
+    }
+
+    // an idle creeper only matters up close or when it can see us. the full radius is for the ones that are coming, a quiet one
+    // behind a wall of rock is not worth walking away from a whole kit for
+    public static final double IDLE_RADIUS = 8;
+    public static final double IDLE_HEIGHT = 4;
+
+    // aggressive = the full threatens range. idle = IDLE_RADIUS/IDLE_HEIGHT, or the full range with a line of sight
+    public static boolean threatensAt(boolean aggressive, boolean sighted, double dx, double dy, double dz) {
+        if (!threatens(dx, dy, dz)) return false;
+        if (aggressive || sighted) return true;
+        return dx * dx + dz * dz <= IDLE_RADIUS * IDLE_RADIUS && Math.abs(dy) <= IDLE_HEIGHT;
+    }
+
+    // creepers are never neutral: a quiet one in a dark tunnel blows up the same as an awake one, so the angry flag is only
+    // for everything else
+    public static boolean isThreat(boolean creeper, boolean angry) {
+        return creeper || angry;
     }
 
     // lava eats item entities, the void takes them and the walk back is a dare. not worth it
@@ -121,6 +147,15 @@ public final class RecoverRules {
         return budgetSeconds + Math.min(Math.max(0, pickSeconds), PICK_SECONDS);
     }
 
+    // armor already in the bag may still go on this long after the budget ran out. held pieces can't wander off, but a stuck
+    // equip must not run forever either
+    public static final double WEAR_GRACE_SECONDS = 3;
+
+    // out of time, but we hold armor from the pile and are still inside the grace
+    public static boolean wearPastBudget(boolean holdingArmor, double spentSeconds, double budgetSeconds) {
+        return holdingArmor && spentSeconds < budgetSeconds + WEAR_GRACE_SECONDS;
+    }
+
     // the pick trip has had all it gets
     public static boolean pickTimedOut(double pickSeconds) {
         return pickSeconds >= PICK_SECONDS;
@@ -161,11 +196,12 @@ public final class RecoverRules {
         }
     }
 
-    // pile drop ordering. with no pick in the bag the pile's pickaxe goes first (it makes the rest of the dig cheap), then
-    // whatever is nearest
-    public static boolean better(boolean wantsPick, boolean isPick, double dist, boolean bestIsPick, double bestDist) {
-        if (wantsPick && isPick != bestIsPick) {
-            return isPick;
+    // pile drop ordering. tiers are ItemValue's: the pickaxe if we have none (it makes the rest of the dig cheap), then the
+    // pearls and rods, then kit, then the rest. nearest to us within a tier. the bag fills up long before a big pile is
+    // done, so whatever we grab first is what we keep
+    public static boolean better(int tier, double dist, int bestTier, double bestDist) {
+        if (tier != bestTier) {
+            return tier < bestTier;
         }
         return dist < bestDist;
     }
@@ -193,6 +229,32 @@ public final class RecoverRules {
         public void clear() {
             drop = null;
         }
+    }
+
+    // the walk to the pile heals first: under HOLD_BELOW with no shooter on us we stand until HEAL_TO, a minute at most in total.
+    // same shape as NetherTripRules.walkHold, a higher line because the overworld cave is where the skeletons live
+    public static final float HOLD_BELOW = 14;
+    public static final float HEAL_TO = 18;
+    public static final long HOLD_TICKS = 60 * 20L;
+
+    // a mob that hit us lately is not a quiet spot either, and with nothing to regen on standing is just standing
+    public static boolean walkHold(float health, boolean shooterSees, long ticksSinceHit, boolean canRegen, boolean holding, long heldTicks) {
+        if (shooterSees || !canRegen || ticksSinceHit <= NetherTripRules.ABORT_HIT_TICKS || heldTicks >= HOLD_TICKS) {
+            return false;
+        }
+        return health < (holding ? HEAL_TO : HOLD_BELOW);
+    }
+
+    // low and hit lately: the walk is over, same line as the nether one
+    public static boolean walkAbort(float health, long ticksSinceHit) {
+        return NetherTripRules.walkAbort(health, ticksSinceHit);
+    }
+
+    // just as low with nothing to heal on is over too, hit or not: walkHold won't stand for it, so the walk would carry a bot at
+    // 4 hp that can't get better into the cave that killed it. no hit timer on purpose, the last arrow can be half a minute old.
+    // the walk only, the pickup near the pile is a few seconds of grabbing and stays
+    public static boolean noRegenAbort(float health, boolean canRegen) {
+        return !canRegen && health <= NetherTripRules.ABORT_HP;
     }
 
     // the despawn timer only runs while the pile's chunk is ticking, and a pile we respawned far from is not: it keeps its age
@@ -256,11 +318,10 @@ public final class RecoverRules {
         }
     }
 
-    // the pile with a full bag. a drop that would be the next garbage once it is in (junk, a block we already hold the building
-    // reserve of, or what the garbage pick would land on with the drop in the bag) is making room just to throw it back down and
-    // chase it again: netherrack in, netherrack out, or two stacks taking turns, for ever. leaving it costs nothing, it was going
-    // straight back on the floor anyway
-    public static boolean skipWhenFull(boolean fits, boolean dropJunk, boolean dropIsNextGarbage) {
-        return !fits && (dropJunk || dropIsNextGarbage);
+    // the pile with a full bag. junk (or a block we already hold the building reserve of) is making room just to throw it back
+    // down and chase it again: netherrack in, netherrack out, or two stacks taking turns, for ever. noRoom is DropRoom's NONE,
+    // which also covers a drop that would be the next garbage once it is in. leaving either costs nothing
+    public static boolean skipWhenFull(boolean fits, boolean dropJunk, boolean noRoom) {
+        return !fits && (dropJunk || noRoom);
     }
 }

@@ -16,6 +16,7 @@ import adris.altoclef.tasks.speedrun.gamer.PhaseHandler;
 import adris.altoclef.tasks.speedrun.gamer.PrepSupport;
 import adris.altoclef.tasks.speedrun.gamer.RunState;
 import adris.altoclef.tasks.speedrun.gamer.SmeltFiller;
+import adris.altoclef.tasks.speedrun.gamer.SmeltSurface;
 import adris.altoclef.tasks.speedrun.gamer.Timeout;
 import adris.altoclef.tasks.speedrun.gamer.Workbenches;
 import adris.altoclef.tasks.speedrun.gamer.config.GamerConfig;
@@ -33,6 +34,8 @@ public class GatherPhase implements PhaseHandler {
     private final PrepSupport support = new PrepSupport(false, benches);
     // the smoker the food cooks in (the same watch IRON uses for its furnace, it does not care what is cooking)
     private final FurnaceWatch furnaces = new FurnaceWatch(benches);
+    // the climb out of a mine before the log step, the smelt's climb with a different reason (SmeltSurface.logTick)
+    private final SmeltSurface surface = new SmeltSurface();
     // the need we are in the middle of while the food cooks, a different first need is the boundary where we turn around
     private KitNeed committed;
     // the stricter "that need is over" a far smoker waits for (FurnacePlan.COLLECT_CUT_IN)
@@ -98,10 +101,18 @@ public class GatherPhase implements PhaseHandler {
     }
 
     @Override
+    public void onRespawn() {
+        furnaces.respawned();
+        // a climb that finished (or half finished) before the death says nothing about the bed we woke up in
+        surface.reset();
+    }
+
+    @Override
     public void onEnter(AltoClef mod, GamerContext ctx) {
         runner.reset();
         support.onEnter(mod);
         furnaces.newPhase();
+        surface.reset();
         committed = null;
         needEnd.reset();
         hudState = null;
@@ -142,6 +153,11 @@ public class GatherPhase implements PhaseHandler {
             hudState = support.hud();
             return side;
         }
+        Task up = surface.logTick(mod, ctx, needs.isEmpty() ? null : needs.get(0));
+        if (up != null) {
+            hudState = surface.hud();
+            return up;
+        }
         Task task = runner.run(ctx, needs);
         hudState = runner.hud();
         return task;
@@ -167,7 +183,7 @@ public class GatherPhase implements PhaseHandler {
         boolean hungry = ctx.food().band() == 0 || ctx.food().bag() <= 0;
         FurnacePlan.Moment moment = new FurnacePlan.Moment(head != null, boundary, needEnd.done(runnable, f.gameTime()),
                 job -> (blocking && job.unitsEach > 0) || FurnacePlan.feeds(head, job, hungry, false), false, false, FurnaceWatch.where(mod), head == null ? "nothing" : head.catalogueName());
-        FurnacePlan.Plan calls = furnaces.plan(ctx, moment);
+        FurnacePlan.Plan calls = furnaces.plan(mod, ctx, moment);
         Task trip = furnaces.trip(mod, ctx, calls, moment);
         if (trip != null) {
             if (furnaces.started()) {
@@ -184,6 +200,11 @@ public class GatherPhase implements PhaseHandler {
         }
         if (head == null) {
             return null;
+        }
+        Task up = surface.logTick(mod, ctx, head);
+        if (up != null) {
+            hudState = surface.hud();
+            return up;
         }
         committed = head;
         needEnd.working(head, f.gameTime());

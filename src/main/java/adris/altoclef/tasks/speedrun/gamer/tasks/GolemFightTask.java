@@ -11,6 +11,7 @@ import adris.altoclef.tasks.speedrun.gamer.GolemRules;
 import adris.altoclef.tasks.speedrun.gamer.config.OverworldConfig;
 import adris.altoclef.tasksystem.Task;
 import adris.altoclef.util.helpers.LookHelper;
+import adris.altoclef.util.helpers.MobFooting;
 import adris.altoclef.util.helpers.StorageHelper;
 import adris.altoclef.util.slots.PlayerSlot;
 import baritone.behavior.CombatAim;
@@ -42,6 +43,7 @@ public final class GolemFightTask extends Task {
     private static final double PILLAR_FROM = 2.5;
     private static final double APPROACH_TO = 2.0;
     private static final int MAX_REPILLARS = 2;
+    private static final int GOLEM_AIR = 3;
     // a dead golem's drops take a moment to show up
     private static final int DROPS_WAIT_TICKS = 40;
     private static final int LOOT_TICKS = 20 * 20;
@@ -78,6 +80,8 @@ public final class GolemFightTask extends Task {
     private int hits;
     private int outOfReachTicks;
     private int repillars;
+    // the safe feet height the pillar task was last given, so a higher step showing up later restarts it
+    private double pillarSafe;
     private int repositions;
     private int lootBase;
     private long missingSince = -1;
@@ -317,7 +321,8 @@ public final class GolemFightTask extends Task {
 
     private Task pillar(AltoClef mod, LocalPlayer player, IronGolem g, long now) {
         hud = "Pillaring up next to an iron golem";
-        double safe = GolemRules.safeFeetY(g.getY(), cfg.golemSafeMargin);
+        double ground = golemGround(mod, player, g);
+        double safe = GolemRules.safeFeetY(ground, cfg.golemSafeMargin);
         if (player.onGround() && player.getY() >= safe - 1.0e-6) {
             if (fightSince < 0) {
                 fightSince = now;
@@ -334,8 +339,13 @@ public final class GolemFightTask extends Task {
             quit(GolemRules.Abort.PILLAR_STUCK, now, "pillar went nowhere");
             return null;
         }
+        // the golem found a higher step since the pillar task was given its target: ask again from where we stand
+        if (subtask != null && safe > pillarSafe + 0.5) {
+            subtask = null;
+        }
         if (subtask == null) {
-            int need = GolemRules.blocksToRaise(player.getY(), g.getY(), cfg.golemSafeMargin, cfg.golemMaxPillar);
+            int need = GolemRules.blocksToRaise(player.getY(), golemGround(mod, player, g), cfg.golemSafeMargin,
+                    cfg.golemMaxPillar);
             int have = ctx.facts().buildBlocks();
             adris.altoclef.Debug.logInternal("golem: pillar wants " + need + " blocks, buildBlocks " + have
                     + " (us y=" + player.getY() + " golem y=" + g.getY() + ")");
@@ -355,14 +365,22 @@ public final class GolemFightTask extends Task {
                 return null;
             }
             BlockPos here = player.blockPosition();
+            pillarSafe = safe;
             subtask = new PillarHereTask(here.above(Math.max(need, 1)));
         }
         return subtask;
     }
 
+    // where the golem's feet could be right next to our column: its own ground, or a step (a block or a slab) up on any of the 8
+    // sides it can walk up. built for the low side only, the pillar gets a golem that steps up and hits us before we hit it
+    private double golemGround(AltoClef mod, LocalPlayer player, IronGolem g) {
+        // a 2.7 tall golem needs 3 free cells above the step
+        return MobFooting.groundBeside(mod.getWorld(), player.blockPosition(), g.getY(), GOLEM_AIR);
+    }
+
     private Task fight(AltoClef mod, LocalPlayer player, IronGolem g, long now) {
         hud = "Fighting an iron golem from a pillar";
-        if (GolemRules.golemCanHitUs(player.getY(), g.getY()) && player.onGround()) {
+        if (GolemRules.golemCanHitUs(player.getY(), golemGround(mod, player, g)) && player.onGround()) {
             // it walked onto higher ground (or we are standing lower than we thought). one more block, a couple of times
             if (repillars < MAX_REPILLARS) {
                 repillars++;
@@ -458,7 +476,7 @@ public final class GolemFightTask extends Task {
     }
 
     // sword if we have one, an axe if that is all there is. same swap rule as the kill tasks: swap now, swing next tick
-    private boolean equipWeapon(AltoClef mod) {
+    static boolean equipWeapon(AltoClef mod) {
         if (AbstractKillEntityTask.bestWeapon(mod) != null) {
             return AbstractKillEntityTask.equipWeapon(mod);
         }

@@ -24,12 +24,15 @@ import adris.altoclef.util.helpers.BucketSourceRules;
 import adris.altoclef.util.helpers.FluidSources;
 import adris.altoclef.util.helpers.LookHelper;
 import adris.altoclef.util.helpers.PoolMisses;
+import adris.altoclef.util.helpers.ScoopStall;
+import adris.altoclef.util.helpers.StorageHelper;
 import adris.altoclef.util.helpers.WorldHelper;
 import adris.altoclef.util.progresscheck.MovementProgressChecker;
 import adris.altoclef.util.time.TimerGame;
 import baritone.api.utils.input.Input;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -39,6 +42,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -46,6 +50,7 @@ import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
 
 public class CollectBucketLiquidTask extends ResourceTask {
@@ -64,12 +69,31 @@ public class CollectBucketLiquidTask extends ResourceTask {
 
     private static final int SCAN_WAIT_TICKS = 60;
     // a stream is followed once in a while, not every tick of a wander. the cube it starts from is 49^3 cells
+    private static final int DIRECT_GAP_TICKS = 50;
+    private static final int DIRECT_RANGE = 24;
+    private static final int DIRECT_RANGE_Y = 12;
+    private static final int DIRECT_MAX_TESTS = 12;
+    private static final int DIRECT_FORGET_TICKS = 1200;
+    private int _lastDirectTick = -1000;
+    private int _directRejectedSince = 0;
+    private BlockPos _directHit = null;
+    // the ice lid we last went to break, and when it stopped being ice (see noteThawedLid)
+    private BlockPos _iceLid = null;
+    private int _iceLidGoneAt = -1;
+    // the water shows up a tick or so after the air, two seconds is plenty
+    private static final int THAW_WAIT_TICKS = 40;
+    private final HashSet<BlockPos> _directRejected = new HashSet<>();
     private static final int CLIMB_GAP_TICKS = 60;
     private static final double CLIMB_SEARCH_RANGE = 24;
     private static final int CLIMB_MAX_MOVES = 16;
+    private static final float WANDER_LEG = 64;
+    private static final int NO_SOURCE_TICKS = 40;
     private int _scanWaitStart = -1;
     private int _lastClimbTick = -1000;
     private boolean _loggedWander = false;
+    // the last tick the wander fallback ran with nothing at all passing the source filter. the portal phase reads it as "no lava
+    // here", the same as a tracker that has never seen any, so the no lava escape can fire instead of a wander with no end
+    private int _noSourceAt = -1000;
     // made when a fill has no slot to land in. a finished one is stuck (nothing to throw), and _noRoom remembers that
     // until the bag stops needing room
     private EnsureFreeInventorySlotTask _roomTask = null;
@@ -78,6 +102,10 @@ public class CollectBucketLiquidTask extends ResourceTask {
     // when the current hold started (-1 = not holding), and when we started looking down for the spare bucket throw
     private int _holdSince = -1;
     private int _aimedSince = -1;
+    // when this stretch of MAKE_ROOM began and the last tick it showed up. a throw frees a slot for a tick or two, so a
+    // flicker must not restart the clock, only a gap of a whole pickup delay does
+    private int _makeRoomSince = -1;
+    private int _lastMakeRoom = -1;
     // sources the stream climb has already handed over
     private final HashSet<BlockPos> _climbed = new HashSet<>();
     // sources skipped because the block over them is too slow to break, so the line is said once and the ban handed out once
@@ -95,6 +123,17 @@ public class CollectBucketLiquidTask extends ResourceTask {
     private static final int OPEN_LOOK_TICKS = 20;
     // the "got nowhere near it" misses, per pool (see missedPool). lives as long as this task instance does
     private final PoolMisses _poolMisses = new PoolMisses();
+    // standing right by an open looking source that the bucket can't get at (see ScoopStall). a field, so a restart
+    // doesn't hand it a fresh 12 s
+    private final ScoopStall _scoopStall = new ScoopStall();
+
+    // sources the caller wants left alone (the cast's own pour), checked next to the tracker's bans
+    private Predicate<BlockPos> _leaveAlone = p -> false;
+
+    public CollectBucketLiquidTask leaveAlone(Predicate<BlockPos> leaveAlone) {
+        _leaveAlone = leaveAlone;
+        return this;
+    }
 
     public CollectBucketLiquidTask(String liquidName, Item filledBucket, int targetCount, Block toCollect) {
         super(filledBucket, targetCount);
@@ -122,12 +161,18 @@ public class CollectBucketLiquidTask extends ResourceTask {
         mod.getBehaviour().avoidBlockPlacing((pos) -> Minecraft.getInstance().level.getBlockState(pos).getBlock() == _toCollect);
 
         _progressChecker.reset();
+        _directRejected.clear();
+        _directHit = null;
+        _iceLid = null;
+        _iceLidGoneAt = -1;
         // a restart gets a fresh look at whether anything can be thrown, the bag may have changed while we were away
         _roomTask = null;
         _noRoom = false;
         _loggedNoRoom = false;
         _holdSince = -1;
         _aimedSince = -1;
+        _makeRoomSince = -1;
+        _lastMakeRoom = -1;
     }
 
 
@@ -199,6 +244,7 @@ public class CollectBucketLiquidTask extends ResourceTask {
         // what is a source at all, banned or not. the ranking below decides which of those are worth going to
         Predicate<BlockPos> isSource = blockPos -> {
             if (mod.getBlockTracker().unreachable(blockPos)) return false;
+            if (_leaveAlone.test(blockPos)) return false;
             if (!WorldHelper.canReach(mod, blockPos)) return false;
             if (!WorldHelper.canReach(mod, blockPos.above())) return false; // We may try reaching the block above.
             assert Minecraft.getInstance().level != null;
@@ -208,7 +254,7 @@ public class CollectBucketLiquidTask extends ResourceTask {
             }
             // obsidian over the source (or anything else that takes minutes) is a source we are not getting at. skipped
             // now, not after the progress checker has watched us swing at it
-            if (WorldHelper.isSolid(mod, blockPos.above()) && WorldHelper.tooSlowToBreak(mod, blockPos.above())) {
+            if (lidOver(mod, blockPos) && WorldHelper.tooSlowToBreak(mod, blockPos.above())) {
                 skipLid(mod, blockPos);
                 return false;
             }
@@ -232,6 +278,11 @@ public class CollectBucketLiquidTask extends ResourceTask {
                 BlockPos at = new BlockPos(x, y, z);
                 return open(x, y, z) && mod.getWorld().getBlockState(at).getFluidState().isEmpty();
             }
+
+            @Override
+            public boolean ice(int x, int y, int z) {
+                return mod.getWorld().getBlockState(new BlockPos(x, y, z)).is(BlockTags.ICE);
+            }
         };
         // open sources first, a lid only when there is no open one to be had, and never one that can't be got at (see
         // BucketSourceRules)
@@ -245,6 +296,7 @@ public class CollectBucketLiquidTask extends ResourceTask {
                     _toCollect);
             _openOutranks = BucketSourceRules.openOutranksLids(away(mod, open), away(mod, lid));
         };
+        noteThawedLid(mod);
         if (WorldHelper.getTicks() - _openLookAt >= OPEN_LOOK_TICKS) {
             lookForOpen.run();
         }
@@ -261,6 +313,7 @@ public class CollectBucketLiquidTask extends ResourceTask {
             }
             if (nearestSource.isPresent()) {
                 _loggedWander = false;
+                _noSourceAt = -1000;
                 Block nearestSourceBlock = mod.getWorld().getBlockState(nearestSource.get()).getBlock();
                 // We want to MINIMIZE this distance to liquid.
                 setDebugState("Trying to collect...");
@@ -268,7 +321,7 @@ public class CollectBucketLiquidTask extends ResourceTask {
                 return new DoToClosestBlockTask(blockPos -> {
                     // Clear above if lava because we can't enter.
                     // but NOT if we're standing right above.
-                    if (WorldHelper.isSolid(mod, blockPos.above())) {
+                    if (lidOver(mod, blockPos)) {
                         boolean slow = !_progressChecker.check(mod);
                         if (slow || lidTimedOut(mod, blockPos)) {
                             mod.getClientBaritone().getPathingBehavior().cancelEverything();
@@ -285,11 +338,20 @@ public class CollectBucketLiquidTask extends ResourceTask {
                             _lidClocks.remove(blockPos);
                             _openLookAt = Integer.MIN_VALUE / 2;
                         }
+                        // (not over one that just broke and is still waiting for its water)
+                        if (_iceLidGoneAt < 0 && mod.getWorld().getBlockState(blockPos.above()).is(BlockTags.ICE)) {
+                            _iceLid = blockPos.above();
+                        }
                         return new DestroyBlockTask(blockPos.above());
                     }
                     // We can reach the block.
-                    if (LookHelper.getReach(blockPos).isPresent() &&
-                            mod.getClientBaritone().getPathingBehavior().isSafeToCancel()) {
+                    boolean scooping = LookHelper.getReach(blockPos).isPresent() &&
+                            mod.getClientBaritone().getPathingBehavior().isSafeToCancel();
+                    if (stalledBy(mod, blockPos, scooping)) {
+                        // banned, the next tick picks another source
+                        return null;
+                    }
+                    if (scooping) {
                         return InteractWithBlockTask.scoop(new ItemTarget(Items.BUCKET, 1), blockPos, _toCollect != Blocks.LAVA);
                     }
                     // Get close enough.
@@ -299,7 +361,9 @@ public class CollectBucketLiquidTask extends ResourceTask {
                         missedPool(mod, blockPos);
                         wasWandering = true;
                     }
-                    return new GetCloseToBlockTask(blockPos.above());
+                    // never range 0 on the cell over it: with a 15/16 block there baritone and minecraft disagree on our feet
+                    // by one and baritone searches for a goal minecraft says we're in. next to it is where the scoop is from anyway
+                    return new GetCloseToBlockTask(blockPos.above(), 1);
                 }, isSourceLiquid, nearestSourceBlock);
             }
         }
@@ -329,16 +393,30 @@ public class CollectBucketLiquidTask extends ResourceTask {
             return null;
         }
 
+        // the tracker keeps the 25 nearest and a crowd of useless ones can fill that, so look at the world itself
+        if (tryDirectSearch(mod, now, isSourceLiquid)) {
+            setDebugState("Found a source the tracker had crowded out");
+            return null;
+        }
+
         // Oof, no liquid found.
+        List<BlockPos> tracked = mod.getBlockTracker().getKnownLocations(_toCollect);
+        long passing = tracked.stream().filter(isSourceLiquid).count();
+        if (passing == 0) _noSourceAt = now;
         if (!_loggedWander) {
             _loggedWander = true;
-            List<BlockPos> tracked = mod.getBlockTracker().getKnownLocations(_toCollect);
-            long passing = tracked.stream().filter(isSourceLiquid).count();
             Debug.logMessage("No " + _liquidName + " to collect: tracker knows " + tracked.size() + " positions, " + passing + " passed, wandering");
         }
         setDebugState("Searching for liquid by wandering around aimlessly");
 
-        return new TimeoutWanderTask();
+        // a leg at a time: each one ends 64 blocks out and the next starts with a fresh look at what the tracker knows, instead of
+        // one wander that never comes back to ask
+        if (subTask() instanceof TimeoutWanderTask leg && leg.isFinished(mod)) dropChild(mod);
+        return new TimeoutWanderTask(WANDER_LEG);
+    }
+
+    public boolean noSource() {
+        return WorldHelper.getTicks() - _noSourceAt <= NO_SOURCE_TICKS;
     }
 
     // true once we have spent LID_GIVE_UP_SECONDS working on the lid over this source and it is still there
@@ -356,6 +434,24 @@ public class CollectBucketLiquidTask extends ResourceTask {
             return false;
         }
         Debug.logInternal("bucket: " + LID_GIVE_UP_SECONDS + " s on the block over the " + _liquidName + " at " + source.toShortString() + " and it is still there, giving up on it");
+        return true;
+    }
+
+    // true once we've stood by this source long enough without a scoop, and then it's banned. one cell like skipLid,
+    // not missedPool: that one would take the whole pond for a single bad cell
+    private boolean stalledBy(AltoClef mod, BlockPos source, boolean scooping) {
+        double distSq = mod.getPlayer().distanceToSqr(source.getX() + 0.5, source.getY() + 0.5, source.getZ() + 0.5);
+        boolean walking = mod.getClientBaritone().getPathingBehavior().isPathing();
+        if (!_scoopStall.tick(source.asLong(), distSq, walking, scooping)) {
+            return false;
+        }
+        Debug.logMessage("stood by the " + _liquidName + " at " + source.toShortString() + " for " + (int) ScoopStall.GIVE_UP_SECONDS
+                + " s and the bucket can't get at it, trying another");
+        mod.getClientBaritone().getPathingBehavior().cancelEverything();
+        mod.getClientBaritone().getCustomGoalProcess().onLostControl();
+        mod.getBlockTracker().requestBlockUnreachable(source, 0, "stood by it and couldn't scoop it");
+        BanPolicy.bucketNoScoop(mod.getBans(), WorldHelper.getCurrentDimension(), source.getX(), source.getY(), source.getZ());
+        _openLookAt = Integer.MIN_VALUE / 2;
         return true;
     }
 
@@ -385,6 +481,44 @@ public class CollectBucketLiquidTask extends ResourceTask {
         _openLookAt = Integer.MIN_VALUE / 2;
     }
 
+    // something over the source a bucket can't see through and we have to break first. ice too: vanilla doesn't call it solid
+    // (see BucketSourceRules.lid), so a frozen pond read as open water and the scoop kept hitting the ice
+    private static boolean lidOver(AltoClef mod, BlockPos source) {
+        BlockPos above = source.above();
+        return WorldHelper.isSolid(mod, above) || mod.getWorld().getBlockState(above).is(BlockTags.ICE);
+    }
+
+    // broken ice over water turns into a water source right where it was, and the old source under it stops being one (water
+    // on top). the tracker's place hook only fires for full blocks, so that new source waited for the next rescan while
+    // the pick went off to break the next lid over. tell it now. the break turns the cell to air on our side at once and the
+    // water comes from the server a tick later, so air is "not yet", not "no water"
+    private void noteThawedLid(AltoClef mod) {
+        if (_iceLid == null) {
+            return;
+        }
+        var state = mod.getWorld().getBlockState(_iceLid);
+        if (state.is(BlockTags.ICE)) {
+            _iceLidGoneAt = -1;
+            return;
+        }
+        int now = WorldHelper.getTicks();
+        if (_iceLidGoneAt < 0) {
+            _iceLidGoneAt = now;
+            // packed ice just leaves air over the old source, that one is open water already
+            _openLookAt = Integer.MIN_VALUE / 2;
+        }
+        if (state.getBlock() == _toCollect && state.getFluidState().isSource()) {
+            Debug.logInternal("bucket: ice lid at " + _iceLid.toShortString() + " melted into a source, tracking it");
+            mod.getBlockTracker().addBlock(_toCollect, _iceLid);
+            // open water now, the rest of the pond's lids stop being worth breaking
+            _openLookAt = Integer.MIN_VALUE / 2;
+        } else if (now - _iceLidGoneAt <= THAW_WAIT_TICKS) {
+            return;
+        }
+        _iceLid = null;
+        _iceLidGoneAt = -1;
+    }
+
     // straight line from us to a source, NaN when there isn't one
     private static double away(AltoClef mod, Optional<BlockPos> source) {
         return source.map(p -> Math.sqrt(mod.getPlayer().distanceToSqr(p.getX() + 0.5, p.getY() + 0.5, p.getZ() + 0.5))).orElse(Double.NaN);
@@ -406,15 +540,22 @@ public class CollectBucketLiquidTask extends ResourceTask {
     private BucketFillRules.Fill fillPlan(AltoClef mod) {
         NonNullList<ItemStack> slots = mod.getPlayer().getInventory().getNonEquipmentItems();
         int[] bucketStacks = new int[slots.size()];
-        boolean freeSlot = false;
+        int empty = 0;
         for (int i = 0; i < bucketStacks.length; i++) {
             ItemStack stack = slots.get(i);
             if (stack.isEmpty()) {
-                freeSlot = true;
+                empty++;
             } else if (stack.is(Items.BUCKET)) {
                 bucketStacks[i] = stack.getCount();
             }
         }
+        // a stack on the cursor is the room task halfway through throwing it, and the slot it came out of is its home until it
+        // lands somewhere. counting that slot as free said GO, the wander cut the room task off, the stack went back, MAKE_ROOM,
+        // twice a second for minutes
+        if (!StorageHelper.getItemStackInCursorSlot().isEmpty()) {
+            empty--;
+        }
+        boolean freeSlot = empty > 0;
         if (!BucketFillRules.needsFreeSlot(bucketStacks, freeSlot)) {
             _roomTask = null;
             _noRoom = false;
@@ -426,6 +567,18 @@ public class CollectBucketLiquidTask extends ResourceTask {
             _noRoom = true;
         }
         BucketFillRules.Fill fill = BucketFillRules.plan(bucketStacks, freeSlot, _noRoom, _toCollect == Blocks.LAVA);
+        if (fill == BucketFillRules.Fill.MAKE_ROOM) {
+            // the room task can spin for minutes if what it throws keeps coming back, so give it a cap
+            int now = WorldHelper.getTicks();
+            if (_lastMakeRoom < 0 || BucketFillRules.roomStretchBroke(_lastMakeRoom, now)) {
+                _makeRoomSince = now;
+            }
+            _lastMakeRoom = now;
+            if (BucketFillRules.roomTimedOut(_makeRoomSince, now)) {
+                _noRoom = true;
+                fill = BucketFillRules.plan(bucketStacks, freeSlot, true, _toCollect == Blocks.LAVA);
+            }
+        }
         if (_noRoom && !_loggedNoRoom) {
             _loggedNoRoom = true;
             if (fill == BucketFillRules.Fill.HOLD) {
@@ -500,6 +653,49 @@ public class CollectBucketLiquidTask extends ResourceTask {
         // already tried it and the predicate didn't like it, climbing again would just find it again
         if (source.isEmpty() || !_climbed.add(source.get())) return false;
         mod.getBlockTracker().addBlock(_toCollect, source.get());
+        return true;
+    }
+
+    // true if it found a source the full predicate likes and told the tracker. the scan is a cheap fluid-state read per
+    // cell, the predicate (canReach and friends) only runs on the nearest few survivors
+    private boolean tryDirectSearch(AltoClef mod, int now, Predicate<BlockPos> isSourceLiquid) {
+        // the tracker's purge can drop a far cell on its next rescan, so put the last find back while it still holds
+        if (_directHit != null) {
+            if (isSourceLiquid.test(_directHit)) {
+                mod.getBlockTracker().addBlock(_toCollect, _directHit);
+                return true;
+            }
+            _directHit = null;
+        }
+        if (now - _lastDirectTick < DIRECT_GAP_TICKS) return false;
+        _lastDirectTick = now;
+        // what failed stays failed for a bit, but bans and lids change, so not for the whole cast
+        if (now - _directRejectedSince > DIRECT_FORGET_TICKS) {
+            _directRejected.clear();
+            _directRejectedSince = now;
+        }
+        // the tracker's 25 are the nearest exposed ones and they just failed, don't spend the tests on them twice
+        Set<BlockPos> known = new HashSet<>(mod.getBlockTracker().getKnownLocations(_toCollect));
+        Fluid kind = _toCollect == Blocks.LAVA ? Fluids.LAVA : Fluids.WATER;
+        BlockPos me = mod.getPlayer().blockPosition();
+        List<BlockPos> found = new ArrayList<>();
+        for (BlockPos pos : BlockPos.betweenClosed(
+                me.offset(-DIRECT_RANGE, -DIRECT_RANGE_Y, -DIRECT_RANGE), me.offset(DIRECT_RANGE, DIRECT_RANGE_Y, DIRECT_RANGE))) {
+            FluidState self = mod.getWorld().getFluidState(pos);
+            if (self.getType() != kind) continue;
+            if (!FluidSources.exposedSource(self, mod.getWorld().getFluidState(pos.above()))) continue;
+            if (_directRejected.contains(pos) || known.contains(pos)) continue;
+            found.add(pos.immutable());
+        }
+        found.sort(Comparator.comparingDouble(p -> p.distSqr(me)));
+        Optional<BlockPos> hit = FluidSources.firstPassing(found, isSourceLiquid, DIRECT_MAX_TESTS);
+        // the ones that failed stay failed for a while, or the nearest few useless cells eat the test budget every time
+        int tested = hit.isPresent() ? found.indexOf(hit.get()) : Math.min(found.size(), DIRECT_MAX_TESTS);
+        _directRejected.addAll(found.subList(0, tested));
+        if (_directRejected.size() > 400) _directRejected.clear();
+        if (hit.isEmpty()) return false;
+        _directHit = hit.get();
+        mod.getBlockTracker().addBlock(_toCollect, hit.get());
         return true;
     }
 

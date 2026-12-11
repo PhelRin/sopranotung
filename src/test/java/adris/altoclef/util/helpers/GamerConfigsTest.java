@@ -53,7 +53,7 @@ public class GamerConfigsTest {
     public void aMissingFileGetsCreatedWithTheDefaults() throws IOException {
         GamerConfig c = GamerConfigs.load();
         assertEquals(GamerConfig.VERSION, c.version);
-        assertEquals(14, c.targetEyes);
+        assertEquals(16, c.targetEyes);
         assertTrue(Files.exists(file));
         assertEquals(GamerConfig.VERSION, onDisk().get("version").getAsInt());
     }
@@ -262,6 +262,18 @@ public class GamerConfigsTest {
     }
 
     @Test
+    public void theOldEndBlockLinesMoveWithTheDefaultButAChosenOneStays() throws IOException {
+        write("{\"version\": 11, \"end\": {\"minBuildBlocks\": 40, \"endMinBlocks\": 20}}");
+        GamerConfig c = GamerConfigs.load();
+        assertEquals(new GamerConfig().end.minBuildBlocks, c.end.minBuildBlocks);
+        assertEquals(new GamerConfig().end.endMinBlocks, c.end.endMinBlocks);
+        write("{\"version\": 11, \"end\": {\"minBuildBlocks\": 60, \"endMinBlocks\": 12}}");
+        c = GamerConfigs.load();
+        assertEquals(60, c.end.minBuildBlocks);
+        assertEquals(12, c.end.endMinBlocks);
+    }
+
+    @Test
     public void aV2FileIsSavedAsTheCurrentVersionWithABackup() throws IOException {
         write(V2_FILE);
         GamerConfigs.load();
@@ -302,6 +314,152 @@ public class GamerConfigsTest {
     }
 
     @Test
+    public void anOldFileThatStillSaysNineMovesToTheNewSweepSpacing() throws IOException {
+        write("{\"version\": 5, \"nether\": {\"sweepSpacingChunks\": 9}}");
+        assertEquals(14, GamerConfigs.load().nether.sweepSpacingChunks);
+        // a number somebody picked on purpose stays
+        write("{\"version\": 5, \"nether\": {\"sweepSpacingChunks\": 5}}");
+        assertEquals(5, GamerConfigs.load().nether.sweepSpacingChunks);
+        // and a current file that says 9 chose it
+        write("{\"version\": " + GamerConfig.VERSION + ", \"nether\": {\"sweepSpacingChunks\": 9}}");
+        assertEquals(9, GamerConfigs.load().nether.sweepSpacingChunks);
+    }
+
+    @Test
+    public void anOldFileThatStillSaysTwoSpareShieldsGetsTheNewDefault() throws IOException {
+        write("{\"version\": 7, \"overworld\": {\"netherSpareShields\": 2}}");
+        assertEquals(3, GamerConfigs.load().overworld.netherSpareShields);
+        // a number somebody picked on purpose stays
+        write("{\"version\": 7, \"overworld\": {\"netherSpareShields\": 0}}");
+        assertEquals(0, GamerConfigs.load().overworld.netherSpareShields);
+        write("{\"version\": 7, \"overworld\": {\"netherSpareShields\": 5}}");
+        assertEquals(5, GamerConfigs.load().overworld.netherSpareShields);
+        // and a current file that says 2 chose it
+        write("{\"version\": " + GamerConfig.VERSION + ", \"overworld\": {\"netherSpareShields\": 2}}");
+        assertEquals(2, GamerConfigs.load().overworld.netherSpareShields);
+    }
+
+    @Test
+    public void anOldFileThatStillSaysTwelveFloorEyesGetsTheSpare() throws IOException {
+        write("{\"version\": 10, \"floorEyes\": 12}");
+        assertEquals(13, GamerConfigs.load().floorEyes);
+        // a number somebody picked on purpose stays
+        write("{\"version\": 10, \"floorEyes\": 11}");
+        assertEquals(11, GamerConfigs.load().floorEyes);
+        // and a current file that says 12 chose it
+        write("{\"version\": " + GamerConfig.VERSION + ", \"floorEyes\": 12}");
+        assertEquals(12, GamerConfigs.load().floorEyes);
+    }
+
+    @Test
+    public void anOldFileThatStillSaysFourteenEyesGetsTheNewTarget() throws IOException {
+        write("{\"version\": 16, \"targetEyes\": 14}");
+        assertEquals(16, GamerConfigs.load().targetEyes);
+        // a number somebody picked on purpose stays
+        write("{\"version\": 16, \"targetEyes\": 15}");
+        assertEquals(15, GamerConfigs.load().targetEyes);
+        // and a current file that says 14 chose it
+        write("{\"version\": " + GamerConfig.VERSION + ", \"targetEyes\": 14}");
+        assertEquals(14, GamerConfigs.load().targetEyes);
+    }
+
+    @Test
+    public void anOldFileWithAnOldDefaultEndBedCountLandsOnNine() throws IOException {
+        write("{\"version\": 11, \"end\": {\"beds\": 5}}");
+        assertEquals(9, GamerConfigs.load().end.beds);
+        write("{\"version\": 9, \"end\": {\"beds\": 8}}");
+        assertEquals(9, GamerConfigs.load().end.beds);
+        // a number somebody picked on purpose stays
+        write("{\"version\": 11, \"end\": {\"beds\": 6}}");
+        assertEquals(6, GamerConfigs.load().end.beds);
+        // and a current file that says 5 chose it
+        write("{\"version\": " + GamerConfig.VERSION + ", \"end\": {\"beds\": 5}}");
+        assertEquals(5, GamerConfigs.load().end.beds);
+    }
+
+    @Test
+    public void anOldFileWithTheOldSheepClockGetsTheNewOne() throws IOException {
+        write("{\"version\": 11, \"overworld\": {\"woolHuntMinutes\": 3}}");
+        assertEquals(6.0, GamerConfigs.load().overworld.woolHuntMinutes, 0);
+        write("{\"version\": 11, \"overworld\": {\"woolHuntMinutes\": 4}}");
+        assertEquals(4.0, GamerConfigs.load().overworld.woolHuntMinutes, 0);
+    }
+
+    @Test
+    public void anOldFileWithTheOldEntryStackGetsTheNewOne() throws IOException {
+        write("{\"version\": 13, \"overworld\": {\"netherEntryBlocks\": 128, \"netherEntryBlocksLow\": 96}}");
+        GamerConfig c = GamerConfigs.load();
+        assertEquals(56, c.overworld.netherEntryBlocks);
+        assertEquals(40, c.overworld.netherEntryBlocksLow);
+        // a number somebody picked on purpose stays
+        write("{\"version\": 13, \"overworld\": {\"netherEntryBlocks\": 200, \"netherEntryBlocksLow\": 150}}");
+        c = GamerConfigs.load();
+        assertEquals(200, c.overworld.netherEntryBlocks);
+        assertEquals(150, c.overworld.netherEntryBlocksLow);
+        // and a current file that says 128 chose it
+        write("{\"version\": " + GamerConfig.VERSION + ", \"overworld\": {\"netherEntryBlocks\": 128, \"netherEntryBlocksLow\": 96}}");
+        c = GamerConfigs.load();
+        assertEquals(128, c.overworld.netherEntryBlocks);
+        assertEquals(96, c.overworld.netherEntryBlocksLow);
+    }
+
+    @Test
+    public void anOldSavedStockUpListLosesTheWoolBeds() throws IOException {
+        write("{\"version\": 9, \"overworld\": {\"smeltExtras\": [{\"item\": \"wool_beds\", \"count\": 3}]}}");
+        assertTrue(GamerConfigs.load().overworld.smeltExtras.stream().noneMatch(e -> e.item.equals("wool_beds")));
+    }
+
+    @Test
+    public void anOldFileThatStillSaysTenHuntMinutesGetsTheNewDefault() throws IOException {
+        write("{\"version\": 8, \"nether\": {\"huntWanderMinutes\": 10}}");
+        assertEquals(15, GamerConfigs.load().nether.huntWanderMinutes, 0);
+        // a number somebody picked on purpose stays
+        write("{\"version\": 8, \"nether\": {\"huntWanderMinutes\": 6}}");
+        assertEquals(6, GamerConfigs.load().nether.huntWanderMinutes, 0);
+        // and a current file that says 10 chose it
+        write("{\"version\": " + GamerConfig.VERSION + ", \"nether\": {\"huntWanderMinutes\": 10}}");
+        assertEquals(10, GamerConfigs.load().nether.huntWanderMinutes, 0);
+    }
+
+    @Test
+    public void anOldFileThatStillSaysFortyForTheNightWoolGetsTheNewDefault() throws IOException {
+        assertEquals(128, new GamerConfig().overworld.nightWoolRadius);
+        write("{\"version\": 15, \"overworld\": {\"nightWoolRadius\": 40, \"nightBedRadius\": 40}}");
+        GamerConfig c = GamerConfigs.load();
+        assertEquals(128, c.overworld.nightWoolRadius);
+        // the bed radius is the same number by accident: a bed 128 off would count as ready
+        assertEquals(40, c.overworld.nightBedRadius);
+        // a number somebody picked on purpose stays
+        write("{\"version\": 15, \"overworld\": {\"nightWoolRadius\": 60}}");
+        assertEquals(60, GamerConfigs.load().overworld.nightWoolRadius);
+        // and a current file that says 40 chose it
+        write("{\"version\": " + GamerConfig.VERSION + ", \"overworld\": {\"nightWoolRadius\": 40}}");
+        assertEquals(40, GamerConfigs.load().overworld.nightWoolRadius);
+    }
+
+    @Test
+    public void anOldFileThatStillSaysThreeDeathsPerPhaseGetsTheNewDefault() throws IOException {
+        assertEquals(8, new GamerConfig().death.maxPerPhase);
+        write("{\"version\": 14, \"death\": {\"maxPerPhase\": 3, \"maxTotal\": 12}}");
+        GamerConfig c = GamerConfigs.load();
+        assertEquals(8, c.death.maxPerPhase);
+        // the loop breaker stays where it was
+        assertEquals(12, c.death.maxTotal);
+        // a number somebody picked on purpose stays
+        write("{\"version\": 14, \"death\": {\"maxPerPhase\": 5}}");
+        assertEquals(5, GamerConfigs.load().death.maxPerPhase);
+        // and a current file that says 3 chose it
+        write("{\"version\": " + GamerConfig.VERSION + ", \"death\": {\"maxPerPhase\": 3}}");
+        assertEquals(3, GamerConfigs.load().death.maxPerPhase);
+    }
+
+    @Test
+    public void aSavedFileWithoutSpareSwordsGetsOne() throws IOException {
+        write("{\"version\": " + GamerConfig.VERSION + ", \"overworld\": {\"netherSparePicks\": 1}}");
+        assertEquals(1, GamerConfigs.load().overworld.netherSpareSwords);
+    }
+
+    @Test
     public void aCurrentFileKeepsItsKitLists() throws IOException {
         write("{\"version\": " + GamerConfig.VERSION + ", \"overworld\": {\"ironKit\": [{\"item\": \"bucket\", \"count\": 2}]}}");
         assertEquals(List.of("bucket x2"), names(GamerConfigs.load().overworld.ironKit));
@@ -310,8 +468,8 @@ public class GamerConfigsTest {
     // GamerConfig.VERSION has to move whenever a default kit list does (a saved list replaces the default, so old files keep
     // the old kit until the migration resets them). this pins the pair: change a default and it fails, and the fix is to
     // bump VERSION and then put the new VERSION and hash here
-    private static final int PINNED_VERSION = 5;
-    private static final String PINNED_KIT_HASH = "f30524e1";
+    private static final int PINNED_VERSION = 18;
+    private static final String PINNED_KIT_HASH = "5982028b";
 
     @Test
     public void changingADefaultKitListMeansBumpingTheVersion() {

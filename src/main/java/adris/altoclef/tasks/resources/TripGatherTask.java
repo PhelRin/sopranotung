@@ -26,16 +26,45 @@ public class TripGatherTask extends Task {
     // the sources that come out by hand (dirt, grass). no pickaxe means these first
     private final Block[] _hand;
     private final int _target;
+    // the deficit the question asked about. _target is held + this, so held at the start is _target - _need
+    private final int _need;
     private final boolean _pickaxe;
     // once wide, always wide. otherwise a pickaxe snapping mid gather flips us back to dirt and restarts the mining
     private boolean _wide;
 
     public TripGatherTask(Item[] items, Block[] sources, Block[] hand, int target, boolean pickaxe) {
+        this(items, sources, hand, target, target, pickaxe);
+    }
+
+    public TripGatherTask(Item[] items, Block[] sources, Block[] hand, int target, int need, boolean pickaxe) {
         _items = items;
         _sources = sources;
         _hand = hand;
         _target = target;
+        _need = Math.max(0, Math.min(need, target));
         _pickaxe = pickaxe;
+    }
+
+    // for the corner toast's "12/24". blocks placed or thrown since the start count against it, same as haveBlocks does
+    public int need() {
+        return _need;
+    }
+
+    public int have(AltoClef mod) {
+        return collected(mod.getItemStorage().getItemCount(_items), _target, _need);
+    }
+
+    static int collected(int held, int target, int need) {
+        return Math.max(0, Math.min(need, held - (target - need)));
+    }
+
+    public boolean makingPickaxe(AltoClef mod) {
+        return _pickaxe && !StorageHelper.miningRequirementMetInventory(mod, MiningRequirement.STONE);
+    }
+
+    // still on the dirt by hand, or off to the trees and stone
+    public boolean mining() {
+        return _wide;
     }
 
     @Override
@@ -54,21 +83,22 @@ public class TripGatherTask extends Task {
             return new SatisfyMiningRequirementTask(MiningRequirement.STONE);
         }
         if (!haveBlocks(mod)) {
-            _wide = wide(_wide, StorageHelper.miningRequirementMetInventory(mod, MiningRequirement.WOOD), _hand.length > 0, handGone(mod));
+            _wide = wide(_wide, _hand.length > 0, handGone(mod));
             if (!_wide) {
                 // the target still counts every item, dirt included. we just don't go make a pickaxe to get them
-                return new MineAndCollectTask(new ItemTarget(_items, _target), _hand, MiningRequirement.HAND);
+                return new MineAndCollectTask(new ItemTarget(_items, _target), _hand, MiningRequirement.HAND).noReserve();
             }
             // wood is enough for stone and netherrack, MineAndCollectTask goes and makes one itself if it has to
-            return new MineAndCollectTask(new ItemTarget(_items, _target), _sources, MiningRequirement.WOOD);
+            return new MineAndCollectTask(new ItemTarget(_items, _target), _sources, MiningRequirement.WOOD).noReserve();
         }
         return null;
     }
 
-    // with a pickaxe nearest of anything is fine. without one, dirt by hand until there's none left to dig, and only
-    // then the tree and the pickaxe (the nether, mostly: netherrack wants a pickaxe and there's no dirt)
-    static boolean wide(boolean wasWide, boolean hasPickaxe, boolean anyHandSources, boolean handGone) {
-        return wasWide || hasPickaxe || !anyHandSources || handGone;
+    // dirt by hand until there's none left to dig, pickaxe or not, and only then the tree and the stone (the nether,
+    // mostly: netherrack wants a pickaxe and there's no dirt). a pickaxe used to mean wide on the spot, which on the
+    // first tick is before the dirt scan lands, so "nearest" was whatever stone the tracker knew of, grass underfoot or not
+    static boolean wide(boolean wasWide, boolean anyHandSources, boolean handGone) {
+        return wasWide || !anyHandSources || handGone;
     }
 
     // scanned and nothing reachable. before the first scan lands an empty tracker means "haven't looked", not "none"
@@ -98,7 +128,7 @@ public class TripGatherTask extends Task {
 
     @Override
     protected boolean isEqual(Task other) {
-        return other instanceof TripGatherTask task && task._target == _target && task._pickaxe == _pickaxe
+        return other instanceof TripGatherTask task && task._target == _target && task._need == _need && task._pickaxe == _pickaxe
                 && Arrays.equals(task._items, _items) && Arrays.equals(task._sources, _sources) && Arrays.equals(task._hand, _hand);
     }
 
@@ -109,7 +139,7 @@ public class TripGatherTask extends Task {
 
     @Override
     protected String toHudString() {
-        return _pickaxe && _target > 0 ? "Getting blocks and a pickaxe for the path" : _pickaxe ? "Getting a pickaxe for the path" : "Getting blocks for the path";
+        return _pickaxe && _target > 0 ? "Getting blocks and a stone pickaxe for the path" : _pickaxe ? "Getting a stone pickaxe for the path" : "Getting blocks for the path";
     }
 
     @Override

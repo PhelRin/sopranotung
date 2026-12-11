@@ -57,6 +57,13 @@ public final class KitPlanner {
     public static List<KitNeed> gather(GamerFacts f, OverworldConfig cfg, int endBeds, FoodPlan food, WoodBudget wood) {
         List<KitNeed> out = new ArrayList<>(starter(f, cfg, endBeds, true, new ArrayList<>(), food, wood));
         addRefill(out, food);
+        // food sits last here, so a hungry bag walks past every pig on its way to the next log. one loaded close by leads, up to
+        // the floor and no further: the rest of the refill stays where it was. not before the axe though, punching eight cows
+        // to death with bare hands while the first tree waits is a bad look and a slow one
+        boolean axeOwed = out.stream().anyMatch(n -> isAxe(n.catalogueName()));
+        if (food.held() < food.floor() && f.preyNear() && !axeOwed) {
+            out.add(0, new KitNeed(KitNeed.FOOD, food.floor()));
+        }
         // no cook here: GATHER used to wait out the smoker with nothing else to do, and the meat cooks just as well while the
         // iron phase starts (it leads the plan on the surface, see CookGate.leads, and the output is collected on the way)
         return out;
@@ -79,13 +86,20 @@ public final class KitPlanner {
         // a worn pick we still carry gets replaced after the iron, not in the middle of it (see starter)
         List<KitNeed> late = new ArrayList<>();
         // under the floor food leads whatever the starter is missing (a bag with no pick has it and its wood chain up front), but
-        // only up to the floor: enough to stop starving, then the tools (hunting a whole refill with bare hands is a lot of fist
-        // fights), then the rest of the refill where it always sat. at or over the floor the starter goes first and the refill
-        // behind it, like it always did. a bag that already has its pick and weapon and only owes logs keeps the one piece refill
+        // only up to the floor: enough to stop starving, then the tools, then the rest of the refill where it always sat. a bag
+        // with nothing to swing makes a wooden sword before even that: the food hunt is a long walk at night, and running from
+        // every skeleton with bare hands is how a respawn turns into the next death. a stone sword from an empty bag is minutes
+        // of chain, the wooden one is a couple of logs. fed or not: the food count takes furnace food that's still cooking, so a
+        // respawn can read as fed with nothing in its hands. at or over the floor the starter goes first and the refill behind it,
+        // like it always did. a bag that already has its pick and weapon and only owes logs keeps the one piece refill
         boolean hungry = food.held() < food.floor();
         List<KitNeed> out = new ArrayList<>();
         List<KitNeed> starter = starter(f, cfg, endBeds, false, late, food, wood);
-        boolean split = hungry && starter.stream().anyMatch(n -> isTool(n.catalogueName()));
+        boolean owesTools = starter.stream().anyMatch(n -> isTool(n.catalogueName()));
+        boolean split = hungry && owesTools;
+        if (owesTools && unarmed(f)) {
+            out.add(new KitNeed("wooden_sword", held(f, "wooden_sword") + 1));
+        }
         if (split) {
             out.add(new KitNeed(KitNeed.FOOD, food.floor()));
         } else if (hungry) {
@@ -100,7 +114,8 @@ public final class KitPlanner {
         out.addAll(late);
         addFood(out, food, food.target());
         addCook(out, f, cfg, endBeds, wood);
-        return out;
+        // a dry spell (nothing to hunt for minutes): the next kit step goes first, unless an animal is right here (FoodDry)
+        return FoodDry.defers(f.foodDryLatched(), f.preyNear()) ? FoodDry.defer(out) : out;
     }
 
     // gathering: all the wood comes first, so nothing climbs out of a cave for one more log later. a small batch (table
@@ -174,9 +189,23 @@ public final class KitPlanner {
         return false;
     }
 
-    // the axe for the logs, not the weapon: stone_axe and iron_axe are in the kit now too (instead of the swords) and they
-    // are crafts like any other. calling them the log axe would have fetched them before the stone pick and skipped their
-    // sticks once the iron phase starts
+    // every sword and axe there is, golden ones too (GolemHunt.hasWeapon's list). a pickaxe swings but it is no weapon
+    private static final List<Item> WEAPONS = List.of(
+            Items.WOODEN_SWORD, Items.STONE_SWORD, Items.GOLDEN_SWORD, Items.IRON_SWORD, Items.DIAMOND_SWORD, Items.NETHERITE_SWORD,
+            Items.WOODEN_AXE, Items.STONE_AXE, Items.GOLDEN_AXE, Items.IRON_AXE, Items.DIAMOND_AXE, Items.NETHERITE_AXE);
+
+    // nothing to fight with at all. a worn one still counts, same as holdsAnyPick: it still hits, it just is not one we count on
+    static boolean unarmed(GamerFacts f) {
+        for (Item weapon : WEAPONS) {
+            if (f.count(weapon) + f.spent(weapon) > 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // the axe for the logs, not the weapon: the swords are in the kit and they are crafts like any other. only the wooden axe
+    // gets fetched before the stone pick
     static boolean isAxe(String name) {
         return name.equals("wooden_axe");
     }
@@ -218,7 +247,7 @@ public final class KitPlanner {
     // cobble a stray placement can eat before the crafts, so one misplaced block is not a second trip
     private static final int STONE_SLACK = 2;
     // cobble per item: the tool shapes (pickaxe and axe 3, sword and hoe 2, shovel 1) and the furnace's ring of 8.
-    // the kit makes the axe and not the sword (3 cobble, not 2), so a fresh run mines 19. the split smelt's extra furnaces are not
+    // the kit makes the sword (2 cobble) and not a stone axe, so a fresh run mines 18. the split smelt's extra furnaces are not
     // in here: the mine brings back far more spare cobble than 16, and SmeltSplit.loads uses what is spare when it decides
     private static final Map<String, Integer> COBBLE_COST = Map.of(
             "stone_pickaxe", 3, "stone_axe", 3, "stone_sword", 2, "stone_hoe", 2, "stone_shovel", 1, "furnace", 8);
@@ -273,7 +302,7 @@ public final class KitPlanner {
 
     private static int stoneWanted(GamerFacts f, OverworldConfig cfg, boolean furnaceStanding) {
         List<KitItem> all = new ArrayList<>(cfg.starterKit);
-        all.addAll(cfg.ironKit);
+        all.addAll(ironKit(f, cfg));
         int wanted = 0;
         for (KitItem k : all) {
             Integer cost = COBBLE_COST.get(k.item);
@@ -332,7 +361,11 @@ public final class KitPlanner {
                 continue;
             }
             ingots += missing * INGOTS.getOrDefault(k.item, 0);
-            crafts.add(new KitNeed(k.item, held(f, k.item) + missing));
+            // the first shield (or sword) is the early one, the spares only show up once it exists (no ingots go to them ahead of the pick)
+            // shields go one per need, spares too: a batch of three wants 18 planks in the grid, and a bag of oak and dark oak that
+            // won't stack is a cursor juggle that never ends
+            int craft = k.item.equals("shield") || (k.item.equals("iron_sword") && have(f, k.item) == 0) ? 1 : missing;
+            crafts.add(new KitNeed(k.item, held(f, k.item) + craft));
         }
         // the diamonds go first: they need no furnace and no ore, the bag already has them, and each one is an iron item that
         // ironItems no longer owes (so nothing gets smelted for a pick or a chestplate we are about to outclass)
@@ -352,8 +385,8 @@ public final class KitPlanner {
                 moveToFront(crafts, out, name);
             }
         } else if (EarlyIronPick.due(f, cfg, ingots)) {
-            // enough raw iron for the pick, the chestplate, the shield and the shears (whichever are owed): smelt just those, the
-            // big batch is what comes after (and is in the list as well)
+            // enough raw iron for the next early stage (chestplate and shield, then pick and shears, whichever are owed): smelt
+            // just those, the big batch is what comes after (and is in the list as well)
             out.add(EarlyIronPick.need(f, cfg));
         }
         // ingots cooking in a furnace we loaded count as held, or the bot would go mining a second batch while the first one cooks
@@ -368,9 +401,19 @@ public final class KitPlanner {
         if (worn > 0) {
             out.add(new KitNeed(KitNeed.EQUIP_ARMOR, worn));
         }
+        addGold(out, f, cfg);
         addDiamondPick(out, f, cfg);
         addWool(out, f, endBeds);
         return out;
+    }
+
+    // raw gold for the piglin helmet, only while an ore is already known (GoldHunt). behind the essentials like the diamond dig: the
+    // ore needs the iron pick, and a dig before the buckets are made would go before everything the portal needs
+    private static void addGold(List<KitNeed> out, GamerFacts f, OverworldConfig cfg) {
+        KitNeed need = GoldHunt.need(f);
+        if (need != null && essentialsMet(f, cfg)) {
+            out.add(need);
+        }
     }
 
     // the name of the dig for the diamond pick (DiamondHunt clocks it while it is the head)
@@ -408,12 +451,35 @@ public final class KitPlanner {
         });
     }
 
+    // the iron kit as the planner reads it: the shield entry grows by netherSpareShields and the sword entry by netherSpareSwords,
+    // the spares ride in the bag. everything that sums the kit (ingots, planks, the craft list) goes through this, so none of
+    // them can disagree about the count
+    static List<KitItem> ironKit(GamerFacts f, OverworldConfig cfg) {
+        List<KitItem> out = new ArrayList<>();
+        for (KitItem k : cfg.ironKit) {
+            if ("shield".equals(k.item) && cfg.netherSpareShields > 0) {
+                out.add(new KitItem(k.item, k.count + cfg.netherSpareShields));
+            } else if ("iron_sword".equals(k.item) && cfg.netherSpareSwords > 0 && !betterSword(f)) {
+                out.add(new KitItem(k.item, k.count + cfg.netherSpareSwords));
+            } else {
+                out.add(k);
+            }
+        }
+        return out;
+    }
+
+    // a diamond or netherite sword in the bag counts as the iron one (have), and the spare is not owed on top of it: the diamond
+    // craft takes the whole entry while it runs, and the entry must not come back one bigger the moment it is done
+    private static boolean betterSword(GamerFacts f) {
+        return have(f, "iron_sword") > f.count(exact("iron_sword"));
+    }
+
     private static List<KitItem> ironItems(GamerFacts f, OverworldConfig cfg) {
         // whatever DiamondSpend picked is a diamond item from this tick on and stops being an iron one. nothing already smelted or
         // crafted goes anywhere, the diamond piece just wins the slot
         List<String> diamond = DiamondSpend.choose(f, cfg);
         List<KitItem> all = new ArrayList<>();
-        for (KitItem k : cfg.ironKit) {
+        for (KitItem k : ironKit(f, cfg)) {
             if (!DiamondSpend.replaces(diamond, k.item)) {
                 all.add(k);
             }
@@ -485,11 +551,20 @@ public final class KitPlanner {
     // 3 wool a bed, and a bed we already carry is 3 wool we do not need to find. a bed wants three of ONE colour, so
     // 5 red and 4 white is one bed's worth, not nine wool
     private static void addWool(List<KitNeed> out, GamerFacts f, int endBeds) {
-        int missing = woolShortfall(f, endBeds);
+        if (f.woolHuntGaveUp()) {
+            return;
+        }
+        int missing = woolShortfall(f, bedGoal(f, endBeds));
         if (missing > 0) {
             // the wool task counts every colour, so ask for what we hold plus the shortfall or it stops too early
             out.add(new KitNeed("wool", f.count(ItemHelper.WOOL) + missing));
         }
+    }
+
+    // the beds the materials are for: the fight's, and one more while the spawn bed still has to go down. same number as
+    // EndGear.bedTarget, the planner just gets it from the facts
+    public static int bedGoal(GamerFacts f, int endBeds) {
+        return endBeds + (f.spawnBedOwed() ? 1 : 0);
     }
 
     // wool still missing for this many beds, a held bed counting as its three wool. one formula for the wool need and for
@@ -513,7 +588,7 @@ public final class KitPlanner {
     }
 
     // what is left of GATHER once the food is not counted: both stone tools. enough to carry on and let IRON do the food.
-    // the weapon is whatever swings: the kit makes an axe, but a sword out of a chest is a stone sword too (a better tier
+    // the weapon is whatever swings: the kit makes a sword, but an axe out of a chest swings too (a better tier
     // of either counts, have() sees to that)
     public static boolean stoneToolsMet(GamerFacts f) {
         return have(f, "stone_pickaxe") >= 1 && (have(f, "stone_axe") >= 1 || have(f, "stone_sword") >= 1);
@@ -539,6 +614,11 @@ public final class KitPlanner {
             if (best > worn) {
                 out.add(options[best]);
             }
+        }
+        // a shield in the bag goes to the offhand with the armor: nothing else puts it there until an arrow or a creeper is
+        // already on us, and by then the swap is a click war with the fight (armorEquipped reads the offhand too)
+        if (f.count(Items.SHIELD) > 0 && !f.armorEquipped(Items.SHIELD)) {
+            out.add(Items.SHIELD);
         }
         PiglinGold.addToEquip(f, out);
         return out;
@@ -626,6 +706,8 @@ public final class KitPlanner {
             case "bed" -> ItemHelper.BED;
             case "log" -> ItemHelper.LOG;
             case "planks" -> ItemHelper.PLANKS;
+            // there's no item called "boat", lookup would hand back nothing and the kit would craft one forever
+            case "boat" -> ItemHelper.WOOD_BOAT;
             default -> lookup(n);
         });
     }

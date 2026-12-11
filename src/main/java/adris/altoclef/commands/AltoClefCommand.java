@@ -59,6 +59,16 @@ public abstract class AltoClefCommand extends Command {
     // "iron_ingot 3 diamond 2" (or the [a 1, b 2] spelling) off the rest of the line, checked against what the slot
     // takes. eats all the arguments, a list is always the end of the line
     protected static ItemTarget[] parseItems(IArgConsumer args, AltoItem kind) throws CommandException {
+        List<ItemArgs.Entry> entries = parseEntries(args, kind);
+        ItemTarget[] out = new ItemTarget[entries.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = kind.target(entries.get(i).name(), entries.get(i).count());
+        }
+        return out;
+    }
+
+    // same as parseItems but keeps the names, for a command that has more to say about each one than its target
+    protected static List<ItemArgs.Entry> parseEntries(IArgConsumer args, AltoItem kind) throws CommandException {
         List<ItemArgs.Entry> entries;
         try {
             entries = ItemArgs.parse(args.rawRest());
@@ -68,26 +78,23 @@ public abstract class AltoClefCommand extends Command {
         while (args.hasAny()) {
             args.get();
         }
-        ItemTarget[] out = new ItemTarget[entries.size()];
-        for (int i = 0; i < out.length; i++) {
-            ItemArgs.Entry e = entries.get(i);
+        for (ItemArgs.Entry e : entries) {
             if (!kind.accepts(e.name())) {
                 throw new CommandInvalidStateException("\"" + e.name() + "\" is not " + switch (kind) {
                     case CATALOGUE -> "a catalogued resource, " + AltoClefCommands.prefix() + "list shows what there is";
-                    case ANY_ITEM -> "an item or a catalogued resource";
-                    case ARMOR -> "armor altoclef knows about";
+                    case ANY_ITEM, EQUIP -> "an item or a catalogued resource";
+                    case ARMOR -> "armor Soprano knows about";
                 });
             }
-            out[i] = kind.target(e.name(), e.count());
         }
-        return out;
+        return entries;
     }
 
     // runs a user task, and when it ends a butler or "a;b" line gets told so it can carry on
     protected final void startTask(AltoClef mod, Task task) {
         // a task the owner types in takes the bot away from whoever whispered the last one
         AltoClefCommands.noteOwnerTask(mod);
-        mod.runUserTask(task, AltoClefCommands.takeFinish());
+        mod.runUserTask(task, AltoClefCommands.takeListener());
     }
 
     // for commands that are done by the time run() returns

@@ -11,6 +11,9 @@ public final class NetherGold {
     public static final double CAP_SECONDS = 90;
     // only ore the tracker already knows about, and only this far from where the try began
     public static final double ORE_BLOCKS = 48;
+    // and about our own height. nether gold sits in the walls and up by the roof too, and a dig to ore 40 up the cliff is a
+    // pillar and a path along a ledge over the lava sea: one of those walked us off the edge. there is always more ore at our level
+    public static final int ORE_DY = 6;
     // PiglinAi.angerNearbyPiglins: breaking a block in #guarded_by_piglins angers every piglin in the player's box inflated by
     // this, no line of sight asked
     public static final double ANGER_BLOCKS = 16;
@@ -39,6 +42,12 @@ public final class NetherGold {
     }
 
     // the box vanilla angers piglins in, around the player's own box
+    // an ore this try may go for: inside the radius sideways and within ORE_DY up or down of where it began
+    public static boolean oreInReach(int ox, int oy, int oz, int fx, int fy, int fz) {
+        double dx = ox - fx, dz = oz - fz;
+        return dx * dx + dz * dz <= ORE_BLOCKS * ORE_BLOCKS && Math.abs(oy - fy) <= ORE_DY;
+    }
+
     public static AABB angerBox(AABB player) {
         return player.inflate(ANGER_BLOCKS);
     }
@@ -82,5 +91,20 @@ public final class NetherGold {
     // the try is over when the clock says so, whatever the bag looks like
     public static boolean overTime(double secondsSinceStart) {
         return secondsSinceStart >= CAP_SECONDS;
+    }
+
+    // a latched off visit gets another go this long after it latched, so a wander or a dry anchor is not the end of it
+    public static final double RETRY_SECONDS = 60;
+    // tries a visit, the first one included
+    public static final int MAX_TRIES = 3;
+
+    // whether a latched off try may be re-armed: long enough ago, tries left, and ore the tracker knows about from here
+    public static boolean mayRetry(double secondsSinceOver, int triesUsed, boolean oreKnownHere) {
+        return secondsSinceOver >= RETRY_SECONDS && triesUsed < MAX_TRIES && oreKnownHere;
+    }
+
+    // a new player instance after a death: the visit's tries start over
+    public static boolean resetOnDeath(int deathsSeen, int deathsNow) {
+        return deathsNow != deathsSeen;
     }
 }
