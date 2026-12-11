@@ -8,6 +8,7 @@ import adris.altoclef.tasks.speedrun.gamer.BuildBlocks;
 import adris.altoclef.tasks.speedrun.gamer.CookGate;
 import adris.altoclef.tasks.speedrun.gamer.DiamondHunt;
 import adris.altoclef.tasks.speedrun.gamer.EarlyIronPick;
+import adris.altoclef.tasks.speedrun.gamer.FoodDry;
 import adris.altoclef.tasks.speedrun.gamer.FoodGate;
 import adris.altoclef.tasks.speedrun.gamer.FoodPlan;
 import adris.altoclef.tasks.speedrun.gamer.FurnacePlan;
@@ -15,12 +16,14 @@ import adris.altoclef.tasks.speedrun.gamer.FurnaceWatch;
 import adris.altoclef.tasks.speedrun.gamer.GamerContext;
 import adris.altoclef.tasks.speedrun.gamer.GamerFacts;
 import adris.altoclef.tasks.speedrun.gamer.GamerPhase;
+import adris.altoclef.tasks.speedrun.gamer.GoldHunt;
 import adris.altoclef.tasks.speedrun.gamer.IronActivity;
 import adris.altoclef.tasks.speedrun.gamer.IronActivity.Kind;
 import adris.altoclef.tasks.speedrun.gamer.KitNeed;
 import adris.altoclef.tasks.speedrun.gamer.KitPlanner;
 import adris.altoclef.tasks.speedrun.gamer.KitRunner;
 import adris.altoclef.tasks.speedrun.gamer.WoodBudget;
+import adris.altoclef.tasks.speedrun.gamer.WoolHunt;
 import adris.altoclef.tasks.speedrun.gamer.NeedEnd;
 import adris.altoclef.tasks.speedrun.gamer.Workbenches;
 import adris.altoclef.tasks.speedrun.gamer.WorkbenchRules;
@@ -35,10 +38,12 @@ import adris.altoclef.tasks.speedrun.gamer.SmeltSurface;
 import adris.altoclef.tasks.speedrun.gamer.Timeout;
 import adris.altoclef.tasks.resources.FoodHunt;
 import adris.altoclef.tasks.speedrun.gamer.config.GamerConfig;
+import adris.altoclef.tasks.speedrun.gamer.tasks.WearFromBag;
 import adris.altoclef.tasksystem.Task;
 import baritone.Baritone;
 import baritone.altoclef.SettingsOverrides;
 import baritone.api.Settings;
+import net.minecraft.world.entity.animal.sheep.Sheep;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.inventory.AbstractFurnaceMenu;
 import net.minecraft.world.item.Items;
@@ -85,6 +90,9 @@ public class IronPhase implements PhaseHandler {
     // FoodGate: a food top-up that started on the surface runs to the full amount, and the band the count was last in (-1 = unset)
     private boolean foodTopUp;
     private int foodBand = -1;
+    // when armor in the bag first held the furnace trip back, -1 = not holding it back
+    private long wearSince = -1;
+    private static final long WEAR_FIRST_TICKS = 20 * 15;
     // the food need led last tick (a screen that opens then is its own, FoodGate.cookBusy) and the soft top-up was called off
     // because the raw meat in the bag covers the hole (FoodPlan.covered), the second only so it is announced once
     private boolean foodLed;
@@ -98,6 +106,12 @@ public class IronPhase implements PhaseHandler {
     private List<KitNeed> tickNeeds;
     private boolean dug;
     private double huntAge = -1;
+    // the same two for the raw gold dig (GoldHunt)
+    private boolean goldDug;
+    private double goldAge = -1;
+    // and the sheep chase (WoolHunt)
+    private boolean woolChased;
+    private double woolAge = -1;
 
     @Override
     public GamerPhase phase() {
@@ -155,6 +169,11 @@ public class IronPhase implements PhaseHandler {
     }
 
     @Override
+    public void onRespawn() {
+        furnaces.respawned();
+    }
+
+    @Override
     public void onEnter(AltoClef mod, GamerContext ctx) {
         runner.reset();
         BuildBlocks.newEntry(ctx.state());
@@ -180,6 +199,8 @@ public class IronPhase implements PhaseHandler {
         tickNeeds = null;
         dug = false;
         huntAge = -1;
+        goldDug = false;
+        goldAge = -1;
         var async = Baritone.settings().altoAsyncSmelting;
         if (!SettingsOverrides.isHeld(async)) {
             userAsync = async.value;
@@ -211,7 +232,7 @@ public class IronPhase implements PhaseHandler {
                     ctx.facts().pickScan()));
         }
         // the food task is another tree entirely, this is how it learns that a sheep is worth more shorn than eaten
-        FoodHunt.setWoolWanted(KitPlanner.woolShortfall(ctx.facts(), ctx.cfg().end.beds) > 0);
+        FoodHunt.setWoolWanted(!ctx.facts().woolHuntGaveUp() && KitPlanner.woolShortfall(ctx.facts(), KitPlanner.bedGoal(ctx.facts(), ctx.cfg().end.beds)) > 0);
         boolean on = Baritone.settings().altoIronArbiter.value;
         if (arbiterOn == null || on != arbiterOn) {
             arbiter.reset();
@@ -222,13 +243,15 @@ public class IronPhase implements PhaseHandler {
         }
         tickNeeds = null;
         dug = false;
+        goldDug = false;
+        woolChased = false;
         Task task = on ? arbiterTick(mod, ctx) : oldTick(mod, ctx);
-        huntClock(ctx);
+        huntClock(mod, ctx);
         return task;
     }
 
     // the diamond dig's clock (DiamondHunt), only on ticks the kit runner ran it. out of time: the need is gone for the rest of the run
-    private void huntClock(GamerContext ctx) {
+    private void huntClock(AltoClef mod, GamerContext ctx) {
         DiamondHunt.Step step = DiamondHunt.tick(ctx.state(), huntAge, dug, tickNeeds, ctx.secondsInPhase(),
                 ctx.cfg().overworld.diamondPickMinutes, ctx.cfg().budgets.iron);
         huntAge = step.lastAge();
@@ -236,6 +259,22 @@ public class IronPhase implements PhaseHandler {
             ctx.log("no diamonds in time, going with the iron pick");
             ctx.save();
         }
+        DiamondHunt.Step gold = GoldHunt.tick(ctx.state(), goldAge, goldDug, ctx.secondsInPhase(), ctx.cfg().overworld.goldHuntMinutes);
+        goldAge = gold.lastAge();
+        if (gold.gaveUp()) {
+            ctx.save();
+        }
+        DiamondHunt.Step wool = WoolHunt.tick(ctx.state(), woolAge, woolChased && !woolSheepInView(mod), ctx.secondsInPhase(), ctx.cfg().overworld.woolHuntMinutes);
+        woolAge = wool.lastAge();
+        if (wool.gaveUp()) {
+            ctx.log("no sheep around, moving on without the wool. the end prep gets the beds later");
+            ctx.save();
+        }
+    }
+
+    // same sheep CollectWoolTask would go for: lambs and shorn ones are just scenery
+    private static boolean woolSheepInView(AltoClef mod) {
+        return mod.getEntityTracker().entityFound(e -> e instanceof Sheep sheep && !sheep.isSheared() && !sheep.isBaby(), Sheep.class);
     }
 
     // the tick's list without the stock-ups SmeltFiller tacks on the end: an optional log or wool top-up behind the dig is not a
@@ -248,10 +287,36 @@ public class IronPhase implements PhaseHandler {
     private Task runKit(GamerContext ctx, List<KitNeed> needs) {
         Task task = runner.run(ctx, needs);
         dug = task != null && DiamondHunt.digging(runner.current());
+        goldDug = task != null && GoldHunt.digging(runner.current());
+        woolChased = task != null && WoolHunt.chasing(runner.current());
         return task;
     }
 
     // ---- the arbiter path (altoIronArbiter): IronActivity picks, this asks the one job it picked
+
+    // armor sitting in the bag beats starting a furnace trip, see IronActivity.wearFirst. the same toEquip and held test the
+    // runner's equip uses, so there is no second gold rule in here
+    private boolean wearFirst(AltoClef mod, GamerContext ctx, List<KitNeed> needs) {
+        boolean wanted = needs.stream().anyMatch(n -> KitNeed.EQUIP_ARMOR.equals(n.catalogueName()));
+        if (!wanted) {
+            wearSince = -1;
+            return false;
+        }
+        boolean held = !WearFromBag.held(mod, KitPlanner.toEquip(ctx.facts(), ctx.cfg().overworld)).isEmpty();
+        double r = IronActivity.WEAR_HOSTILE_RADIUS;
+        boolean close = mod.getEntityTracker().getHostiles().stream()
+                .anyMatch(e -> e.distanceToSqr(mod.getPlayer()) <= r * r);
+        if (!held) {
+            wearSince = -1;
+            return false;
+        }
+        // a piece the equip can't put on (a bound one on the body) must not hold the furnace off for good
+        long now = ctx.facts().gameTime();
+        if (wearSince < 0) {
+            wearSince = now;
+        }
+        return IronActivity.wearFirst(true, now - wearSince < WEAR_FIRST_TICKS, close);
+    }
 
     private Task arbiterTick(AltoClef mod, GamerContext ctx) {
         GamerFacts f = ctx.facts();
@@ -279,9 +344,9 @@ public class IronPhase implements PhaseHandler {
             // same moment the old cooking tick built: a new head is the boundary, the early pick cuts the mining need short
             boolean boundary = head == null || !head.equals(kitHead);
             moment = moment(mod, ctx, needs, head, boundary, schedule);
-            plan = furnaces.plan(ctx, moment);
+            plan = furnaces.plan(mod, ctx, moment);
             if (ctx.food().held() < ctx.food().floor()) {
-                plan = FurnacePlan.foodFirst(plan);
+                plan = FurnacePlan.foodFirst(plan, FurnaceWatch.banned(mod));
             }
             furnaces.mayCookHere(SmeltSurface.shallow(SmeltSurface.depthBelowSky(mod))
                     || SmeltSurface.nextWorkDown(head, f.count(Items.RAW_IRON), f.count(Items.IRON_INGOT), f.pendingOutput(Items.IRON_INGOT)));
@@ -294,9 +359,10 @@ public class IronPhase implements PhaseHandler {
             tripJob = plan.pick().job();
         }
         boolean atScreen = mod.getPlayer().containerMenu instanceof AbstractFurnaceMenu;
-        boolean starving = !atScreen && ctx.food().starving(tripJob);
+        // a dry spell is not starving: nothing to hunt for minutes, so the pick keeps swinging (FoodDry)
+        boolean starving = !atScreen && ctx.food().starving(tripJob) && !FoodDry.defers(ctx.facts().foodDryLatched(), ctx.facts().preyNear());
         IronActivity.Scene scene = new IronActivity.Scene(jobs, plan != null && plan.standingBy(), head != null, support.loots(),
-                support.golemFighting(), starving);
+                support.golemFighting(), starving, wearFirst(mod, ctx, needs));
         support.beginTick(mod, ctx);
         furnaceAsked = false;
         Kind before = arbiter.current();
@@ -424,7 +490,7 @@ public class IronPhase implements PhaseHandler {
         }
         // a pack-up or a stand-by ended earlier this tick: its visit changed the jobs, so the plan is made again (trip() only
         // re-plans for a trip that ends inside its own call)
-        FurnacePlan.Plan fresh = furnaceAsked ? furnaces.plan(ctx, moment) : plan;
+        FurnacePlan.Plan fresh = furnaceAsked ? furnaces.plan(mod, ctx, moment) : plan;
         furnaceAsked = true;
         Task trip = furnaces.trip(mod, ctx, fresh, moment);
         if (trip == null) {
@@ -553,7 +619,7 @@ public class IronPhase implements PhaseHandler {
         // not in the middle of a cook's load either, that is a few seconds and the pick can wait for them
         boolean boundary = head == null || !head.equals(committed);
         FurnacePlan.Moment moment = moment(mod, ctx, runnable, head, boundary, schedule);
-        FurnacePlan.Plan plan = furnaces.plan(ctx, moment);
+        FurnacePlan.Plan plan = furnaces.plan(mod, ctx, moment);
         Task side = plan.standingBy() ? support.tickStandBy(mod, ctx, runnable) : support.tick(mod, ctx, runnable);
         if (side != null) {
             hudState = support.hud();
@@ -613,7 +679,7 @@ public class IronPhase implements PhaseHandler {
         boolean extraFood = stockUp && !FoodGate.refillHead(needs, ctx.food());
         return new FurnacePlan.Moment(head != null, boundary, done,
                 job -> (pick && "iron_ingot".equals(job.output)) || FurnacePlan.feeds(head, job, hungry, extraFood), stockUp, true,
-                FurnaceWatch.where(mod), doing(head), farTrip(mod, head));
+                FurnaceWatch.where(mod), doing(head), farTrip(mod, head), pick);
     }
 
     // the head need is a long walk from where the furnaces are (we stand next to them when this matters). only asked for the need
@@ -654,13 +720,21 @@ public class IronPhase implements PhaseHandler {
         if (f.furnaceJobs().isEmpty() || !surface.aboutToClimb(mod, ctx, head, next)) {
             return null;
         }
+        // end a finished visit before picking, it can remove the job the pick would name
+        Task running = furnaces.active(mod, ctx);
+        if (running != null) {
+            return running;
+        }
         Vec3 me = mod.getPlayer().position();
-        RunState.FurnaceJob job = PackUp.pick(f.furnaceJobs(), packed, j -> jobDepth(mod, j), j -> PackUp.walk(j, me.x, me.y, me.z));
+        RunState.FurnaceJob job = PackUp.pick(f.furnaceJobs(), packed, j -> jobDepth(mod, j), j -> PackUp.walk(j, me.x, me.y, me.z), FurnaceWatch.banned(mod));
         if (job == null) {
             return null;
         }
-        packed.add(job.pos);
-        return furnaces.leave(mod, ctx, job, FurnacePlan.Leaving.AREA, jobDepth(mod, job));
+        Task trip = furnaces.leave(mod, ctx, job, FurnacePlan.Leaving.AREA, jobDepth(mod, job));
+        if (trip != null) {
+            packed.add(job.pos);
+        }
+        return trip;
     }
 
     // blocks between the job's furnace and the open sky over it (over us, when its chunk is not loaded)
@@ -748,8 +822,10 @@ public class IronPhase implements PhaseHandler {
         if (foodTopUp && !wasTopUp) {
             Debug.logInternal("food: topping up from " + held + " to " + food.refillStop() + " now that it is cheap");
         }
-        foodLed = lead;
-        return lead ? needs : FoodGate.without(needs, at);
+        // nextTopUp only heard the real answer: a kept lead starting the soft latch would march a mine off to refillStop
+        boolean keep = lead || food.keepsLead(foodLed, CookGate.rawGap(ctx.facts()));
+        foodLed = keep;
+        return keep ? needs : FoodGate.without(needs, at);
     }
 
     // iron is the one phase where "mostly done" is fine: with the pickaxe, a light and two buckets the portal can be
@@ -761,6 +837,9 @@ public class IronPhase implements PhaseHandler {
         }
         // skipping with iron still in a furnace is fine: PORTAL takes a last look before it leaves the overworld (TAKE_ALL on
         // every job that is left, see PortalPhase.tick), so nothing gets stranded
-        return KitPlanner.essentialsMet(ctx.facts(), ctx.cfg().overworld) ? Timeout.SKIP : Timeout.STUCK;
+        if (!KitPlanner.essentialsMet(ctx.facts(), ctx.cfg().overworld)) return Timeout.STUCK;
+        // the armor is not an essential, so a skip can send us to the fortress in leather. say how much we left with
+        Debug.logInternal("iron: out of time with the essentials in hand, skipping at " + ctx.facts().armorPoints() + " armor");
+        return Timeout.SKIP;
     }
 }

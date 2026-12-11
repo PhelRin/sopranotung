@@ -2,6 +2,7 @@ package adris.altoclef.util.helpers;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 import adris.altoclef.util.helpers.CombatCommit.Event;
@@ -78,6 +79,50 @@ public class CombatCommitCrowdTest {
         assertTrue(CombatCommit.crowded(20, List.of(skeleton(1, 6, 3), skeleton(2, 5, 3), skeleton(3, 4, 3)), false));
     }
 
+    // a won cube fight shatters into tiny ones. those are a swing each, not a reason to run from the fight we just won
+    @Test
+    public void tinyCubesAreNotPartOfACrowd() {
+        Foe tiny1 = new Foe(1, 1, false, false, 3).withSplit("magma_cube", false, 0, 64, 0);
+        Foe tiny2 = new Foe(2, 1.5, false, false, 3).withSplit("magma_cube", false, 0, 64, 0);
+        Foe tiny3 = new Foe(3, 2, false, false, 3).withSplit("slime", false, 0, 64, 0);
+        assertFalse(CombatCommit.crowded(20, List.of(tiny1, tiny2, tiny3), false));
+        assertFalse(CombatCommit.crowded(20, List.of(tiny1, tiny2, zombie(4, 1, 3)), false));
+        // cubes that still split count like anything else
+        Foe big = new Foe(5, 1, false, false, 3).withSplit("magma_cube", true, 0, 64, 0);
+        assertTrue(CombatCommit.crowded(20, List.of(big, zombie(4, 1, 3), zombie(6, 2, 3)), false));
+        assertTrue(CombatCommit.crowded(20, List.of(big, tiny1, zombie(4, 1, 3), zombie(6, 2, 3)), false));
+    }
+
+    // low on hp a size 1 cube is still one swing, not a run along the rim it would knock us off
+    @Test
+    public void aTinyCubeIsNoLowHpRun() {
+        Foe tiny = new Foe(1, 2, false, false, 3).withSplit("magma_cube", false, 0, 64, 0);
+        CombatCommit.Trigger low = CombatCommit.trigger(7f, List.of(tiny), false);
+        assertTrue(low == null || low.why() != Why.LOW_HP);
+        Foe big = new Foe(1, 2, false, false, 3).withSplit("magma_cube", true, 0, 64, 0);
+        assertEquals(Why.LOW_HP, CombatCommit.trigger(7f, List.of(big), false).why());
+    }
+
+    // and a fight on one doesn't bail into a LOW_HP run the tick after it started, low as we are
+    @Test
+    public void aLowHpFightOnATinyCubeStaysAFight() {
+        Foe tiny = new Foe(7, 1.5, false, false, 0).withSplit("magma_cube", false, 0, 64, 0);
+        CombatCommit c = new CombatCommit();
+        assertEquals(Event.FIGHT_START, c.step(tick(NOW, 20, tiny, tiny)));
+        for (long now = NOW + 1; now < NOW + 40; now++) {
+            assertNotEquals(Event.FIGHT_TO_RUN, c.step(tick(now, 7, tiny, tiny)));
+            assertEquals(Mode.FIGHT, c.mode());
+        }
+        // a cube that still splits is the old low hp run
+        Foe big = new Foe(8, 1.5, false, false, 0).withSplit("magma_cube", true, 0, 64, 0);
+        CombatCommit d = new CombatCommit();
+        assertEquals(Event.FIGHT_START, d.step(tick(NOW, 20, big, big)));
+        Event bail = Event.NONE;
+        for (long now = NOW + 1; now < NOW + 40 && bail != Event.FIGHT_TO_RUN; now++) bail = d.step(tick(now, 7, big, big));
+        assertEquals(Event.FIGHT_TO_RUN, bail);
+        assertEquals(Why.LOW_HP, d.why());
+    }
+
     @Test
     public void creepersAreNotPartOfACrowd() {
         assertFalse(CombatCommit.crowded(20, List.of(zombie(1, 1, NEVER), zombie(2, 2, NEVER), creeper(3, 1)), false));
@@ -99,20 +144,22 @@ public class CombatCommitCrowdTest {
     }
 
     @Test
-    public void twoAttackersWhileHurtAreACrowd() {
+    public void twoAttackersWhileHurtStayInTheFight() {
         CombatCommit c = new CombatCommit();
         // (starts hurt: a 7.5 drop out of 20 would be read as a big hit and bail on the low hp line before the crowd rule)
         assertEquals(Event.FIGHT_START, c.step(tick(NOW, 12.5f, zombie(7, 2, 0), zombie(7, 2, 0))));
         Foe target = zombie(7, 2, 5);
         assertEquals(Event.NONE, c.step(tick(NOW + 5, 12.5f, target, target, zombie(8, 2.5, 5))));
-        assertEquals(Event.FIGHT_TO_RUN, c.step(tick(NOW + 6, 12f, target, target, zombie(8, 2.5, 6))));
-        assertEquals(Why.CROWD, c.why());
+        // two is a fight, hurt or not: only three on us is a crowd
+        assertEquals(Event.NONE, c.step(tick(NOW + 6, 12f, target, target, zombie(8, 2.5, 6))));
+        assertEquals(Mode.FIGHT, c.mode());
+        assertEquals(Why.HIT, c.why());
     }
 
     @Test
-    public void twoAttackersAtTenHpRunFromTheStart() {
+    public void threeAttackersAtTenHpRunFromTheStart() {
         CombatCommit c = new CombatCommit();
-        assertEquals(Event.RUN_START, c.step(tick(NOW, 10, null, skeleton(1, 5, 2), skeleton(2, 4, 2))));
+        assertEquals(Event.RUN_START, c.step(tick(NOW, 10, null, skeleton(1, 5, 2), skeleton(2, 4, 2), skeleton(4, 6, 2))));
         assertEquals(Why.CROWD, c.why());
     }
 
@@ -131,20 +178,17 @@ public class CombatCommitCrowdTest {
     }
 
     @Test
-    public void aRunThatIsStillSwarmedAtTheCapTurnsAroundAfterOneMoreWindow() {
-        // the crowd follows us for the whole run, so it cannot flee forever: two cap windows, then the boxed in fight
+    public void aRunThatIsStillSwarmedAtTheCapTurnsAroundAndFights() {
+        // the crowd follows us for the whole run, so it cannot flee forever: one cap window (25 s), then the boxed in fight
         CombatCommit c = new CombatCommit();
         assertEquals(Event.RUN_START, c.step(tick(NOW, 20, null, zombie(1, 2, NEVER), zombie(2, 2.5, NEVER), zombie(3, 2.8, NEVER))));
         Event seen = Event.NONE;
-        long first = -1;
-        long second = -1;
-        for (long now = NOW + 1; now <= NOW + 2 * CombatCommit.RUN_CAP + 5 && c.mode() == Mode.RUN; now++) {
+        long turned = -1;
+        for (long now = NOW + 1; now <= NOW + CombatCommit.RUN_CAP + 5 && c.mode() == Mode.RUN; now++) {
             seen = c.step(tick(now, 20, now * 0.5, true, null, zombie(1, 2, NEVER), zombie(2, 2.5, NEVER), zombie(3, 2.8, NEVER)));
-            if (seen == Event.RUN_EXTENDED) first = now;
-            if (seen == Event.RUN_CHASED_FIGHT) second = now;
+            if (seen == Event.RUN_CHASED_FIGHT) turned = now;
         }
-        assertEquals(NOW + CombatCommit.RUN_CAP, first);
-        assertEquals(NOW + 2 * CombatCommit.RUN_CAP, second);
+        assertEquals(NOW + CombatCommit.RUN_CAP, turned);
         assertEquals(Mode.FIGHT, c.mode());
         assertTrue(c.cornered());
     }
@@ -260,33 +304,80 @@ public class CombatCommitCrowdTest {
         return seen;
     }
 
+    // the same run, but the zombie in contact lands two hits after the grace: the second one is the turn
+    private static final long FIRST_HIT = NOW + CombatCommit.RUN_HIT_GRACE + 1;
+    private static final long SECOND_HIT = FIRST_HIT + 12;
+
+    private static Event hitRun(CombatCommit c, long from, long to, float hp) {
+        Event seen = Event.NONE;
+        for (long now = from; now <= to; now++) {
+            long last = now >= SECOND_HIT ? SECOND_HIT : now >= FIRST_HIT ? FIRST_HIT : NOW;
+            seen = c.step(tick(now, hp, (now - NOW) * 0.3, true, null, zombie(1, 2, now - last)));
+            if (seen != Event.NONE) return seen;
+        }
+        return seen;
+    }
+
+    // three in contact at 10 hp: a crowd run, above the flee line, which is where being hit turns the run round
+    private static Tick crowdStart() {
+        return tick(NOW, 10, null, zombie(1, 2, NEVER), zombie(2, 2.4, NEVER), zombie(3, 2.8, NEVER));
+    }
+
     @Test
-    public void armedAndBittenForASecondWhileMovingTurnsToFight() {
+    public void hurtAndHitTwiceTheRunKeepsGoing() {
         CombatCommit c = new CombatCommit();
         assertEquals(Event.RUN_START, c.step(tick(NOW, 8, null, zombie(1, 5, NEVER))));
-        // first bite after the run began is on NOW + 1, the clock starts there and a second later it is a fight
-        assertEquals(Event.NONE, bittenRun(c, true, NOW + 1, NOW + CombatCommit.BITTEN_TICKS, 8));
-        assertEquals(Event.RUN_CHASED_FIGHT, c.step(tick(NOW + 1 + CombatCommit.BITTEN_TICKS, 8, 7, true, null,
-                zombie(1, 2, CombatCommit.BITTEN_TICKS))));
+        assertEquals(Event.NONE, hitRun(c, NOW + 1, SECOND_HIT + 50, 8));
+        assertEquals(Mode.RUN, c.mode());
+    }
+
+    @Test
+    public void armedAndHitTwiceAfterTheGraceWhileMovingTurnsToFight() {
+        CombatCommit c = new CombatCommit();
+        assertEquals(Event.RUN_START, c.step(crowdStart()));
+        assertEquals(Event.NONE, hitRun(c, NOW + 1, SECOND_HIT - 1, 10));
+        assertEquals(Event.RUN_CHASED_FIGHT, hitRun(c, SECOND_HIT, SECOND_HIT, 10));
         assertEquals(Mode.FIGHT, c.mode());
         assertEquals(Why.CHASED, c.why());
         assertEquals(1, c.targetId());
     }
 
     @Test
-    public void theFightWeTurnedForCannotFlipBackToARunNextTick() {
+    public void oneZombieInContactWithOneHitIsNotARunThatIsFailing() {
+        // contact for a long time is not the turn any more, only hits are: the one bite that started the run does not count
         CombatCommit c = new CombatCommit();
-        c.step(tick(NOW, 8, null, zombie(1, 5, NEVER)));
-        assertEquals(Event.RUN_CHASED_FIGHT, bittenRun(c, true, NOW + 1, NOW + 100, 8));
-        // at hp 5 with the zombie on us and a second one joining, still the same fight: it holds until the target is dead
-        // (the turn was at NOW + 21, so this starts on the very next tick)
-        long start = NOW + 22;
-        for (long now = start; now < start + 300; now++) {
-            Foe target = zombie(1, 2, 1);
-            assertEquals("tick " + now, Event.NONE, c.step(tick(now, 5, target, target, zombie(2, 2.5, 1))));
+        assertEquals(Event.RUN_START, c.step(tick(NOW, 8, null, zombie(1, 5, NEVER))));
+        assertEquals(Event.NONE, bittenRun(c, true, NOW + 1, NOW + 100, 8));
+        assertEquals(Mode.RUN, c.mode());
+    }
+
+    @Test
+    public void theFightWeTurnedForBailsOnceAndTheNextTurnHolds() {
+        CombatCommit c = new CombatCommit();
+        c.step(crowdStart());
+        assertEquals(Event.RUN_CHASED_FIGHT, hitRun(c, NOW + 1, NOW + 100, 10));
+        // the crowd is still on us: the latch breaks once and it is a run (the turn was on the second hit, so this starts on
+        // the very next tick)
+        long start = SECOND_HIT + 1;
+        Foe target = zombie(1, 2, 1);
+        assertEquals(Event.FIGHT_TO_RUN, c.step(tick(start, 10, target, target, zombie(2, 2.5, 1), zombie(3, 2.8, 1))));
+        assertEquals(Mode.RUN, c.mode());
+        assertEquals(Why.CROWD, c.why());
+        // and it gets bitten through again: the second turn is final, the crowd gets no more bails
+        long first = start + CombatCommit.RUN_HIT_GRACE + 2;
+        long second = first + 12;
+        Event seen = Event.NONE;
+        for (long now = start + 1; now <= second && seen == Event.NONE; now++) {
+            long last = now >= second ? second : now >= first ? first : start;
+            seen = c.step(tick(now, 10, (now - NOW) * 0.3, true, null, zombie(1, 2, now - last), zombie(2, 2.5, NEVER), zombie(3, 2.8, NEVER)));
+        }
+        assertEquals(Event.RUN_CHASED_FIGHT, seen);
+        for (long now = second + 1; now < second + 300; now++) {
+            Foe again = zombie(1, 2, 1);
+            assertEquals("tick " + now, Event.NONE, c.step(tick(now, 10, again, again, zombie(2, 2.5, 1), zombie(3, 2.8, 1))));
         }
         assertEquals(Mode.FIGHT, c.mode());
-        assertEquals(Event.FIGHT_NEXT, c.step(tick(start + 300, 5, null, zombie(2, 2.5, 1))));
+        assertEquals(Event.FIGHT_NEXT, c.step(tick(second + 300, 10, null, zombie(2, 2.5, 1), zombie(3, 2.8, 1))));
     }
 
     @Test
@@ -333,14 +424,14 @@ public class CombatCommitCrowdTest {
     @Test
     public void hurtByShootersThenCaughtByAFastBiterWhileRunning() {
         CombatCommit c = new CombatCommit();
-        // two shooters have hit us and we are down to 10: that is a crowd while hurt, a run from the first tick
-        assertEquals(Event.RUN_START, c.step(tick(NOW, 10, null, skeleton(1, 5, 2), skeleton(2, 4, 2))));
+        // three shooters have hit us and we are down to 10: a crowd, a run from the first tick
+        assertEquals(Event.RUN_START, c.step(tick(NOW, 10, null, skeleton(1, 5, 2), skeleton(2, 4, 2), skeleton(4, 6, 2))));
         assertEquals(Why.CROWD, c.why());
         // something that keeps pace catches up, hits us, and stays on us
         Event seen = Event.NONE;
         for (long now = NOW + 1; now < NOW + 100 && seen == Event.NONE; now++) {
             Foe spider = zombie(3, 2, 0);
-            seen = c.step(tick(now, 7, (now - NOW) * 0.3, true, null, spider, skeleton(1, 12, NEVER)));
+            seen = c.step(tick(now, 10, (now - NOW) * 0.3, true, null, spider, skeleton(1, 12, NEVER)));
         }
         assertEquals(Event.RUN_CHASED_FIGHT, seen);
         assertEquals(3, c.targetId());

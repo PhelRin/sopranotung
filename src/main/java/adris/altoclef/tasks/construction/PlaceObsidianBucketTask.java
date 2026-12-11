@@ -1,19 +1,23 @@
 package adris.altoclef.tasks.construction;
 
 import adris.altoclef.AltoClef;
+import adris.altoclef.tasks.resources.CollectBucketLiquidTask;
 import adris.altoclef.Debug;
 import adris.altoclef.TaskCatalogue;
 import adris.altoclef.tasks.InteractWithBlockTask;
 import adris.altoclef.tasks.movement.GetToBlockTask;
 import adris.altoclef.tasks.movement.TimeoutWanderTask;
+import adris.altoclef.tasks.speedrun.gamer.portal.LavaHunt;
 import adris.altoclef.tasksystem.Task;
-import adris.altoclef.trackers.BlockTracker;
 import adris.altoclef.ui.HudText;
 import adris.altoclef.util.ItemTarget;
 import adris.altoclef.util.helpers.BucketPour;
+import adris.altoclef.util.helpers.GameClock;
 import adris.altoclef.util.helpers.LookHelper;
+import adris.altoclef.util.helpers.PhantomScoops;
 import adris.altoclef.util.helpers.WorldHelper;
 import adris.altoclef.util.progresscheck.MovementProgressChecker;
+import baritone.api.utils.Dimension;
 import baritone.api.utils.Rotation;
 import baritone.api.utils.input.Input;
 import net.minecraft.client.Minecraft;
@@ -88,8 +92,23 @@ public class PlaceObsidianBucketTask extends Task {
     // cleaning up our loose lava: since when, and how many sources were left the last time it got better
     private int _cleanSince = Integer.MIN_VALUE;
     private int _cleanSources = Integer.MAX_VALUE;
+    // lava buckets in the bag the last tick we handed out the click, and the tick the click went out while we wait to
+    // see one leave (MIN_VALUE when none is pending)
+    private int _lavaBefore;
+    private int _pendingAt = Integer.MIN_VALUE;
+    // pours that really spent a bucket and left the cell dry, and clicks that spent nothing. a lava cell wipes the duds, the failed pours are a cap per cell
+    private int _failedPours;
+    private int _dudClicks;
+    // PhantomScoops' count when we last looked. a phantom bucket poured nothing, so the misses since are not the cell's
+    private int _phantomSeen = PhantomScoops.epoch();
     // the ban on this cell is out, the parent moves the frame
     private boolean _dropped;
+    private Task _fetch;
+    // the lava fetch stays on the surface band (LavaHunt) until it has been looking this long. lava 60 blocks down is a mob cave
+    // and the bot walked into one for a bucket. when the band really has none, any depth is the last resort
+    private static final int BAND_ONLY_TICKS = 20 * 60;
+    private int _bandSince = Integer.MIN_VALUE;
+    private int _bandPy;
 
     public PlaceObsidianBucketTask(BlockPos pos) {
         this(pos, List.of());
@@ -152,6 +171,9 @@ public class PlaceObsidianBucketTask extends Task {
      */
     @Override
     protected Task onTick(AltoClef mod) {
+        _bandPy = mod.getPlayer().blockPosition().getY();
+        // a bucket in hand ends the hunt, the next fetch gets the band again
+        if (mod.getItemStorage().hasItem(Items.LAVA_BUCKET)) _bandSince = Integer.MIN_VALUE;
         _backUpThisTick = false;
         _stillCountedThisTick = false;
         Task next = castTick(mod);
@@ -167,12 +189,38 @@ public class PlaceObsidianBucketTask extends Task {
         return next;
     }
 
+    // the collect is told to leave these alone, or it scoops back the pour we just made
+    public boolean scoopOff(BlockPos cell) {
+        return CastLava.scoopOff(cell, _pos, _footprint, _earlierCells);
+    }
+
+    // the cast's own lava fetch, same rule as the parent's: not the cells we are casting in
+    private Task ownFetch() {
+        if (_bandSince == Integer.MIN_VALUE) _bandSince = WorldHelper.getTicks();
+        if (_fetch == null) {
+            _fetch = new CollectBucketLiquidTask.CollectLavaBucketTask(1).leaveAlone(p -> scoopOff(p) || offBand(p));
+        }
+        return _fetch;
+    }
+
+    // the parent's own early fetch starts the clock too, it is the same hunt
+    public void startBandClock(AltoClef mod) {
+        _bandPy = mod.getPlayer().blockPosition().getY();
+        if (_bandSince == Integer.MIN_VALUE) _bandSince = WorldHelper.getTicks();
+    }
+
+    // overworld only, the nether has lava everywhere and no band to speak of
+    public boolean offBand(BlockPos p) {
+        return _bandSince != Integer.MIN_VALUE && GameClock.since(_bandSince, WorldHelper.getTicks()) < BAND_ONLY_TICKS
+                && WorldHelper.getCurrentDimension() == Dimension.OVERWORLD && !LavaHunt.inBand(p.getY(), _bandPy);
+    }
+
     // our lava just went out, or some of it is loose around the cast. either way it's ours to sort out, and a parent
     // that goes off for a fresh bucket now walks away from it
     public boolean ownsTheLava(AltoClef mod) {
         // the parent asks before we tick, so last tick's click hasn't been read yet
-        watchLavaClick();
-        if (CastLava.inFlight(_lavaClickAt, WorldHelper.getTicks())) {
+        watchLavaClick(mod);
+        if (_pendingAt != Integer.MIN_VALUE || CastLava.inFlight(_lavaClickAt, WorldHelper.getTicks())) {
             return true;
         }
         if (!castFrameBuilt(mod)) {
@@ -190,14 +238,14 @@ public class PlaceObsidianBucketTask extends Task {
 
     private Task castTick(AltoClef mod) {
         watchLavaCell(mod);
-        watchLavaClick();
+        watchLavaClick(mod);
         // Reset progress if pathing
         if (mod.getClientBaritone().getPathingBehavior().isPathing()) {
             _progressChecker.reset();
         }
 
         // Clear leftover water
-        if (mod.getBlockTracker().blockIsValid(_pos, Blocks.OBSIDIAN) && mod.getBlockTracker().blockIsValid(_pos.above(), Blocks.WATER)) {
+        if (isObsidian(mod) && isWater(mod, _pos.above())) {
             return new ClearLiquidTask(_pos.above());
         }
 
@@ -225,6 +273,12 @@ public class PlaceObsidianBucketTask extends Task {
                 return clean;
             }
         }
+        // a click went out and the bag hasn't said whether the bucket left it. a pour we can't confirm isn't one
+        if (_pendingAt != Integer.MIN_VALUE) {
+            setDebugState("Waiting to see the lava bucket leave");
+            _progressChecker.reset();
+            return null;
+        }
         // the lava click just went out and nothing shows yet. the bag says no lava bucket, which is the pour working, not
         // a reason to go to the lake for another
         if (CastLava.inFlight(_lavaClickAt, WorldHelper.getTicks())) {
@@ -234,6 +288,23 @@ public class PlaceObsidianBucketTask extends Task {
                 return null;
             }
             _lavaClickAt = Integer.MIN_VALUE;
+            _dudClicks = 0;
+        } else if (_lavaClickAt != Integer.MIN_VALUE) {
+            // the window is over. a bucket went and the cell is dry: the lava landed somewhere that isn't ours to know
+            _lavaClickAt = Integer.MIN_VALUE;
+            if (CastLava.pourFailed(lavaCell(mod), isObsidian(mod))) {
+                _failedPours++;
+            } else {
+                _dudClicks = 0;
+            }
+        }
+        if (_phantomSeen != PhantomScoops.epoch()) {
+            _phantomSeen = PhantomScoops.epoch();
+            _failedPours = 0;
+            _dudClicks = 0;
+        }
+        if (CastLava.spoiled(_failedPours, _dudClicks)) {
+            return dropOrigin(mod, "the lava never lands in the cell");
         }
 
         // Make sure we have a water bucket
@@ -253,10 +324,10 @@ public class PlaceObsidianBucketTask extends Task {
 
         // Make sure we have a lava bucket
         if (!mod.getItemStorage().hasItem(Items.LAVA_BUCKET)) {
-            // The only excuse is that we have lava at our position.
-            if (!mod.getBlockTracker().blockIsValid(_pos, Blocks.LAVA)) {
+            // The only excuse is that we have lava at our position. the world, the tracker's cache can be stale
+            if (mod.getWorld().getBlockState(_pos).getBlock() != Blocks.LAVA) {
                 _progressChecker.reset();
-                return TaskCatalogue.getItemTask(Items.LAVA_BUCKET, 1);
+                return ownFetch();
             }
         }
 
@@ -339,6 +410,13 @@ public class PlaceObsidianBucketTask extends Task {
                 setDebugState("Holding the lava pour: settling down");
                 return null;
             }
+            // never click empty handed, the parent fetches the bucket first
+            if (!mod.getItemStorage().hasItem(Items.LAVA_BUCKET)) {
+                letGoOfTheClick(mod);
+                _progressChecker.reset();
+                return ownFetch();
+            }
+            _lavaBefore = mod.getItemStorage().getItemCount(Items.LAVA_BUCKET);
             _heldFor = null;
             _pouring = true;
             if (_lavaClick == null) {
@@ -391,7 +469,7 @@ public class PlaceObsidianBucketTask extends Task {
             }
             if (!_ruinSaid) {
                 _ruinSaid = true;
-                Debug.logMessage("cast ruined: " + BuiltInRegistries.BLOCK.getKey(mod.getWorld().getBlockState(cells[i]).getBlock()).getPath()
+                Debug.logInternal("cast ruined: " + BuiltInRegistries.BLOCK.getKey(mod.getWorld().getBlockState(cells[i]).getBlock()).getPath()
                         + " at " + cells[i].toShortString() + " where the " + roles[i] + " cell goes, moving the frame");
                 mod.getClientBaritone().getPathingBehavior().forceCancel();
                 // the parent drops its origin when the frame cell is unreachable, and the pool task gives up on it the same way
@@ -470,11 +548,22 @@ public class PlaceObsidianBucketTask extends Task {
     }
 
     // the child ticked after us last tick, so what it says now is what it did then
-    private void watchLavaClick() {
+    private void watchLavaClick(AltoClef mod) {
         if (_lavaClick != null && _lavaClick.getClickStatus() == InteractWithBlockTask.ClickResponse.CLICK_ATTEMPTED) {
-            _lavaClickAt = WorldHelper.getTicks();
+            _pendingAt = WorldHelper.getTicks();
             _lavaClick = null;
             _pouring = false;
+        }
+        if (_pendingAt == Integer.MIN_VALUE) {
+            return;
+        }
+        // only a bucket that left the bag starts the in flight clock, a click with a pickaxe in hand is not a pour
+        if (CastLava.spent(_lavaBefore, mod.getItemStorage().getItemCount(Items.LAVA_BUCKET))) {
+            _lavaClickAt = _pendingAt;
+            _pendingAt = Integer.MIN_VALUE;
+        } else if (WorldHelper.getTicks() - _pendingAt > CastLava.PENDING_TICKS) {
+            _pendingAt = Integer.MIN_VALUE;
+            _dudClicks++;
         }
     }
 
@@ -556,7 +645,11 @@ public class PlaceObsidianBucketTask extends Task {
             return null;
         }
         _strayHolds = true;
-        // whatever landed, it's the cleanup's now, not the in flight wait's
+        // whatever landed, it's the cleanup's now, not the in flight wait's. a pour that spilled and got scooped back is still
+        // a pour that missed, or click, spill, scoop would go round forever
+        if (_lavaClickAt != Integer.MIN_VALUE && CastLava.pourFailed(lavaCell(mod), isObsidian(mod))) {
+            _failedPours++;
+        }
         _lavaClickAt = Integer.MIN_VALUE;
         letGoOfTheClick(mod);
         if (act == CastLava.Action.DROP) {
@@ -641,6 +734,10 @@ public class PlaceObsidianBucketTask extends Task {
         return null;
     }
 
+    private boolean isObsidian(AltoClef mod) {
+        return mod.getWorld().getBlockState(_pos).getBlock() == Blocks.OBSIDIAN;
+    }
+
     private static boolean isWater(AltoClef mod, BlockPos pos) {
         return mod.getWorld().getBlockState(pos).getBlock() == Blocks.WATER;
     }
@@ -693,22 +790,8 @@ public class PlaceObsidianBucketTask extends Task {
      */
     @Override
     public boolean isFinished(AltoClef mod) {
-        // Get the BlockTracker instance from the mod
-        BlockTracker blockTracker = mod.getBlockTracker();
-
-        // Get the position of the block to check
-        BlockPos pos = _pos;
-
-        // Check if the block at the specified position is obsidian
-        boolean isObsidian = blockTracker.blockIsValid(pos, Blocks.OBSIDIAN);
-
-        // Check if there is no water block above the specified position
-        boolean isNotWaterAbove = !blockTracker.blockIsValid(pos.above(), Blocks.WATER);
-
-        // The task is considered finished if the block is obsidian and there is no water above
-        boolean isFinished = isObsidian && isNotWaterAbove;
-
-        return isFinished;
+        // the world, not the tracker: its cache lags a cast
+        return isObsidian(mod) && !isWater(mod, _pos.above());
     }
 
     /**
@@ -724,7 +807,9 @@ public class PlaceObsidianBucketTask extends Task {
         // Check if the other task is an instance of PlaceObsidianBucketTask
         if (other instanceof PlaceObsidianBucketTask task) {
             // Check if the positions are equal
-            boolean isEqual = task.getPos().equals(getPos());
+            // same spot with a different footprint is a rebuilt cast (the frame moved), and the parent asks the new
+            // one about its lava, so the old one can't be the one that keeps ticking
+            boolean isEqual = CastLava.sameCast(task.getPos(), task._footprint, getPos(), _footprint);
             // Return the result
             return isEqual;
         }

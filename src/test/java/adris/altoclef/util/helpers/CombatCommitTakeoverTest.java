@@ -30,7 +30,7 @@ public class CombatCommitTakeoverTest {
     }
 
     private static Tick tick(long now, float health, Foe target, boolean boxed, Foe... foes) {
-        return new Tick(now, health, 0, 0, List.of(foes), target, Way.NONE, true, false, false, false, CAN_HEAL, boxed);
+        return new Tick(now, health, 0, 0, List.of(foes), target, Way.NONE, true, false, false, CAN_HEAL, boxed);
     }
 
     private static CombatCommit fightingSkeleton() {
@@ -171,15 +171,18 @@ public class CombatCommitTakeoverTest {
     }
 
     @Test
-    public void whenTheBoxOpensTheNormalBailIsBack() {
+    public void whenTheBoxOpensOnlyTheDangerBailIsBack() {
         Foe first = zombie(1, 1.5, 1, 1.4);
         Foe second = zombie(2, 2, 2, 1.9);
+        Foe warden = new Foe(3, 6, false, false, CombatCommit.NEVER, CombatCommit.Kind.UNTOUCHABLE);
         CombatCommit c = new CombatCommit();
         assertEquals(Event.FIGHT_START, c.step(tick(NOW, 20, null, true, first)));
         assertEquals(Event.NONE, c.step(tick(NOW + 1, 11, first, true, first, second)));
         assertTrue(c.cornered());
-        // the gap is free now and two are still hitting us
-        assertEquals(Event.FIGHT_TO_RUN, c.step(tick(NOW + 2, 11, first, false, first, second)));
+        // the gap is free now and two are still hitting us: the box made this the cornered fight and the latch holds, hp is no reason
+        assertEquals(Event.NONE, c.step(tick(NOW + 2, 11, first, false, first, second)));
+        // but the warden walking up still is
+        assertEquals(Event.FIGHT_TO_RUN, c.step(tick(NOW + 3, 11, first, false, first, second, warden)));
     }
 
     // ---- the hold
@@ -207,5 +210,40 @@ public class CombatCommitTakeoverTest {
         hold.ended(NOW, Mode.RUN, 0, CAN_HEAL);
         hold.ended(NOW, Mode.FIGHT, 0, CAN_HEAL);
         assertFalse(hold.on());
+    }
+
+    private static final RecoverHold.Body CAN_HEAL_HURTING = new RecoverHold.Body(20, true, false, false, true);
+
+    @Test
+    public void aFightEndedAtEightAndAHalfWithWitherOnStartsAHold() {
+        RecoverHold hold = new RecoverHold();
+        hold.ended(NOW, Mode.FIGHT, 8.5f, CAN_HEAL_HURTING);
+        assertTrue(hold.on());
+    }
+
+    @Test
+    public void theSameFightWithNothingLingeringIsAWonFight() {
+        RecoverHold hold = new RecoverHold();
+        hold.ended(NOW, Mode.FIGHT, 8.5f, CAN_HEAL);
+        assertFalse(hold.on());
+    }
+
+    @Test
+    public void lingeringPausesTheStallClockButNotTheCap() {
+        RecoverHold hold = new RecoverHold();
+        hold.ended(NOW, Mode.FIGHT, 8.5f, CAN_HEAL_HURTING);
+        // hp only goes down, a whole stall window and then some
+        long t = NOW + RecoverHold.STALL_TICKS * 2;
+        hold.update(t, 7f, false, CAN_HEAL_HURTING);
+        assertTrue(hold.on());
+        assertEquals(0, hold.stallTicks());
+        // effect gone, clock runs again
+        hold.update(t + RecoverHold.STALL_TICKS, 7f, false, CAN_HEAL);
+        assertFalse(hold.on());
+
+        RecoverHold capped = new RecoverHold();
+        capped.ended(NOW, Mode.FIGHT, 8.5f, CAN_HEAL_HURTING);
+        capped.update(NOW + RecoverHold.CAP_TICKS, 7f, false, CAN_HEAL_HURTING);
+        assertFalse(capped.on());
     }
 }

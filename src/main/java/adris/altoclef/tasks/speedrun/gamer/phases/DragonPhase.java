@@ -1,6 +1,7 @@
 package adris.altoclef.tasks.speedrun.gamer.phases;
 
 import adris.altoclef.AltoClef;
+import adris.altoclef.Debug;
 import adris.altoclef.tasks.DoToClosestBlockTask;
 import adris.altoclef.tasks.misc.EquipArmorTask;
 import adris.altoclef.tasks.movement.GetToBlockTask;
@@ -20,20 +21,26 @@ import adris.altoclef.tasks.speedrun.gamer.Timeout;
 import adris.altoclef.tasks.speedrun.gamer.config.EndConfig;
 import adris.altoclef.tasks.speedrun.gamer.config.GamerConfig;
 import adris.altoclef.tasks.speedrun.gamer.end.DragonDeadLatch;
+import adris.altoclef.tasks.speedrun.gamer.end.DragonLogGate;
 import adris.altoclef.tasks.speedrun.gamer.end.DragonStrat;
 import adris.altoclef.tasks.speedrun.gamer.end.EndDropCache;
 import adris.altoclef.tasks.speedrun.gamer.end.EndGear;
+import adris.altoclef.tasks.speedrun.gamer.end.EndPortalWalk;
 import adris.altoclef.tasks.speedrun.gamer.end.EndRules;
+import adris.altoclef.tasks.speedrun.gamer.end.LipSteer;
 import adris.altoclef.tasksystem.Task;
 import adris.altoclef.util.ItemTarget;
 import adris.altoclef.util.MiningRequirement;
+import adris.altoclef.util.helpers.BreathDodge;
 import adris.altoclef.util.helpers.ItemHelper;
 import adris.altoclef.util.helpers.StorageHelper;
 import adris.altoclef.util.helpers.WorldHelper;
 import baritone.api.utils.Dimension;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
+import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
 import net.minecraft.world.entity.boss.enderdragon.phases.DragonPhaseInstance;
 import net.minecraft.world.entity.boss.enderdragon.phases.EnderDragonPhase;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -41,6 +48,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.AABB;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -49,8 +57,9 @@ import java.util.Map;
 import java.util.Optional;
 
 // the fight. in the End: breath first, the exit portal once the dragon is dead, then crossing the void from the
-// arrival platform, gear we left lying around, armor, end stone for building, and the strat (beds or sword, picked
-// by DragonStrat). the waiting for a perch has no stall timer (stallSeconds 0), the engine's per attempt budget covers it
+// arrival platform, gear we left lying around, armor, end stone for the stand, and the strat (beds or sword, picked
+// by DragonStrat). the waiting for a landing has no stall timer (stallSeconds 0), and running out of budget only starts the
+// attempt over: dying is what ends a dragon fight
 public class DragonPhase implements PhaseHandler {
     // the main island is a disk of about this radius around (0,0), the arrival platform sits at x=100
     private static final double ISLAND_RADIUS = 55;
@@ -60,20 +69,26 @@ public class DragonPhase implements PhaseHandler {
     private static final int BRIDGE_X = 28;
     private static final double GEAR_SEARCH_RADIUS = 64;
     private static final double BLOCKS_BUDGET_SECONDS = 150;
+    // the heal beam reaches this far past the dragon's box
+    private static final double HEAL_BEAM_RANGE = 32;
 
     private final DragonBreathTracker _breath = new DragonBreathTracker();
     private final Map<Item, Task> _pickups = new HashMap<>();
     private final Map<Item, Task> _equip = new HashMap<>();
     // built in init, not here: the pure parts (isDone, regressTo) get tested with no game and no task machinery
     private Task _exitPortal;
+    private final LipSteer _lip = new LipSteer();
     private Task _bridge;
-    private Task _endStone;
+    private MineAndCollectTask _endStone;
     private Task _runAway;
+    private int _breathOutTicks;
     private DragonDeadLatch _latch;
     private EndDropCache _drops;
     private KillEnderDragonWithBedsTask _bedTask;
     private KillEnderDragonTask _swordTask;
     private DragonStrat _strat;
+    private final DragonLogGate _statusLog = new DragonLogGate();
+    private final Map<Integer, BlockPos> _crystalSpots = new HashMap<>();
 
     private boolean _wasInEnd;
     private boolean _onIsland;
@@ -121,13 +136,10 @@ public class DragonPhase implements PhaseHandler {
         return 0;
     }
 
-    // out of attempts is final, a plain timeout (the budget of one attempt) gets the default retry
+    // only the End deaths can end this. a slow fight is still the fight, the dragon has all day and so do we
     @Override
     public Timeout onTimeout(GamerContext ctx, int attempt, String reason) {
-        if (!EndRules.attemptsLeft(ctx.state(), ctx.cfg().end)) {
-            return Timeout.STUCK;
-        }
-        return attempt < ctx.cfg().maxAttempts ? Timeout.RETRY : Timeout.STUCK;
+        return EndRules.attemptsLeft(ctx.state(), ctx.cfg().end) ? Timeout.RETRY : Timeout.STUCK_NO_RESTART;
     }
 
     @Override
@@ -153,11 +165,16 @@ public class DragonPhase implements PhaseHandler {
         if (_latch == null) {
             _latch = new DragonDeadLatch(cfg.dragonGoneSeconds);
             _drops = new EndDropCache(cfg.dropEmptyWaitSeconds);
-            _bedTask = new KillEnderDragonWithBedsTask(new WaitForDragonAndPearlTask(), cfg.dragonHeadCloseEnoughClickBedRange);
+            _bedTask = new KillEnderDragonWithBedsTask(new WaitForDragonAndPearlTask(true));
             _swordTask = new KillEnderDragonTask();
-            _exitPortal = new DoToClosestBlockTask(blockPos -> new GetToBlockTask(blockPos.above(), false), Blocks.END_PORTAL);
+            // one of the four blocks off the pillar's corners, the rim's above cells let us stand on the bedrock half over the
+            // portal and call it arrived (see EndPortalWalk.interior, LipSteer for the corner that still can)
+            _exitPortal = new DoToClosestBlockTask(blockPos -> new GetToBlockTask(blockPos.above(), false),
+                    blockPos -> EndPortalWalk.interiorIn(AltoClef.getInstance(), blockPos), Blocks.END_PORTAL);
             _bridge = new GetToXZTask(BRIDGE_X, 0);
-            _endStone = new MineAndCollectTask(new ItemTarget(Items.END_STONE, 64), new Block[]{Blocks.END_STONE}, MiningRequirement.WOOD);
+            _endStone = new MineAndCollectTask(new ItemTarget(Items.END_STONE, 64), new Block[]{Blocks.END_STONE}, MiningRequirement.WOOD)
+                    .onlyWhere(p -> closeEndStone(AltoClef.getInstance(), p))
+                    .dropsOnlyWhere(p -> closeEndStone(AltoClef.getInstance(), p));
         }
     }
 
@@ -174,8 +191,7 @@ public class DragonPhase implements PhaseHandler {
             }
             step = inEnd(mod, ctx);
         }
-        // one write per tick, true only while walking into the exit portal. the engine remembers the wanted value across
-        // interrupts and restarts (an interrupt clears the Baritone side, this call puts it back)
+        // one write per tick, true only while walking into the exit portal (an interrupt clears the Baritone side, this call puts it back)
         ctx.walkOnEndPortal(_walkWanted);
         return step;
     }
@@ -200,11 +216,14 @@ public class DragonPhase implements PhaseHandler {
         _drops.load(state.endDrops);
         _drops.restartWait(seconds(ctx));
         _strat = null;
+        _statusLog.reset();
+        _crystalSpots.clear();
         // children are cached per item and remember how the last visit ended (a finished pickup stays finished), a death
         // and a second trip would otherwise reuse the corpses
         _pickups.clear();
         _equip.clear();
         _runAway = null;
+        _breathOutTicks = 0;
         _onIsland = false;
         _pickupSeconds = 0;
         _blockSeconds = 0;
@@ -217,11 +236,11 @@ public class DragonPhase implements PhaseHandler {
         double dt = Math.min(1, Math.max(0, now - _lastTick));
         _lastTick = now;
         boolean dead = updateDead(mod, ctx, now);
-        watchDragon(mod, ctx);
+        watchDragon(mod, ctx, now);
 
         Task step = breathStep(mod);
         if (step == null) {
-            step = dead ? exitStep(mod) : fightPrepStep(mod, ctx, dt, now);
+            step = dead ? exitStep(mod, ctx) : fightPrepStep(mod, ctx, dt, now);
         }
         if (step != null || dead) {
             return step;
@@ -250,41 +269,86 @@ public class DragonPhase implements PhaseHandler {
     }
 
     // progress for the watchdog: every dent in the dragon counts
-    private void watchDragon(AltoClef mod, GamerContext ctx) {
+    private void watchDragon(AltoClef mod, GamerContext ctx, double now) {
         Optional<Entity> dragon = mod.getEntityTracker().getClosestEntity(EnderDragon.class);
         if (dragon.isEmpty()) {
             return;
         }
-        double health = ((EnderDragon) dragon.get()).getHealth();
+        EnderDragon ed = (EnderDragon) dragon.get();
+        double health = ed.getHealth();
         if (_lastHealth >= 0 && health < _lastHealth - 0.5) {
             ctx.progress("hurt the dragon");
         }
         _lastHealth = health;
+        EnderDragonPhase<?> phase = ed.getPhaseManager().getCurrentPhase().getPhase();
+        List<EndCrystal> crystals = mod.getEntityTracker().getTrackedEntities(EndCrystal.class);
+        logCrystalsGone(crystals);
+        if (_statusLog.shouldLog(now, phase)) {
+            // the fight was blind in the logs: nothing said how the dragon, the crystals or we were doing
+            LocalPlayer me = mod.getPlayer();
+            // a crystal near the dragon is healing it, so a bed that does damage can still lose ground
+            AABB healBox = ed.getBoundingBox().inflate(HEAL_BEAM_RANGE);
+            boolean healing = crystals.stream().anyMatch(c -> healBox.contains(c.position()));
+            ctx.log(String.format("dragon: hp %.0f, phase %s, crystals %d, healing=%b, us hp %.1f food %d at %d %d %d, strat %s",
+                    health, phase, crystals.size(), healing, me.getHealth(),
+                    me.getFoodData().getFoodLevel(), me.getBlockX(), me.getBlockY(), me.getBlockZ(), _strat));
+        }
+    }
+
+    // a crystal that was tracked and is not any more (blown up, or out of tracking range, the log cannot tell)
+    private void logCrystalsGone(List<EndCrystal> now) {
+        Map<Integer, BlockPos> seen = new HashMap<>();
+        for (EndCrystal c : now) seen.put(c.getId(), c.blockPosition());
+        for (Map.Entry<Integer, BlockPos> old : _crystalSpots.entrySet()) {
+            if (!seen.containsKey(old.getKey())) {
+                BlockPos p = old.getValue();
+                Debug.logInternal(String.format("crystal gone at %d %d %d, %d left", p.getX(), p.getY(), p.getZ(), seen.size()));
+            }
+        }
+        _crystalSpots.clear();
+        _crystalSpots.putAll(seen);
     }
 
     private Task breathStep(AltoClef mod) {
         _breath.updateBreath(mod);
+        boolean inCloud = touchingBreath(mod);
+        LocalPlayer me = mod.getPlayer();
+        _breathOutTicks = inCloud ? 0 : _breathOutTicks + 1;
+        // the chain's dodge does this too but lets go in the air, so a hop out of the cloud handed us straight back to the fight,
+        // and the fight walked us straight back in
+        boolean run = BreathDodge.keepRunning(inCloud, _runAway != null, _breath.isNearDragonBreath(me.blockPosition(), BreathDodge.CLEAR_BLOCKS),
+                _breathOutTicks, me.onGround(), me.getDeltaMovement().y);
+        // drop the task when it's over, its goal is frozen on the first cloud (CustomBaritoneGoalTask caches it) and the next cloud
+        // needs a fresh one. a run sitting at its goal counts as over: the runner keeps the old task for anything of the same
+        // class, so a tick of nothing is what gets a new goal looked at
+        if (!run || _runAway != null && _runAway.isFinished(mod)) {
+            _runAway = null;
+            return null;
+        }
+        _hudState = "Dodging dragon's breath";
+        if (_runAway == null) {
+            _runAway = _breath.getRunAwayTask();
+        }
+        return _runAway;
+    }
+
+    private boolean touchingBreath(AltoClef mod) {
         for (BlockPos in : WorldHelper.getBlocksTouchingPlayer(mod)) {
             if (_breath.isTouchingDragonBreath(in)) {
-                _hudState = "Dodging dragon's breath";
-                if (_runAway == null) {
-                    _runAway = _breath.getRunAwayTask();
-                }
-                return _runAway;
+                return true;
             }
         }
-        // out of the cloud: drop the task, its goal is frozen on the first cloud (CustomBaritoneGoalTask caches it), so the next
-        // cloud needs a fresh one or we would "run away" from a spot that is long gone
-        _runAway = null;
-        return null;
+        return false;
     }
 
     // dragon dead: into the exit portal as soon as it exists
-    private Task exitStep(AltoClef mod) {
+    private Task exitStep(AltoClef mod, GamerContext ctx) {
         if (exitPortalExists(mod)) {
             _walkWanted = true;
             _hudState = "Walking into the exit portal";
-            return _exitPortal;
+            // a last diagonal off a ring corner can still leave us on the bedrock in the goal cell, nothing else here would notice
+            Task steer = _lip.tick(mod, ctx);
+            return steer != null ? steer : _exitPortal;
         }
         _hudState = "Waiting for the exit portal";
         return null;
@@ -379,14 +443,15 @@ public class DragonPhase implements PhaseHandler {
         return _equip.computeIfAbsent(wear.get(0), piece -> new EquipArmorTask(piece));
     }
 
-    // 20 blocks is the line, the arrival platform is no place to mine so this only runs on the island
+    // the fight only needs blocks for the stand's floor, so this is just that much, and only from stone right here: a stack from
+    // the far side of a long drop is us missing the landing. the arrival platform is no place to mine so this only runs on the island
     private Task blocksStep(AltoClef mod, GamerFacts facts, EndConfig cfg, double dt) {
         boolean running = _endStone.isActive() && !_endStone.isFinished(mod) && facts.buildBlocks() < cfg.endMinBlocks * 2;
         boolean low = facts.buildBlocks() < cfg.endMinBlocks;
         if (!running && !low || _blockSeconds > BLOCKS_BUDGET_SECONDS) {
             return null;
         }
-        if (!StorageHelper.miningRequirementMetInventory(mod, MiningRequirement.WOOD)) {
+        if (!StorageHelper.miningRequirementMetInventory(mod, MiningRequirement.WOOD) || !endStoneClose(mod)) {
             return null;
         }
         _blockSeconds += dt;
@@ -394,15 +459,29 @@ public class DragonPhase implements PhaseHandler {
         return _endStone;
     }
 
-    // beds or sword. the choice only changes on events (see DragonStrat), the tasks are built once
+    // without the scan an empty pick sends the task off wandering, and that's the long drop again
+    private static boolean endStoneClose(AltoClef mod) {
+        BlockPos feet = mod.getPlayer().blockPosition();
+        int r = EndRules.END_STONE_RANGE;
+        for (BlockPos p : BlockPos.betweenClosed(feet.offset(-r, -EndRules.END_STONE_DROP, -r), feet.offset(r, EndRules.END_STONE_RISE, r))) {
+            if (mod.getWorld().getBlockState(p).is(Blocks.END_STONE) && !mod.getBlockTracker().unreachable(p) && WorldHelper.canBreak(mod, p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean closeEndStone(AltoClef mod, BlockPos p) {
+        BlockPos feet = mod.getPlayer().blockPosition();
+        return EndRules.endStoneClose(p.getX() - feet.getX(), p.getY() - feet.getY(), p.getZ() - feet.getZ());
+    }
+
+    // beds or sword. the tasks are built once
     private Task stratStep(AltoClef mod, GamerContext ctx) {
-        GamerFacts facts = ctx.facts();
         boolean perched = dragonPerched(mod);
-        double pool = mod.getPlayer().getHealth() + mod.getPlayer().getAbsorptionAmount();
-        DragonStrat next = DragonStrat.choose(_strat, facts.count(ItemHelper.BED), facts.armorPoints(), perched,
-                EndRules.endDeaths(ctx.state()), ctx.cfg().end, pool, _bedTask.healStalled());
+        DragonStrat next = DragonStrat.choose(_bedTask.bedsLeft(mod));
         if (next != _strat) {
-            ctx.log(next == DragonStrat.BEDS ? "fighting the dragon with beds" : "fighting the dragon with the sword");
+            ctx.log(next == DragonStrat.BEDS ? "fighting the dragon with beds" : "fighting the dragon with the sword, out of beds");
             ctx.progress("strat " + next);
             _strat = next;
         }

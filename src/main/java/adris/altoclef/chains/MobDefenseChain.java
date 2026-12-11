@@ -10,6 +10,7 @@ import adris.altoclef.tasks.movement.IdleTask;
 import adris.altoclef.tasksystem.Task;
 import adris.altoclef.tasksystem.TaskRunner;
 import adris.altoclef.util.baritone.CachedProjectile;
+import adris.altoclef.util.helpers.BiteRules;
 import adris.altoclef.util.helpers.CombatCommit;
 import adris.altoclef.util.helpers.CombatLog;
 import adris.altoclef.util.helpers.CombatRules;
@@ -18,6 +19,7 @@ import adris.altoclef.util.helpers.CreeperEscape;
 import adris.altoclef.util.helpers.CreeperStep;
 import adris.altoclef.util.helpers.EntityHelper;
 import adris.altoclef.util.helpers.FoeRules;
+import adris.altoclef.util.helpers.GameClock;
 import adris.altoclef.util.helpers.LookHelper;
 import adris.altoclef.util.helpers.NightSleepHook;
 import adris.altoclef.util.helpers.ProjectileHelper;
@@ -31,7 +33,6 @@ import baritone.api.pathing.path.IPathExecutor;
 import baritone.api.utils.BetterBlockPos;
 import baritone.api.utils.Dimension;
 import baritone.api.utils.RayTraceUtils;
-import baritone.api.utils.Rotation;
 import baritone.altoclef.AltoClefSettings;
 import baritone.api.utils.input.Input;
 import net.minecraft.client.Minecraft;
@@ -42,7 +43,6 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.Creeper;
-import net.minecraft.world.entity.monster.Ghast;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.arrow.Arrow;
 import net.minecraft.world.entity.projectile.hurtingprojectile.DragonFireball;
@@ -61,18 +61,14 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.AbstractFurnaceBlock;
-import net.minecraft.world.level.block.BarrelBlock;
-import net.minecraft.world.level.block.BaseFireBlock;
-import net.minecraft.world.level.block.BedBlock;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.Vec3;
 
+import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.ConcurrentModificationException;
 import java.util.List;
@@ -82,14 +78,13 @@ import static java.lang.Math.abs;
 
 // the mob defense chain. mobs are scenery until the commitment machine (CombatBrain, CombatCommit) says one really needs
 // dealing with, in every dimension, and then the chain holds the wheel with a fight or a run until the machine lets go.
-// nothing else here takes the wheel for a mob except a lit creeper within a few blocks (CreeperStep, a couple of steps and
-// straight back). an unlit one is walked past like everything else. fire, falls and the arrow shield were never about the wheel
+// nothing else here takes the wheel for a mob except a creeper within a few blocks, lit or not (CreeperStep, a few steps and
+// straight back). fire, falls and the arrow shield were never about the wheel
 public class MobDefenseChain extends SingleTaskChain {
     private static final double ARROW_KEEP_DISTANCE_HORIZONTAL = 2;
     private static final double ARROW_KEEP_DISTANCE_VERTICAL = 10;
     private static boolean _shielding = false;
     private final KillAura _killAura = new KillAura();
-    private boolean _wasPuttingOutFire = false;
     // above a fight (65) and the food chain (55), under a run (80, which keeps its own number while it steps), lava and fire
     private static final float CREEPER_STEP_PRIORITY = 70;
     private final CreeperStep _creeperStep = new CreeperStep();
@@ -102,7 +97,25 @@ public class MobDefenseChain extends SingleTaskChain {
     // the cell over our head is solid (we put it there, or it always was)
     private boolean _capPlaced;
     private boolean _capAbove;
+    // the wall beside us (CreeperCap.besideCell): the cell picked for this step, kept once picked so the block landing in it
+    // does not make the wall look done-and-forgotten
+    private BlockPos _capBeside;
+    // CreeperEscape found nowhere to run, as of this tick's stepCreepers
+    private boolean _creeperNoHeading;
     // sneak while clicking, same reason as PlaceStationTask: a chest or a table in the wall opens instead of taking the block
+    // game time of the last tick the projectile shield was called for. the food chain asks projectileDodging() and keeps its hands off
+    // the use key for it: its swap back to the food and release on the way out is what dropped the shield mid volley
+    private long _dodgeTick = Long.MIN_VALUE;
+    // ticks until the closest incoming projectile reaches us, as of the last isProjectileClose (for the shield line; whether a
+    // bite gives way is _beatsBite, a held shield swaps the food out of the hand, which throws the bite away)
+    private double _impactTicks = Double.POSITIVE_INFINITY;
+    // a close projectile of the last isProjectileClose was a ghast ball (the escape bridge keeps its shield down for those)
+    private boolean _closeFireball;
+    // what that closest one was and how far, for the shield line
+    private Type _impactType;
+    private double _impactDist;
+    // one close projectile is near enough to be worth dropping a bite for, each by its own clock (BiteRules.shieldMayStart)
+    private boolean _beatsBite;
     private boolean _capSneak;
     private final Object _capOwner = new Object();
     // anything that is not a block, for the main hand while the shield is up
@@ -120,6 +133,7 @@ public class MobDefenseChain extends SingleTaskChain {
     private int _meleeAround;
 
     private final CombatBrain _brain = new CombatBrain();
+    private final LavaKnockGuard _lavaGuard = new LavaKnockGuard();
 
     // ---- for the gamer card: the commitment as it stands, plain field reads, nothing here moves the machine
 
@@ -135,6 +149,11 @@ public class MobDefenseChain extends SingleTaskChain {
     // the wheel is the hold's stand still right now, not a re-run or a creeper step that came up in the middle of it
     public boolean isHealingUp() {
         return _brain.recovering() && _mainTask instanceof HealUpTask;
+    }
+
+    // game time the last combat run ended (far in the past for never)
+    public long lastCombatRunEnd() {
+        return _brain.lastRunEnd();
     }
 
     public String combatFightName() {
@@ -165,6 +184,21 @@ public class MobDefenseChain extends SingleTaskChain {
     // the keys carry our name, same as KillAura's: the two shields come and go in the same tick, and a plain release from
     // one used to lift the other's (5 ticks before a raised shield blocks, all over again)
     private void startShielding(AltoClef mod, boolean standStill) {
+        // same liquid rule as KillAura.startShielding
+        LocalPlayer player = mod.getPlayer();
+        CombatRules.LiquidShield liquid = CombatRules.shieldInLiquid(player.isInLava(), player.isInWater(), player.onGround(),
+                player.isPassenger());
+        if (liquid == CombatRules.LiquidShield.NONE) {
+            stopShielding(mod);
+            return;
+        }
+        if (liquid == CombatRules.LiquidShield.NO_STANDSTILL) standStill = false;
+        // holds stick until let go, so a shield that stood still and now swims has to lift its own sneak (KillAura's _stoodStill
+        // idea, the key's claim is the memory here)
+        if (!standStill && mod.getInputControls().isHeldBy(Input.SNEAK, this)) {
+            mod.getInputControls().releaseOwnedBy(this);
+            mod.getExtraBaritoneSettings().setInteractionPaused(false);
+        }
         _shielding = true;
         if (standStill) {
             mod.getInputControls().hold(Input.SNEAK, this);
@@ -195,6 +229,41 @@ public class MobDefenseChain extends SingleTaskChain {
     @Override
     public float getPriority(AltoClef mod) {
         return getPriorityInner(mod);
+    }
+
+    // after every chain ticked, see LavaKnockGuard.reassert
+    public void afterChains(AltoClef mod) {
+        _lavaGuard.reassert(mod);
+        lavaSneakCheck(mod);
+    }
+
+    // sneak in lava sinks us and the escape never holds it, so whoever does is a bug. the rim guard was one, this is for the
+    // next one. after every chain so the line names everybody who held it this tick
+    private long _lavaSneakSaid = -40;
+
+    private void lavaSneakCheck(AltoClef mod) {
+        LocalPlayer player = mod.getPlayer();
+        if (player == null || !player.isInLava()) return;
+        // (baritone's forced keys are a second set of books: EdgeBrake and the movements sneak through those)
+        boolean held = mod.getInputControls().isHeldDown(Input.SNEAK);
+        boolean forced = mod.getClientBaritone().getInputOverrideHandler().isInputForcedDown(Input.SNEAK);
+        if (!held && !forced) return;
+        long now = mod.getWorld().getGameTime();
+        if (now - _lavaSneakSaid < 40 && now >= _lavaSneakSaid) return;
+        _lavaSneakSaid = now;
+        Debug.logInternal("lava: sneak held in lava by " + (held ? mod.getInputControls().holdersOf(Input.SNEAK) : "")
+                + (held && forced ? ", " : "") + (forced ? "baritone" : ""));
+    }
+
+    // the lava guard is pressing keys toward a foe and nobody else is steering, see EdgeBrake.mirror
+    public boolean lavaLeaning(AltoClef mod) {
+        return _lavaGuard.leaning() && !_lavaGuard.someoneElseDriving(mod);
+    }
+
+    @Override
+    protected void onStop(AltoClef mod) {
+        _lavaGuard.release(mod);
+        super.onStop(mod);
     }
 
     private void stopShielding(AltoClef mod) {
@@ -228,6 +297,7 @@ public class MobDefenseChain extends SingleTaskChain {
 
     private float computePriority(AltoClef mod) {
         if (!AltoClef.inGame()) {
+            _lavaGuard.reset(mod);
             return Float.NEGATIVE_INFINITY;
         }
 
@@ -236,23 +306,19 @@ public class MobDefenseChain extends SingleTaskChain {
             // trip asks it)
             _brain.dropHold();
             dropCapSneak(mod);
+            _lavaGuard.release(mod);
             return Float.NEGATIVE_INFINITY;
         }
 
         // before anything can stand down below: the commitment moves once per tick whether or not we get to hold the wheel,
         // otherwise a stretch of eating would be a stretch of the machine not knowing what happened
         snapshot(mod);
+        // every tick, not just in the hold: the ghast ball that sent us there is older than the game's 40 tick memory of it
+        HealUpTask.noteGhastHit(mod.getPlayer(), mod.getWorld().getGameTime());
 
-        // Put out fire if we're standing on one like an idiot
-        BlockPos fireBlock = isInsideFireAndOnFire(mod);
-        if (fireBlock != null) {
-            putOutFire(mod, fireBlock);
-            _wasPuttingOutFire = true;
-        } else {
-            // Stop putting stuff out if we no longer need to put out a fire.
-            mod.getClientBaritone().getInputOverrideHandler().setInputForceState(Input.CLICK_LEFT, false);
-            _wasPuttingOutFire = false;
-        }
+        // the fire handling that lived here is gone (WorldSurvivalChain.breakFireWeTouch), this line stays: it ran every tick for
+        // ages and other tasks' forced clicks may be counting on it to let go
+        mod.getClientBaritone().getInputOverrideHandler().setInputForceState(Input.CLICK_LEFT, false);
 
         // a commitment does not stand down for a meal. eating is async (the food chain holds the use key and picks the food,
         // it never needed the wheel), so the run walks on at chewing speed and the fight just stops swinging while it
@@ -260,33 +326,47 @@ public class MobDefenseChain extends SingleTaskChain {
         // user task walks its own route, often straight back at what we ran from
         // (a creeper step does not stand down for a meal either: the line says we stepped, so we step. nor does the heal-up
         // hold: the meal is half of what it is holding for)
-        boolean committed = _brain.mode() != CombatCommit.Mode.NONE || _creeperStep.active() || _brain.recovering();
+        boolean committed = _brain.mode() != CombatCommit.Mode.NONE || _creeperStep.active() || _brain.recovering() || _brain.idleStepping();
         if ((!committed && mod.getFoodChain().needsToEat()) || mod.getMLGBucketChain().isFallingOhNo(mod) ||
                 !mod.getMLGBucketChain().doneMLG() || mod.getMLGBucketChain().isChorusFruiting()) {
             _killAura.stopShielding(mod);
             stopShielding(mod);
             dropCapSneak(mod);
+            _lavaGuard.release(mod);
             return Float.NEGATIVE_INFINITY;
         }
 
         // up on a pillar with a bed (NightSleep): a zombie at the foot of it is the reason we are up here, not a fight, and a run
         // would walk us off the top. same stand down as a meal, minus the lit creeper (it can still blow the pillar up) and minus
         // low health, which hands the wheel back inside standsDown
-        if (!_creeperStep.active() && NightSleepHook.standsDown(mod.getPlayer().getHealth(), mod.getWorld().getGameTime())) {
+        LocalPlayer self = mod.getPlayer();
+        var hitBy = self.getLastDamageSource();
+        // (the mob swung at us itself, an arrow on the pillar is not "still in reach of the ground")
+        if (self.hurtTime > 0 && hitBy != null && hitBy.getEntity() instanceof Mob && hitBy.getDirectEntity() == hitBy.getEntity()) {
+            NightSleepHook.noteMeleeHit(mod.getWorld().getGameTime());
+        }
+        if (!_creeperStep.active() && NightSleepHook.standsDown(self.getHealth(), mod.getWorld().getGameTime())) {
             _killAura.stopShielding(mod);
             stopShielding(mod);
+            _lavaGuard.release(mod);
             return Float.NEGATIVE_INFINITY;
         }
 
         // Force field
         doForceField(mod);
+        // a perch: the pillar top reads as a ledge over a drop, but nothing up there can knock us off it, so no leaning toward the foe
+        if (_brain.perching()) {
+            _lavaGuard.release(mod);
+        } else {
+            _lavaGuard.tick(mod, _brain);
+        }
 
         return commitPriority(mod);
     }
 
     // the wheel. mobs are scenery until the commitment says otherwise, so what takes it is whatever the machine is holding,
-    // and a lit creeper close enough to hurt. the old step away fired for any lit creeper within 7 and the bot spent half its
-    // life backing off from creepers it could have walked past, this one is 4 and lit only. fire, lava and falls were
+    // and a creeper close enough to hurt. the old step away fired for any lit creeper within 7 and the bot spent half its
+    // life backing off from creepers it could have walked past, this one is 4 and a creeper that close is not walked past. fire, lava and falls were
     // settled before we got here
     private float commitPriority(AltoClef mod) {
         LocalPlayer player = mod.getPlayer();
@@ -294,7 +374,7 @@ public class MobDefenseChain extends SingleTaskChain {
         float hold = _brain.holdPriority();
         Item offhandItem = StorageHelper.getItemStackInSlot(PlayerSlot.OFFHAND_SLOT).getItem();
 
-        // a lit creeper right next to us: a couple of steps out of the blast, or the shield when boxed in. not a commitment,
+        // a creeper right next to us, lit or not: a few steps out of the blast, or the shield when boxed in. not a commitment,
         // the machine only hears of one that keeps coming back, and whatever it was holding (a fight, a run) gets the wheel
         // back after the bang
         boolean creeperShield = false;
@@ -304,18 +384,22 @@ public class MobDefenseChain extends SingleTaskChain {
             // a block over our head first, when the creeper is up the shaft with us. it takes the wheel (nothing else may swap
             // the pickaxe back in under the click), and gives up to the shield once its share of the fuse is gone or a click
             // is refused
-            if (_capAbove && !_capDone && CreeperCap.inWindow(mod.getWorld().getGameTime() - _capSince) && capCell(mod)) {
+            // (not from in lava: the cap sneaks a tick before the click and sneak sinks us)
+            if ((_capAbove || _capBeside != null) && !_capDone && !player.isInLava()
+                    && CreeperCap.inWindow(GameClock.since(_capSince, mod.getWorld().getGameTime())) && placeCap(mod)) {
                 setTask(new IdleTask());
                 _killAura.stopShielding(mod);
                 stopShielding(mod);
                 return Math.max(CREEPER_STEP_PRIORITY, hold);
             }
             dropCapSneak(mod);
-            // capped: the wheel stays ours and goes nowhere. the step's own task would walk the bait ring or the defuse
+            // capped: the wheel stays ours and goes nowhere. the step's own task would walk
             // straight through the block we just put up
-            boolean capped = _capPlaced;
+            // (a wall beside us is no door in the way: with a way out open the step runs, it does not sit behind a block)
+            boolean capped = _capPlaced && (_capBeside == null || _creeperNoHeading);
             if (_creeperStep.cornered()) {
-                if (creeper != null) LookHelper.lookAt(mod, creeper.getEyePosition());
+                // (in lava the look is the escape's, see KillAura.tickEnd)
+                if (creeper != null && !player.isInLava()) LookHelper.lookAt(mod, creeper.getEyePosition());
                 if (StorageHelper.getItemStackInSlot(PlayerSlot.OFFHAND_SLOT).getItem() != Items.SHIELD) {
                     mod.getSlotHandler().forceEquipItemToOffhand(Items.SHIELD);
                 } else {
@@ -336,7 +420,7 @@ public class MobDefenseChain extends SingleTaskChain {
                 mod.getClientBaritone().getPathingBehavior().requestPause();
                 stepPriority = Math.max(CREEPER_STEP_PRIORITY, hold);
             } else {
-                setTask(new CreeperStepTask(_creeperStep.creeperId(), _creeperStep.baiting()));
+                setTask(new CreeperStepTask(_creeperStep.creeperId()));
                 stepPriority = Math.max(CREEPER_STEP_PRIORITY, hold);
             }
         }
@@ -346,13 +430,18 @@ public class MobDefenseChain extends SingleTaskChain {
         boolean fighting = mode == CombatCommit.Mode.FIGHT;
         if (creeperShield) {
             // the creeper's shield is up, leave it be
-        } else if (!_creeperStep.active() && mode != CombatCommit.Mode.RUN && !mod.getFoodChain().needsToEat() && Baritone.settings().altoDodgeProjectiles.value && hasShield(mod)
-                && isProjectileClose(mod) && !mod.getEntityTracker().entityFound(ThrownSplashPotion.class, ThrownLingeringPotion.class)
+        } else if (!_creeperStep.active() && mode != CombatCommit.Mode.RUN && !_brain.walkNoArrowShield() && Baritone.settings().altoDodgeProjectiles.value && hasShield(mod)
+                && isProjectileClose(mod) && !(_closeFireball && mod.getBehaviour().noFireballShield())
+                && (!mod.getFoodChain().biting() || _beatsBite)
+                && !mod.getEntityTracker().entityFound(ThrownSplashPotion.class, ThrownLingeringPotion.class)
                 && !player.getCooldowns().isOnCooldown(new ItemStack(offhandItem))
                 && (fighting || mod.getClientBaritone().getPathingBehavior().isSafeToCancel())) {
+            _dodgeTick = mod.getWorld().getGameTime();
             if (StorageHelper.getItemStackInSlot(PlayerSlot.OFFHAND_SLOT).getItem() != Items.SHIELD) {
                 mod.getSlotHandler().forceEquipItemToOffhand(Items.SHIELD);
             } else {
+                // without this nobody can tell whether the shield came up in time or at all
+                if (!_shielding) Debug.logInternal(ProjectileHelper.shieldLine(_impactType, _impactTicks, _impactDist));
                 startShielding(mod, !fighting);
             }
         } else {
@@ -371,54 +460,20 @@ public class MobDefenseChain extends SingleTaskChain {
         return hold;
     }
 
-    private BlockPos isInsideFireAndOnFire(AltoClef mod) {
-        boolean onFire = mod.getPlayer().isOnFire();
-        if (!onFire) return null;
-        BlockPos p = mod.getPlayer().blockPosition();
-        BlockPos[] toCheck = new BlockPos[]{
-                p,
-                p.offset(1, 0, 0),
-                p.offset(1, 0, -1),
-                p.offset(0, 0, -1),
-                p.offset(-1, 0, -1),
-                p.offset(-1, 0, 0),
-                p.offset(-1, 0, 1),
-                p.offset(0, 0, 1),
-                p.offset(1, 0, 1)
-        };
-        for (BlockPos check : toCheck) {
-            Block b = mod.getWorld().getBlockState(check).getBlock();
-            if (b instanceof BaseFireBlock) {
-                return check;
-            }
-        }
-        return null;
-    }
-
-    private void putOutFire(AltoClef mod, BlockPos pos) {
-        Optional<Rotation> reach = LookHelper.getReach(pos);
-        if (reach.isPresent()) {
-            Baritone b = mod.getClientBaritone();
-            if (LookHelper.isLookingAt(mod, pos)) {
-                b.getPathingBehavior().requestPause();
-                b.getInputOverrideHandler().setInputForceState(Input.CLICK_LEFT, true);
-                return;
-            }
-            LookHelper.lookAt(mod, reach.get());
-        }
-    }
-
     private void doForceField(AltoClef mod) {
 
         snapshot(mod);
         _killAura.tickStart();
-        // all feet and no hands on a run, the shield only when boxed in or with a second mob hitting us. the shield is for
-        // standing in a pile, not for the first zombie that wanders up. a committed fight keeps the aura going under the flee
+        // all feet and no hands on a run, the shield only in a committed melee fight or when boxed in. a committed fight keeps the aura going under the flee
         // line and raises the shield mid move, the machine already decided this is a fight
         _killAura.setPolicy(_brain.auraKiting(), _brain.auraShield(), _brain.auraFighting(), _brain.fightTarget());
+        _killAura.setRimGuard(_brain.auraRimGuard());
 
         // hit what is on us.
         List<Entity> entities = mod.getEntityTracker().getCloseEntities();
+        int fightId = _brain.fightTarget();
+        boolean fightApplied = false;
+        boolean rimCubeApplied = false;
         try {
             if (!entities.isEmpty()) {
                 for (Entity entity : entities) {
@@ -447,8 +502,25 @@ public class MobDefenseChain extends SingleTaskChain {
                     }
                     if (shouldForce) {
                         applyForceField(entity);
+                        if (entity.getId() == fightId) fightApplied = true;
+                        if (entity.getId() == _brain.auraRimCube()) rimCubeApplied = true;
                     }
                 }
+            }
+            // the fight target is the aura's for the whole fight. the close list ends at 4 blocks (our own swing knocks it out
+            // that far) and the hostile test drops a cube past 3 or an enderman between hits, and every tick it is missing the
+            // aura has nothing to shield against: down comes the shield and its 5 tick raise starts over, right as it walks back in.
+            // (still only one with a line to us: behind a wall the shield would pause the walk round to it, for nothing)
+            if (fightId != -1 && !fightApplied && mod.getWorld().getEntity(fightId) instanceof Mob target && target.isAlive()
+                    && !mod.getBehaviour().shouldExcludeFromForcefield(target) && LookHelper.seesPlayer(target, mod.getPlayer(), 10)) {
+                applyForceField(target);
+            }
+            // same deal for the cube the walking rim shield is up for: from 5 out it isn't on the close list yet, and the shield
+            // only goes up with something to face
+            int rimCube = _brain.auraRimCube();
+            if (rimCube != -1 && rimCube != fightId && !rimCubeApplied && mod.getWorld().getEntity(rimCube) instanceof Mob cube && cube.isAlive()
+                    && !mod.getBehaviour().shouldExcludeFromForcefield(cube) && LookHelper.seesPlayer(cube, mod.getPlayer(), 10)) {
+                applyForceField(cube);
             }
         } catch (Exception e) {
             e.printStackTrace();
@@ -478,7 +550,7 @@ public class MobDefenseChain extends SingleTaskChain {
             }
         } catch (ConcurrentModificationException | ArrayIndexOutOfBoundsException | NullPointerException e) {
             // IDK why but these exceptions happen sometimes. It's extremely bizarre and I have no idea why.
-            Debug.logWarning("Weird Exception caught and ignored while scanning for creepers: " + e.getMessage());
+            Debug.logInternal("WARNING: exception caught and ignored while scanning for creepers: " + e);
             return target;
         }
         return target;
@@ -491,32 +563,32 @@ public class MobDefenseChain extends SingleTaskChain {
         // a run keeps walking: stopping to turn round for a fireball is how the ghast gets a free volley on a bot that was
         // leaving. a fight keeps swinging at its target for the same reason, only an idle chain stops to face the shooter
         boolean committed = _brain.mode() != CombatCommit.Mode.NONE;
+        boolean close = false;
+        _closeFireball = false;
+        _impactTicks = Double.POSITIVE_INFINITY;
+        _impactType = null;
+        _beatsBite = false;
         try {
             if (!projectiles.isEmpty()) {
                 for (CachedProjectile projectile : projectiles) {
-                    if (projectile.position.distanceToSqr(mod.getPlayer().position()) < 150) {
-                        boolean isGhastBall = projectile.projectileType == LargeFireball.class;
-                        if (isGhastBall) {
-                            Optional<Entity> ghastBall = mod.getEntityTracker().getClosestEntity(LargeFireball.class);
-                            Optional<Entity> ghast = mod.getEntityTracker().getClosestEntity(Ghast.class);
-                            if (ghastBall.isPresent() && ghast.isPresent() && !committed
-                                    && mod.getClientBaritone().getPathingBehavior().isSafeToCancel()) {
-                                mod.getClientBaritone().getPathingBehavior().requestPause();
-                                LookHelper.lookAt(mod, ghast.get().getEyePosition());
-                            }
-                            return false;
-                            // Ignore ghast balls
-                        }
+                    double distSq = projectile.position.distanceToSqr(mod.getPlayer().position());
+                    if (distSq < ProjectileHelper.watchRangeSq(projectile.projectileType)) {
                         if (projectile.projectileType == DragonFireball.class) {
-                            // Ignore dragon fireballs
-                            return false;
+                            // dragon fireballs are the dragon fight's problem, not the shield's. (continue, not return: the
+                            // rest of the list still has arrows in it)
+                            continue;
                         }
-                        if (projectile.projectileType == Arrow.class || projectile.projectileType == SpectralArrow.class || projectile.projectileType == SmallFireball.class) {
+                        // (a ghast ball goes through the same closest approach as the rest: the shield is the answer to it, and
+                        // the pause and the turn to face it below only happen for one that is actually coming at us)
+                        if (projectile.projectileType == Arrow.class || projectile.projectileType == SpectralArrow.class
+                                || projectile.projectileType == SmallFireball.class || projectile.projectileType == LargeFireball.class) {
                             // check if the velocity of the projectile is going away from us
                             // oh no fancy math
                             Vec3 velocity = projectile.velocity;
                             Vec3 delta = mod.getPlayer().position().subtract(projectile.position);
-                            double epsilon = 0.25;
+                            // the dot product scales with the fireball's speed and our distance, so 0.25 of slack can throw out one
+                            // that is coming straight at us. only a real "away" counts for those
+                            double epsilon = projectile.projectileType == Arrow.class || projectile.projectileType == SpectralArrow.class ? 0.25 : 0;
                             // signed on purpose: abs() ignored the arrows sailing sideways past us and kept dodging the ones already flying away
                             if (velocity.dot(delta) <= epsilon) {
                                 // Arrow is going away from us, ignore it.
@@ -531,30 +603,32 @@ public class MobDefenseChain extends SingleTaskChain {
                         double horizontalDistanceSq = delta.x * delta.x + delta.z * delta.z;
                         double verticalDistance = abs(delta.y);
                         if (horizontalDistanceSq < ARROW_KEEP_DISTANCE_HORIZONTAL * ARROW_KEEP_DISTANCE_HORIZONTAL && verticalDistance < ARROW_KEEP_DISTANCE_VERTICAL) {
+                            // every close one counts for the impact clock, so a far arrow listed first does not hide a near fireball
+                            double impact = ProjectileHelper.ticksToClosest(projectile.position, projectile.velocity, mod.getPlayer().position());
+                            // an arrow at 12 next to a ghast ball at 25 is still an arrow at 12, so not the min against one rule
+                            _beatsBite |= BiteRules.shieldMayStart(true, impact, projectile.projectileType == LargeFireball.class);
+                            if (impact < _impactTicks || _impactType == null) {
+                                _impactTicks = impact;
+                                _impactType = projectile.projectileType;
+                                _impactDist = Math.sqrt(distSq);
+                            }
+                            _closeFireball |= projectile.projectileType == LargeFireball.class;
+                            if (close) continue;
+                            close = true;
                             // (a fight keeps walking at its target: no pause, no turning round to face the shooter)
-                            if (!committed
+                            // (not in lava either: the pause stops the escape's path and the look is the escape's)
+                            if (!committed && !mod.getPlayer().isInLava()
                                     && mod.getClientBaritone().getPathingBehavior().isSafeToCancel()) {
                                 mod.getClientBaritone().getPathingBehavior().requestPause();
-                                if (projectile.projectileType instanceof Projectile projectileEntity) {
-                                    Entity owner = projectileEntity.getOwner();
-                                    if (owner != null) {
-                                        LookHelper.lookAt(mod, owner.getEyePosition());
-                                        return true;
-                                    }
-                                    LookHelper.lookAt(mod, projectile.position);
-                                    return true;
-                                }
                                 LookHelper.lookAt(mod, projectile.position);
-                                return true;
                             }
-                            return true;
                         }
                     }
                 }
             }
         } catch (ConcurrentModificationException ignored) {
         }
-        return false;
+        return close;
     }
 
     private static boolean hasShield(AltoClef mod) {
@@ -606,22 +680,42 @@ public class MobDefenseChain extends SingleTaskChain {
         }
     }
 
+    // the projectile shield was wanted this tick or last. the food chain reads this before mob defense has run for the tick, so last
+    // tick's answer counts, and a stamp from before a world change (the clock went backwards) does not
+    public boolean projectileDodging(AltoClef mod) {
+        return Baritone.settings().altoMobDefense.value && BiteRules.dodgeHolds(mod.getWorld().getGameTime(), _dodgeTick);
+    }
+    // a creeper step is running: the crit module keeps its hands off the jump and the sprint until it is over
+    public boolean creeperStepActive() {
+        return Baritone.settings().altoMobDefense.value && _creeperStep.active();
+    }
+
     // boxed in by a lit creeper: the shield is up or going up, or a block is going over our head. the food chain keeps its hands
     // off the use key for this (its release on the way out drops a raised shield, and a bite is no answer to a blast)
     public boolean creeperBoxedIn() {
         // (the snapshot does not run with mob defense off, so a step frozen mid way must not hold the food chain hostage)
         return Baritone.settings().altoMobDefense.value && _creeperStep.active()
-                && (_creeperStep.cornered() || (_capAbove && !_capDone));
+                && (_creeperStep.cornered() || ((_capAbove || _capBeside != null) && !_capDone));
     }
 
     // one tick of putting a block in the cell over our head, clicked against the shaft wall beside it (or the roof). true =
     // still at it (equipping, aiming, or just clicked and waiting to see it land), false = nothing more to do here: it is there,
     // there is nothing to place or nothing to click, or the click was refused. same click as PlaceStationTask.aim
-    private boolean capCell(AltoClef mod) {
+    private boolean placeCap(AltoClef mod) {
+        if (_capBeside != null) return placeCell(mod, _capBeside, BESIDE_SUPPORT);
+        LocalPlayer player = mod.getPlayer();
+        // the cell over the top of the head, not feet + 2: standing on a slab the body reaches into that one
+        return placeCell(mod, BlockPos.containing(player.getX(), player.getBoundingBox().maxY, player.getZ()).above(), CAP_SUPPORT);
+    }
+
+    // the cap clicks the shaft walls and then the roof. the wall beside us goes on the floor first: in a one wide tunnel the
+    // side walls are grazing clicks that never pass the ray check, and the floor's top face one block ahead is in plain view
+    private static final Direction[] CAP_SUPPORT = {Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP};
+    private static final Direction[] BESIDE_SUPPORT = {Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP};
+
+    private boolean placeCell(AltoClef mod, BlockPos cell, Direction[] supportOrder) {
         LocalPlayer player = mod.getPlayer();
         Level level = mod.getWorld();
-        // the cell over the top of the head, not feet + 2: standing on a slab the body reaches into that one
-        BlockPos cell = BlockPos.containing(player.getX(), player.getBoundingBox().maxY, player.getZ()).above();
         if (!level.getBlockState(cell).canBeReplaced()) {
             _capDone = true;
             _capPlaced = true;
@@ -635,7 +729,7 @@ public class MobDefenseChain extends SingleTaskChain {
         // which neighbour of the cell has a sturdy, dry face to click: the four shaft walls, then the roof
         Direction clickFace = null;
         BlockPos support = null;
-        for (Direction d : new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP}) {
+        for (Direction d : supportOrder) {
             BlockPos n = cell.relative(d);
             Direction face = d.getOpposite();
             if (level.getFluidState(n).isEmpty() && level.getBlockState(n).isFaceSturdy(level, n, face)) {
@@ -689,9 +783,23 @@ public class MobDefenseChain extends SingleTaskChain {
         LocalPlayer player = mod.getPlayer();
         Dimension dimension = WorldHelper.getCurrentDimension();
         if (player != _creeperPlayer || dimension != _creeperDimension) {
-            _creeperStep.reset();
+            resetCreeperStep(_creeperDimension == null ? dimension : _creeperDimension, "respawned or changed worlds");
             _creeperPlayer = player;
             _creeperDimension = dimension;
+        }
+        // on a perch the step would walk us off the pillar (and a creeper that close is the perch's rules to call off), so it never
+        // starts and one that was running ends here, cap and all
+        if (_brain.perching()) {
+            resetCreeperStep(dimension, "perching");
+            _capSince = Long.MIN_VALUE;
+            _capDone = false;
+            _capPlaced = false;
+            _capBeside = null;
+            _capCreeper = -1;
+            _capAbove = false;
+            _creeperNoHeading = false;
+            dropCapSneak(mod);
+            return;
         }
         CombatCommit.Mode mode = _brain.mode();
         boolean running = mode == CombatCommit.Mode.RUN;
@@ -701,7 +809,9 @@ public class MobDefenseChain extends SingleTaskChain {
             for (Creeper creeper : mod.getEntityTracker().getTrackedEntities(Creeper.class)) {
                 if (!creeper.isAlive()) continue;
                 double distance = creeper.distanceTo(player);
-                if (distance > CreeperStep.PATH_RANGE) continue;
+                // the one we hold stays in the list further out, or it reads as gone the moment the step gets us to 8
+                if (distance > CreeperStep.PATH_RANGE && !(_creeperStep.active() && creeper.getId() == _creeperStep.creeperId()
+                        && distance <= CreeperStep.PATH_RANGE + 4)) continue;
                 // swell dir and ignited are both synced to the client, so the fuse counts from its very first tick
                 boolean lit = creeper.getSwellDir() > 0 || creeper.isIgnited();
                 boolean pathNear = false;
@@ -710,13 +820,10 @@ public class MobDefenseChain extends SingleTaskChain {
                     if (ahead == null) ahead = pathAhead(mod, running);
                     pathNear = CreeperStep.pathPassesNear(creeper.getX(), creeper.getY(), creeper.getZ(), ahead);
                 }
-                // the block scan is only for one that is about to get the bait, not every creeper every tick (the bait is for an
-                // idle commitment only, see CreeperStep.step, and never while healing up)
-                boolean nearStuff = lit && mode == CombatCommit.Mode.NONE && !_brain.recovering() && !_creeperStep.active()
-                        && (distance <= CreeperStep.TRIGGER || pathNear) && nearStuff(mod.getWorld(), creeper.blockPosition());
                 // swell progress above zero = the fuse still has charge, even when it is deflating (swell dir -1)
                 seen.add(new CreeperStep.Seen(creeper.getId(), lit, distance, pathNear, lit || creeper.getSwelling(1) > 0.001f,
-                        creeper.isPowered(), nearStuff));
+                        CreeperStep.inView(creeper.getY() - player.getY(), creeper.hasLineOfSight(player)),
+                        creeper.getX(), creeper.getY(), creeper.getZ()));
             }
         } catch (ConcurrentModificationException | ArrayIndexOutOfBoundsException | NullPointerException e) {
             // same weirdness as getClosestFusingCreeper. a tick with no creepers ends a step, the next tick starts it again
@@ -725,7 +832,9 @@ public class MobDefenseChain extends SingleTaskChain {
         boolean shieldReady = hasShield(mod) && !mod.getEntityTracker().entityFound(ThrownSplashPotion.class, ThrownLingeringPotion.class)
                 && !player.getCooldowns().isOnCooldown(new ItemStack(StorageHelper.getItemStackInSlot(PlayerSlot.OFFHAND_SLOT).getItem()));
         boolean noHeading = noWayOut(mod, seen);
-        CreeperStep.Event event = _creeperStep.step(now, seen, shieldReady, mode, enabled, _brain.recovering(), noHeading);
+        CreeperStep.Event event = _creeperStep.step(now, seen, shieldReady, mode, enabled, noHeading);
+        for (CreeperStep.Park park : _creeperStep.parkedNow()) Debug.logInternal(CombatLog.creeperParked(dimension, park));
+        for (CreeperStep.Unpark unpark : _creeperStep.unparkedNow()) Debug.logInternal(CombatLog.creeperUnparked(dimension, unpark));
         // (a step that starts boxed in comes back as CORNERED, it is still the start of the step)
         if ((event == CreeperStep.Event.START || event == CreeperStep.Event.CORNERED) && _creeperStep.shouldLog()) {
             Debug.logInternal(CombatLog.creeperStep(dimension, _creeperStep.startedAt()));
@@ -735,6 +844,7 @@ public class MobDefenseChain extends SingleTaskChain {
             _capSince = Long.MIN_VALUE;
             _capDone = false;
             _capPlaced = false;
+            _capBeside = null;
             _capCreeper = _creeperStep.active() ? _creeperStep.creeperId() : -1;
             dropCapSneak(mod);
         }
@@ -744,16 +854,47 @@ public class MobDefenseChain extends SingleTaskChain {
             _capAbove = held != null && CreeperCap.creeperAbove(true, held.getY() - player.getY(),
                     Math.hypot(held.getX() - player.getX(), held.getZ() - player.getZ()));
         }
+        _creeperNoHeading = noHeading;
+        // a way out opened before the block went up: nobody needs the wall
+        if (!noHeading && !_capPlaced) _capBeside = null;
+        // no way out and the creeper down the tunnel with us: a wall beside us, picked once per step
+        if (_creeperStep.active() && noHeading && !_capAbove && _capBeside == null && !_capDone) {
+            Entity held = mod.getWorld().getEntity(_creeperStep.creeperId());
+            _capBeside = held == null ? null : besideTarget(mod, held);
+        }
         // the cap's share of the fuse counts from the first tick there is something to cap (we may have been in the air
         // for the start of the step, and then there was no answer to give)
-        if (_capAbove && _capSince == Long.MIN_VALUE) _capSince = now;
+        if ((_capAbove || _capBeside != null) && _capSince == Long.MIN_VALUE) _capSince = now;
         // out of time: the shield has it, and the food chain gets its hands back if there is no shield
-        if (_capSince != Long.MIN_VALUE && !CreeperCap.inWindow(now - _capSince)) _capDone = true;
+        if (_capSince != Long.MIN_VALUE && !CreeperCap.inWindow(GameClock.since(_capSince, now))) _capDone = true;
+    }
+
+    // a reset forgets the parked ones too, say so once (a perch resets every tick, there is nothing left to say after the first)
+    private void resetCreeperStep(Dimension dimension, String why) {
+        int parked = _creeperStep.parkedCount();
+        if (parked > 0) Debug.logInternal(CombatLog.creeperParkForgot(dimension, parked, why));
+        _creeperStep.reset();
+    }
+
+    // the cell for the wall beside us, or null when there is no point: only a cell a block can still go in, with nobody
+    // standing in it. whether there is anything to click on is placeCell's problem
+    private BlockPos besideTarget(AltoClef mod, Entity creeper) {
+        LocalPlayer player = mod.getPlayer();
+        Level level = mod.getWorld();
+        int[] off = CreeperCap.besideCell(true, creeper.getX() - player.getX(), player.getY(), creeper.getY(),
+                creeper.getZ() - player.getZ());
+        if (off == null) return null;
+        BlockPos cell = player.blockPosition().offset(off[0], off[1], off[2]);
+        if (!level.getBlockState(cell).canBeReplaced()
+                || !level.isUnobstructed(Blocks.STONE.defaultBlockState(), cell, CollisionContext.of(player))) {
+            return null;
+        }
+        return cell;
     }
 
     // the same question CreeperStepTask asks before it sprints: is there anywhere to run. asked about the creeper the step
-    // holds, or the nearest lit one in TRIGGER when there is no step yet. airborne is nobody's answer (the task keeps what it
-    // was doing there too)
+    // holds, or the nearest one inside TRIGGER when there is no step yet, with every other lit or close one counted in the
+    // heading. airborne is nobody's answer (the task keeps what it was doing there too)
     private boolean noWayOut(AltoClef mod, List<CreeperStep.Seen> seen) {
         LocalPlayer player = mod.getPlayer();
         if (!player.onGround() && !player.isInWater()) return false;
@@ -761,7 +902,7 @@ public class MobDefenseChain extends SingleTaskChain {
         double best = Double.POSITIVE_INFINITY;
         for (CreeperStep.Seen s : seen) {
             boolean ask = _creeperStep.active() ? s.id() == _creeperStep.creeperId()
-                    : s.lit() && s.distance() <= CreeperStep.TRIGGER && s.distance() < best;
+                    : s.distance() <= CreeperStep.TRIGGER && CreeperStep.triggers(s) && s.distance() < best;
             if (ask) {
                 id = s.id();
                 best = s.distance();
@@ -770,32 +911,8 @@ public class MobDefenseChain extends SingleTaskChain {
         if (id < 0) return false;
         Entity creeper = mod.getWorld().getEntity(id);
         if (creeper == null) return false;
-        return CreeperEscape.choose(player.getX(), player.getY(), player.getZ(), creeper.getX(), creeper.getZ(),
+        return CreeperEscape.choose(player.getX(), player.getY(), player.getZ(), CreeperStepTask.threats(mod, creeper),
                 CreeperStepTask.cells(mod.getWorld())) == null;
-    }
-
-    // stuff a creeper popping beside would cost us: a portal frame on its way (obsidian, or the portal itself), a bed, storage,
-    // a furnace of any kind, a table. within NEAR_STUFF of its feet, the blast's own reach for this sort of block more or less
-    private static final int NEAR_STUFF = 5;
-
-    private static boolean nearStuff(Level level, BlockPos center) {
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        for (int dx = -NEAR_STUFF; dx <= NEAR_STUFF; dx++) {
-            for (int dy = -NEAR_STUFF; dy <= NEAR_STUFF; dy++) {
-                for (int dz = -NEAR_STUFF; dz <= NEAR_STUFF; dz++) {
-                    if (dx * dx + dy * dy + dz * dz > NEAR_STUFF * NEAR_STUFF) continue;
-                    pos.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
-                    if (isStuff(level.getBlockState(pos).getBlock())) return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static boolean isStuff(Block block) {
-        return block == Blocks.NETHER_PORTAL || block == Blocks.OBSIDIAN || block == Blocks.CRAFTING_TABLE
-                || block instanceof BedBlock || block instanceof ChestBlock || block instanceof BarrelBlock
-                || block instanceof AbstractFurnaceBlock;
     }
 
     // the next few nodes of the path we are walking, as block corners. empty when nothing is pathing. skipCurrent leaves out
@@ -840,10 +957,6 @@ public class MobDefenseChain extends SingleTaskChain {
 
     public void resetForceField() {
         _killAura.setRange(Double.POSITIVE_INFINITY);
-    }
-
-    public boolean isPuttingOutFire() {
-        return _wasPuttingOutFire;
     }
 
     @Override

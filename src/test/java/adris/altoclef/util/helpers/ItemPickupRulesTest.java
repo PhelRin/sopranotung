@@ -196,4 +196,25 @@ public class ItemPickupRulesTest {
     public void aDropWithNoRoomAndNothingToThrowIsGivenUp() {
         assertEquals(ItemPickupRules.Room.GIVE_UP, ItemPickupRules.room(false, false));
     }
+
+    @Test
+    public void onlyTheValuablesAreWorthAWetPickup() {
+        for (String item : new String[]{"ender_eye", "ender_pearl", "blaze_rod", "diamond_pickaxe", "iron_sword", "diamond_sword", "shield",
+                "water_bucket", "iron_chestplate", "iron_boots", "diamond_helmet", "diamond_leggings"}) {
+            assertTrue(item, ItemPickupRules.worthSwimming(item));
+        }
+        for (String item : new String[]{"cobblestone", "stone_pickaxe", "wooden_sword", "bucket", "bread", "iron_ingot", "leather_helmet"}) {
+            assertFalse(item, ItemPickupRules.worthSwimming(item));
+        }
+    }
+
+    @Test
+    public void wearableArmorGetsASlotFromTheLastResort() {
+        // the golden helmet on the death pile, a bag of things we keep and nothing garbage
+        assertTrue(ItemPickupRules.canMakeRoom(false, true, true));
+        assertFalse(ItemPickupRules.canMakeRoom(false, true, false));
+        assertFalse(ItemPickupRules.canMakeRoom(false, false, true));
+        assertTrue(ItemPickupRules.canMakeRoom(true, false, false));
+        assertEquals(ItemPickupRules.Room.MAKE_ROOM, ItemPickupRules.room(false, ItemPickupRules.canMakeRoom(false, true, true)));
+    }
 }

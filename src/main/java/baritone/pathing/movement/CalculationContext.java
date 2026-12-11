@@ -25,6 +25,7 @@ import baritone.api.pathing.movement.ActionCosts;
 import baritone.cache.WorldData;
 import baritone.pathing.path.PathExecutor;
 import baritone.pathing.precompute.PrecomputedData;
+import baritone.utils.BridgeBudget;
 import baritone.utils.ExperimentalMovement;
 import baritone.utils.BlockStateInterface;
 import baritone.utils.ToolSet;
@@ -89,7 +90,7 @@ public class CalculationContext {
     public final float blockReach;
     public final boolean hasThrowaway;
     public final boolean canSprint;
-    protected final double placeBlockCost; // protected because you should call the function instead
+    protected double placeBlockCost; // protected because you should call the function instead. only the real bag constructor rescales it
     public final boolean allowBreak;
     public final List<Block> allowBreakAnyway;
     public final boolean allowParkour;
@@ -107,6 +108,13 @@ public class CalculationContext {
     private baritone.pathing.tungsten.TungstenJumps.Cache tungsten;
     public final boolean assumeWalkOnWater;
     public boolean allowFallIntoLava;
+    // on fire right now, so the lava is already our problem and whatever block gets us out wins, see costOfPlacingAt
+    public boolean burning;
+    // the rule costs about 5% of the whole search, asked on every node that could place. lava is what the nether is made of and no water
+    // gets you out of it there, the overworld has a bucket and doesn't pay for it. true by default, a hand built context has no world
+    public boolean lavaWakes = true;
+    // one per context so the cost code isn't building a lambda per bridge candidate
+    public final LavaWake.Cells lavaCells = (x, y, z) -> LavaWake.cell(get(x, y, z));
     public final int frostWalker;
     // what a block of walking costs over soul sand, which soul speed boots change from slow to fast
     public final double soulSandWalkCost;
@@ -144,6 +152,9 @@ public class CalculationContext {
     // moves the executor just gave up on, see FailedMoves. only A* adds it, never calculateCost, or the executor's per tick
     // cost recheck would cancel a perfectly good path for walking near an old failure
     public final FailedMoves.Snapshot failedMoves;
+    // nether only: price the nodes next to a drop, see CliffAvoidance. like failedMoves it is A* only, never calculateCost
+    // (not final so a test can put a context in the nether without a world to ask)
+    public boolean cliffEdges;
     // rowing, when there's a boat to row. equal to waterWalkSpeed when there isn't so the min is a no-op
     public final double boatWaterSpeed;
     // BoatTrip won't get the boat out for a shorter row of water than this, so the planner doesn't price one either
@@ -156,6 +167,13 @@ public class CalculationContext {
     private static final int BOAT_CACHE_SIZE = 128;
     private long[] boatKeys;
     private boolean[] boatAnswers;
+    // the walk-through rules run a predicate loop per walkability check and every neighbour asks the same block. same shape as
+    // the boat cache: the claiming thread's alone, null when no rule is registered. it also pins each block's answer for the
+    // rest of the search, so a rule that reads a task field the main thread rewrites can't flip mid way (that is a behaviour
+    // change on purpose, a slot that got evicted can still be asked again and see the newer answer)
+    private static final int WALK_THROUGH_CACHE_BITS = 12;
+    private long[] walkThroughKeys;
+    private boolean[] walkThroughAnswers;
     public final double breakBlockAdditionalCost;
     // ticks the bot sits idle after a block that took more than one tick to break, see BlockBreakHelper
     public final double breakIdleTicks;
@@ -203,12 +221,21 @@ public class CalculationContext {
     }
 
     public CalculationContext(IBaritone baritone, boolean forUseOnAnotherThread) {
+        this(baritone, forUseOnAnotherThread, true);
+    }
+
+    // scaleByBag off is for the trip ask's real side, which has to price blocks like the pretend side does
+    public CalculationContext(IBaritone baritone, boolean forUseOnAnotherThread, boolean scaleByBag) {
         this(
                 baritone,
                 forUseOnAnotherThread,
                 new ToolSet(baritone.getPlayerContext().player()),
                 Baritone.settings().allowPlace.value && ((Baritone) baritone).getInventoryBehavior().hasGenericThrowaway()
         );
+        if (scaleByBag) {
+            // 0 stays 0 (the lava escape zeroes the penalty) and infinity stays infinity
+            this.placeBlockCost *= BridgeBudget.placeCostScale(((Baritone) baritone).getInventoryBehavior().spareThrowawayCount(), ExperimentalMovement.inNether(world));
+        }
     }
 
     // the real player with a different bag: the what-if search (trip asks) hands in pretend blocks and a pretend pickaxe,
@@ -230,6 +257,9 @@ public class CalculationContext {
                 baritone.getPlayerContext().player().getHealth() + baritone.getPlayerContext().player().getAbsorptionAmount(),
                 hasBoat(baritone, baritone.getPlayerContext().player())
         );
+        // not with the other arguments because a context built by hand has no fire to be on
+        this.burning = baritone.getPlayerContext().player().isOnFire();
+        this.lavaWakes = baritone.getPlayerContext().world().dimension() == Level.NETHER;
     }
 
     // no soul speed boots, which is every test and bench that was written before they existed
@@ -271,6 +301,7 @@ public class CalculationContext {
         // one read of the dimension, off the world we were handed and not the player's, so a hand built context agrees with itself
         boolean nether = ExperimentalMovement.inNether(world);
         this.hurtingFallsOk = ExperimentalMovement.hurtingFallsOk(nether, fastMode);
+        this.cliffEdges = nether;
         this.fastModeMinHealth = Baritone.settings().fastModeMinHealth.value;
         this.fallDamageCost = Baritone.settings().fallDamageCost.value;
         this.jumpBias = ExperimentalMovement.jumpBias();
@@ -479,7 +510,8 @@ public class CalculationContext {
         for (EquipmentSlot slot : slots) {
             ItemEnchantments itemEnchantments = player.getItemBySlot(slot).getEnchantments();
             for (Holder<Enchantment> enchant : itemEnchantments.keySet()) {
-                if (enchant.is(wanted)) {
+                // frost walker in your hand or on your chest does nothing, only the slot the enchant is for counts
+                if (enchant.is(wanted) && enchant.value().matchingSlot(slot)) {
                     level = itemEnchantments.getLevel(enchant);
                 }
             }
@@ -545,6 +577,11 @@ public class CalculationContext {
         boatKeys = new long[BOAT_CACHE_SIZE];
         java.util.Arrays.fill(boatKeys, Long.MIN_VALUE);
         boatAnswers = new boolean[BOAT_CACHE_SIZE];
+        if (altoAvoidWalkThrough != null) {
+            walkThroughKeys = new long[1 << WALK_THROUGH_CACHE_BITS];
+            java.util.Arrays.fill(walkThroughKeys, Long.MIN_VALUE);
+            walkThroughAnswers = new boolean[1 << WALK_THROUGH_CACHE_BITS];
+        }
         miningOwner = Thread.currentThread();
         bsi.claimCache();
     }
@@ -556,6 +593,8 @@ public class CalculationContext {
         miningOwner = null;
         boatKeys = null;
         boatAnswers = null;
+        walkThroughKeys = null;
+        walkThroughAnswers = null;
         miningKeys = null;
         miningKeysFalling = null;
         miningVals = null;
@@ -601,6 +640,10 @@ public class CalculationContext {
         if (!Baritone.settings().allowPlaceInFluidsFlow.value && !current.getFluidState().isEmpty() && !current.getFluidState().isSource()) {
             return COST_INF;
         }
+        // last on purpose, this is the only check here that has to go ask the world anything
+        if (lavaWakes && !burning && LavaWake.wakes(lavaCells, x, y, z)) {
+            return COST_INF;
+        }
         return placeBlockCost;
     }
 
@@ -642,7 +685,19 @@ public class CalculationContext {
     }
 
     public boolean altoAvoidsWalkThrough(int x, int y, int z) {
-        return altoAvoidWalkThrough != null && altoAnyMatch(altoAvoidWalkThrough, x, y, z);
+        if (altoAvoidWalkThrough == null) {
+            return false;
+        }
+        if (Thread.currentThread() != miningOwner || walkThroughKeys == null) {
+            return altoAnyMatch(altoAvoidWalkThrough, x, y, z);
+        }
+        long key = BlockPos.asLong(x, y, z);
+        int slot = (int) ((key * 0x9E3779B97F4A7C15L) >>> (64 - WALK_THROUGH_CACHE_BITS));
+        if (walkThroughKeys[slot] != key) {
+            walkThroughKeys[slot] = key;
+            walkThroughAnswers[slot] = altoAnyMatch(altoAvoidWalkThrough, x, y, z);
+        }
+        return walkThroughAnswers[slot];
     }
 
     private boolean altoAnyMatch(Predicate<BlockPos>[] predicates, int x, int y, int z) {

@@ -50,10 +50,22 @@ public final class ApproachRules {
 
     public static Plan plan(boolean childLive, boolean inRange, boolean shot, boolean ready, boolean safeToCancel, boolean tooClose,
                             boolean waitedLong, Policy policy) {
+        return plan(childLive, inRange, shot, ready, safeToCancel, tooClose, waitedLong, policy, false);
+    }
+
+    // comesToUs: the mob teleports onto us (an enderman), so out of reach we stand and let it, a walk after it is a path to
+    // wherever it just was. in reach with no clear shot is still the old rules' (a new angle)
+    public static Plan plan(boolean childLive, boolean inRange, boolean shot, boolean ready, boolean safeToCancel, boolean tooClose,
+                            boolean waitedLong, Policy policy, boolean comesToUs) {
+        if (comesToUs && !inRange) {
+            return Plan.WAIT;
+        }
         if (inRange && shot) {
             // (first, before the swing is even considered: a kill task that was told to swing for this long and has not is
             // stuck in the swing's own gates too, a hop waiting on a fall that never comes, and no path is what blocks it)
-            if (policy == Policy.KILL && waitedLong) {
+            // an angry enderman gets it from the first tick: it hits for 3+ a go and teleports off once it's hurt, so waiting on
+            // a hop or a path step to land is handing it the first hit. no crits on endermen, fine
+            if (policy == Policy.KILL && (waitedLong || comesToUs)) {
                 return Plan.SWING_NOW;
             }
             if (ready && safeToCancel) {
@@ -77,6 +89,12 @@ public final class ApproachRules {
             return childLive ? Plan.KEEP_CHILD : Plan.WAIT;
         }
         return Plan.WANDER;
+    }
+
+    // the kill tasks' waitedLong: the stand clock ran out, or something is biting us in reach and waiting out a path step
+    // just feeds it free hits (not on a rim, there the rim step is the way off and has its own say)
+    public static boolean swingWaited(boolean standWaited, boolean underFire, boolean rimWide) {
+        return standWaited || (underFire && !rimWide);
     }
 
     // nothing to interact with this tick. a wander we already have as our child keeps going even when baritone says it is not

@@ -1,12 +1,15 @@
 package adris.altoclef.util.helpers;
 
+import baritone.command.defaults.ExecutionControlCommands;
 import baritone.Baritone;
+import baritone.altoclef.AltoClefSettings;
 import adris.altoclef.AltoSettings;
 import adris.altoclef.AltoClef;
 import adris.altoclef.Debug;
 import adris.altoclef.TaskCatalogue;
 import baritone.utils.accessor.IAbstractFurnaceMenu;
 import adris.altoclef.tasks.CraftInInventoryTask;
+import adris.altoclef.tasks.speedrun.gamer.end.EndGear;
 import adris.altoclef.util.CraftingRecipe;
 import adris.altoclef.util.ItemTarget;
 import adris.altoclef.util.MiningRequirement;
@@ -56,6 +59,10 @@ public class StorageHelper {
 
     public static void closeScreen() {
         if (Minecraft.getInstance().player == null)
+            return;
+        // paused means the player has the wheel, and a menu they opened is theirs. a task still ticking under the pause
+        // (they do) closed it on them every tick. #stop clears the pause before the task stops, so cleanup still gets here
+        if (ExecutionControlCommands.isPaused())
             return;
         Screen screen = Minecraft.getInstance().gui.screen();
         if (screen == null) {
@@ -296,6 +303,29 @@ public class StorageHelper {
         return at(bag, GarbageRules.junkPick(entries(mod, bag, bagFoodUnits(mod)), reserve()));
     }
 
+    // the End's beds and wool in this slot (DropRoom.reserved). the victim throw's last look, the bag may have changed since the room decision
+    public static boolean reservedForTheEnd(AltoClef mod, Slot slot) {
+        Bag bag = bag(mod);
+        boolean[] forTheEnd = DropRoom.reserved(bag.stacks, EndGear.reserveBeds());
+        for (int i = 0; i < forTheEnd.length; i++) {
+            if (forTheEnd[i] && bag.slots.get(i).equals(slot)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // empty bag slots, the end prep's gate logs it
+    public static int freeBagSlots(AltoClef mod) {
+        int free = 0;
+        for (ItemStack stack : bag(mod).stacks) {
+            if (stack.isEmpty()) {
+                free++;
+            }
+        }
+        return free;
+    }
+
     // one look at the bag and its garbage pick, held for a tick of pile drops so each drop does not read the bag again
     public static GarbageView garbageView(AltoClef mod) {
         return new GarbageView(mod);
@@ -352,6 +382,104 @@ public class StorageHelper {
             return GarbageRules.dropIsNextPick(entriesAt(after), _pick, in, _reserve, _throwUnused, after, _floor);
         }
 
+        // room for a drop with the bag as it is: FIT, EVICT a slot, or NONE (see DropRoom). the death pile's filter, the
+        // pickup and the throw all go by this one answer
+        public Room room(ItemStack drop) {
+            if (hasRoomFor(_mod, drop)) {
+                return new Room(DropRoom.Decision.FIT, Optional.empty(), null);
+            }
+            Optional<Slot> lastResort = Optional.empty();
+            if (wouldWear(_mod, drop)) {
+                // the last resort stack has to be one the free slot task may actually throw, else it swaps protected stacks round for ever
+                lastResort = getLastResortSlot(_mod).filter(slot -> ItemHelper.canDropStack(_mod, getItemStackInSlot(slot)));
+            }
+            boolean core = ItemValue.isCore(drop.getItem());
+            DropRoom.Decision d = DropRoom.decide(false, _pick, _pick >= 0 && dropIsNext(drop), lastResort.isPresent(), core,
+                    core ? victims() : List.of());
+            if (d.kind() != DropRoom.Kind.EVICT) {
+                return new Room(d, Optional.empty(), null);
+            }
+            Optional<Slot> slot = d.source() == DropRoom.Source.WEAR ? lastResort : Optional.of(_bag.slots.get(d.slot()));
+            return new Room(d, slot, getItemStackInSlot(slot.get()).copy());
+        }
+
+        // a full bag the bed errand wants a slot in, no drop in sight (DropRoom.shed). same throw as a room() EVICT, or NO.
+        // blockFloor = the End gate's minBuildBlocks
+        public Room shed(int blockFloor) {
+            return evictAt(DropRoom.shed(_pick, victims(), blockFloor));
+        }
+
+        // END_PREP's gear steps with the beds done (DropRoom.shedGear). blockFloor = the step's buildBlocks
+        public Room shedGear(int blockFloor) {
+            return evictAt(DropRoom.shedGear(_pick, victims(), blockFloor));
+        }
+
+        // the night bed's narrow throw (DropRoom.shedBlocks): a build stack the floor can spare, or NO. the evict throw has no
+        // canDropStack veto, so the protected list gets asked here. by count though: the stone kit's cobble floor protects
+        // cobble while it owes a few, and keeping all 80 for a floor of 9 would leave the bed for nothing
+        public Room shedBlocks(int blockFloor) {
+            List<DropRoom.Stack> bag = victims();
+            Map<Item, Integer> held = new HashMap<>();
+            for (DropRoom.Stack s : bag) {
+                if (!s.stack().isEmpty()) held.merge(s.stack().getItem(), s.stack().getCount(), Integer::sum);
+            }
+            for (int i = 0; i < bag.size(); i++) {
+                DropRoom.Stack s = bag.get(i);
+                Item item = s.stack().getItem();
+                if (s.keep() || s.stack().isEmpty() || !_mod.getBehaviour().isProtected(item)) continue;
+                int reserved = _mod.getExtraBaritoneSettings().reservedCount(item);
+                // protected with no count on record means keep all of it. a 0 here is a missing entry, not a free stack
+                if (reserved <= 0) reserved = AltoClefSettings.FULLY_RESERVED;
+                if (held.get(item) - s.stack().getCount() < reserved) {
+                    bag.set(i, new DropRoom.Stack(s.stack(), s.tier(), true, s.build(), s.gate()));
+                }
+            }
+            return evictAt(DropRoom.shedBlocks(bag, blockFloor));
+        }
+
+        private Room evictAt(int i) {
+            if (i < 0) {
+                return new Room(DropRoom.Decision.NO, Optional.empty(), null);
+            }
+            Slot slot = _bag.slots.get(i);
+            return new Room(new DropRoom.Decision(DropRoom.Kind.EVICT, DropRoom.Source.VICTIM, i), Optional.of(slot), getItemStackInSlot(slot).copy());
+        }
+
+        private List<DropRoom.Stack> victims() {
+            List<DropRoom.Stack> out = new ArrayList<>(_bag.stacks.size());
+            boolean[] forTheEnd = DropRoom.reserved(_bag.stacks, EndGear.reserveBeds());
+            for (int i = 0; i < _bag.stacks.size(); i++) {
+                ItemStack stack = _bag.stacks.get(i);
+                Item item = stack.getItem();
+                int units = GarbageRules.keepUnits(stack);
+                // wouldWear too: wear[] only keeps the best piece per slot, a second helmet for a bare head still counts
+                boolean keep = forTheEnd[i] || _bag.wear[i] || wouldWear(_mod, stack) || AltoSettings.isImportant(item)
+                        || (stack.isEnchanted() && Baritone.settings().altoDontThrowAwayEnchantedItems.value)
+                        || (stack.has(DataComponents.CUSTOM_NAME) && Baritone.settings().altoDontThrowAwayCustomNameItems.value)
+                        || (units > 0 && GarbageRules.keepsFood(_foodUnits, units, _floor));
+                boolean build = item instanceof BlockItem && (isThrowaway(item) || ItemHelper.isCoreBuildBlock(item));
+                // the gate's count, MinecraftFacts.buildBlocks asks the same two
+                boolean gate = AltoSettings.isBuildBlock(item) && AltoSettings.isThrowaway(item);
+                out.add(new DropRoom.Stack(stack, stack.isEmpty() ? ItemValue.REST : ItemValue.tierOf(_mod, stack, false), keep, build, gate));
+            }
+            return out;
+        }
+
+        // the bag in one line for the death pile's log: free slots and every stack
+        public String dump() {
+            int free = 0;
+            StringBuilder sb = new StringBuilder();
+            for (ItemStack stack : _bag.stacks) {
+                if (stack.isEmpty()) {
+                    free++;
+                    continue;
+                }
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(ItemHelper.stripItemName(stack.getItem())).append(" x").append(stack.getCount());
+            }
+            return free + " free: " + sb;
+        }
+
         // only food stacks answer mayGo differently for another total, so the rest is reused as is
         private List<GarbageRules.Entry> entriesAt(int units) {
             if (units == _foodUnits) {
@@ -368,16 +496,39 @@ public class StorageHelper {
         }
     }
 
+    // what GarbageView.room says about a drop. slot and victim are set for an EVICT: the slot to throw and what has to still
+    // be in it when the throw happens
+    public record Room(DropRoom.Decision decision, Optional<Slot> slot, ItemStack victim) {
+        public DropRoom.Kind kind() {
+            return decision.kind();
+        }
+    }
+
+    // an empty slot, or a stack of the same thing with space left, takes at least some of a drop (ItemPickupRules.hasRoom)
+    public static boolean hasRoomFor(AltoClef mod, ItemStack drop) {
+        List<ItemStack> slots = mod.getPlayer().getInventory().getNonEquipmentItems();
+        int[] counts = new int[slots.size()];
+        boolean[] sameKind = new boolean[slots.size()];
+        for (int i = 0; i < counts.length; i++) {
+            ItemStack there = slots.get(i);
+            counts[i] = there.isEmpty() ? 0 : there.getCount();
+            sameKind[i] = ItemStack.isSameItemSameComponents(there, drop);
+        }
+        return ItemPickupRules.hasRoom(counts, sameKind, drop.getMaxStackSize());
+    }
+
     // EnsureFreeCursorSlotTask's way out when it holds something we keep and getGarbageSlot has nothing: the lowest bag stack that
-    // is not on the important list (or armor we would wear). the food floor and the protect list are soft, a deadlock is not
+    // is not on the important list (or armor we would wear, or the End's, DropRoom.reserved). the food floor and the protect list are
+    // soft, a deadlock is not
     public static Optional<Slot> getLastResortSlot(AltoClef mod) {
         Bag bag = bag(mod);
+        boolean[] forTheEnd = DropRoom.reserved(bag.stacks, EndGear.reserveBeds());
         final List<Slot> slots = new ArrayList<>();
         final List<GarbageRules.Cand> cands = new ArrayList<>();
         final boolean[] guarded = new boolean[bag.slots.size()];
         for (int i = 0; i < bag.slots.size(); i++) {
             ItemStack stack = bag.stacks.get(i);
-            if (stack.isEmpty() || bag.wear[i] || AltoSettings.isImportant(stack.getItem()))
+            if (stack.isEmpty() || forTheEnd[i] || bag.wear[i] || AltoSettings.isImportant(stack.getItem()))
                 continue;
             guarded[cands.size()] = ItemHelper.isStackProtected(mod, stack);
             slots.add(bag.slots.get(i));
@@ -432,10 +583,10 @@ public class StorageHelper {
         return false;
     }
 
-    // the blocks that count as building materials: throwaway blocks minus the ones that fall over. the count and the collect
+    // the blocks that count as building materials: throwaway blocks baritone can place (AltoSettings.isBuildBlock). the count and the collect
     // target both come from here, or a bag of gravel finishes the collect task and still reads as no blocks at all
     public static Item[] getBuildingMaterials(AltoClef mod) {
-        return Arrays.stream(AltoSettings.getThrowawayItems(mod, true)).filter(item -> item instanceof BlockItem && !item.equals(Items.GRAVEL) && !item.equals(Items.SAND)).toArray(Item[]::new);
+        return Arrays.stream(AltoSettings.getThrowawayItems(mod, true)).filter(AltoSettings::isBuildBlock).toArray(Item[]::new);
     }
 
     public static int getBuildingMaterialCount(AltoClef mod) {
@@ -590,14 +741,24 @@ public class StorageHelper {
      * count on purpose: the answer must not shrink just because the crafting task already moved the ingredients in.
      */
     public static int craftsPossible(AltoClef mod, CraftingRecipe recipe, int cap) {
+        Map<Item, Integer> inGrid = gridContents(openCraftGridInputs(recipe.isBig()));
+        return CraftMath.maxCrafts(recipeOptions(recipe), item -> mod.getItemStorage().getItemCountInventoryOnly(item) + inGrid.getOrDefault(item, 0), cap);
+    }
+
+    // the same count as craftsPossible, so the answer doesn't move as the grid fills
+    public static int perSlotToFill(AltoClef mod, CraftingRecipe recipe, int perSlot) {
+        Map<Item, Integer> inGrid = gridContents(openCraftGridInputs(recipe.isBig()));
+        return CraftMath.perSlotToFill(recipeOptions(recipe), item -> mod.getItemStorage().getItemCountInventoryOnly(item) + inGrid.getOrDefault(item, 0), perSlot);
+    }
+
+    private static List<List<Item>> recipeOptions(CraftingRecipe recipe) {
         List<List<Item>> slots = new ArrayList<>();
         for (int i = 0; i < recipe.getSlotCount(); ++i) {
             ItemTarget needs = recipe.getSlot(i);
             if (needs == null || needs.isEmpty()) continue;
             slots.add(Arrays.asList(needs.getMatches()));
         }
-        Map<Item, Integer> inGrid = gridContents(openCraftGridInputs(recipe.isBig()));
-        return CraftMath.maxCrafts(slots, item -> mod.getItemStorage().getItemCountInventoryOnly(item) + inGrid.getOrDefault(item, 0), cap);
+        return slots;
     }
 
     // the one count for "what can a craft use": the bag (cursor included) plus whatever sits in the open grid, the same rule

@@ -8,6 +8,7 @@ import adris.altoclef.tasksystem.Task;
 import adris.altoclef.trackers.BanPolicy;
 import adris.altoclef.trackers.EntityTracker;
 import adris.altoclef.util.baritone.GoalFollowEntity;
+import adris.altoclef.util.helpers.PortalExit;
 import adris.altoclef.util.helpers.WorldHelper;
 import adris.altoclef.util.progresscheck.MovementProgressChecker;
 import adris.altoclef.ui.HudText;
@@ -27,6 +28,7 @@ public class GetToEntityTask extends Task implements ITaskRequiresGrounded {
     private final MovementProgressChecker _progress = new MovementProgressChecker();
     private final TimeoutWanderTask _wanderTask = new TimeoutWanderTask(5);
     private final CalcFailureWatch _calcWatch = new CalcFailureWatch();
+    private final ChaseStallWatch _chase = new ChaseStallWatch();
     private final Entity _entity;
     private final double _closeEnoughDistance;
     private Task _unstuckTask = null;
@@ -110,8 +112,7 @@ public class GetToEntityTask extends Task implements ITaskRequiresGrounded {
         if (WorldHelper.isInNetherPortal(mod)) {
             if (!mod.getClientBaritone().getPathingBehavior().isPathing()) {
                 setDebugState("Getting out from nether portal");
-                mod.getInputControls().hold(Input.SNEAK);
-                mod.getInputControls().hold(Input.MOVE_FORWARD);
+                PortalExit.step(mod);
                 return null;
             } else {
                 mod.getInputControls().release(Input.SNEAK);
@@ -124,6 +125,23 @@ public class GetToEntityTask extends Task implements ITaskRequiresGrounded {
                 mod.getInputControls().release(Input.MOVE_BACK);
                 mod.getInputControls().release(Input.MOVE_FORWARD);
             }
+        }
+        // the checks below all stand down while baritone is pathing (and the shimmy and the wander own the bot), and a swimmer
+        // in a flooded pocket replans forever. not going anywhere for 45 s is the same verdict as no path
+        if (mod.getPlayer().closerThan(_entity, _closeEnoughDistance)) {
+            _chase.reset();
+        } else if (!(_entity instanceof Player) && _chase.stalled(WorldHelper.getTicks(), mod.getPlayer().getX(), mod.getPlayer().getY(), mod.getPlayer().getZ())) {
+            Debug.logMessage("Not getting anywhere chasing the " + HudText.entityType(_entity.getType()) + ", dropping it.");
+            _chase.reset();
+            if (_onNoPath != null) {
+                _onNoPath.run();
+            } else {
+                BanPolicy.chaseStalled(mod.getBans(), _entity.getId(), EntityTracker.describe(_entity));
+            }
+            // the ban stops us at the reachable check below, a callback has to be taken at its word
+            mod.getClientBaritone().getCustomGoalProcess().onLostControl();
+            setDebugState("No way to get to the target");
+            return null;
         }
         if (_unstuckTask != null && _unstuckTask.isActive() && !_unstuckTask.isFinished(mod) && stuckInBlock(mod) != null) {
             setDebugState("Getting unstuck from block.");
@@ -153,7 +171,7 @@ public class GetToEntityTask extends Task implements ITaskRequiresGrounded {
         // another. players are never banned, a follower has to stay on someone who walks back across the river
         if (_calcWatch.failed(mod.getClientBaritone().getPathingBehavior().calcFailures()) && !(_entity instanceof Player)) {
             if (++_misses >= 2) {
-                Debug.logMessage("No path to " + _entity.getType().getDescriptionId() + ", not chasing it.");
+                Debug.logMessage("No path to the " + HudText.entityType(_entity.getType()) + ", not chasing it.");
                 if (_onNoPath != null) {
                     _onNoPath.run();
                     // the ban would have stopped us at the reachable check below, a callback has to do it itself

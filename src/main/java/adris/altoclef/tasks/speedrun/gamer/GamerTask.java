@@ -10,6 +10,7 @@ import adris.altoclef.eventbus.events.BlockPlaceEvent;
 import adris.altoclef.tasks.construction.StationBox;
 import adris.altoclef.tasks.container.AsyncSmelting;
 import adris.altoclef.tasks.container.SmeltSplit;
+import adris.altoclef.tasks.movement.IdleTask;
 import adris.altoclef.tasks.speedrun.gamer.config.GamerConfig;
 import adris.altoclef.tasks.speedrun.gamer.config.GamerConfigs;
 import adris.altoclef.tasks.speedrun.gamer.phases.DragonPhase;
@@ -24,12 +25,18 @@ import adris.altoclef.tasks.speedrun.gamer.phases.OpenPhase;
 import adris.altoclef.tasks.speedrun.gamer.phases.PortalPhase;
 import adris.altoclef.tasks.speedrun.gamer.phases.ReturnPhase;
 import adris.altoclef.tasks.speedrun.gamer.phases.RoomPhase;
+import adris.altoclef.tasks.movement.EnterNetherPortalTask;
+import adris.altoclef.tasks.movement.HealUpTask;
+import adris.altoclef.util.helpers.CombatRules;
+import adris.altoclef.tasks.speedrun.gamer.tasks.EscapeRun;
 import adris.altoclef.tasks.speedrun.gamer.tasks.NetherRecoverTask;
 import adris.altoclef.tasks.speedrun.gamer.tasks.BedCraft;
 import adris.altoclef.tasks.speedrun.gamer.tasks.NetherTripRules;
 import adris.altoclef.tasks.speedrun.gamer.tasks.NightBeds;
 import adris.altoclef.tasks.speedrun.gamer.tasks.NightSleepTask;
+import adris.altoclef.tasks.speedrun.gamer.tasks.PortalBedStep;
 import adris.altoclef.tasks.speedrun.gamer.tasks.ShelterTask;
+import adris.altoclef.tasks.speedrun.gamer.tasks.StepOutOfPortalTask;
 import adris.altoclef.tasks.speedrun.gamer.tasks.RecoverItemsTask;
 import adris.altoclef.tasks.speedrun.gamer.tasks.RecoverRules;
 import adris.altoclef.tasksystem.Task;
@@ -46,6 +53,7 @@ import baritone.Baritone;
 import baritone.altoclef.SettingsOverrides;
 import baritone.api.Settings;
 import baritone.api.utils.Dimension;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.longs.LongSets;
 import net.minecraft.client.Minecraft;
@@ -76,6 +84,8 @@ public class GamerTask extends Task {
     // what a full inventory (altoThrowAwayUnusedItems, which the run forces on) must never throw away: the gear and
     // materials the End needs, wool until it is beds, the stuff the next phases still have to smelt, trade and craft with
     private static final Item[] PROTECTED = protectedItems();
+    // the same list for ItemValue, which wants it whether or not a run is going
+    private static final Set<Item> GUARDED = new HashSet<>(List.of(PROTECTED));
     private static final Block[] TRACKED = ArrayUtils.addAll(new Block[]{
             Blocks.END_PORTAL_FRAME, Blocks.END_PORTAL, Blocks.CRAFTING_TABLE, Blocks.CHEST, Blocks.SPAWNER,
             Blocks.NETHER_PORTAL}, ItemHelper.itemsToBlocks(ItemHelper.BED));
@@ -83,6 +93,11 @@ public class GamerTask extends Task {
     private static final Item[] BUILD_BLOCKS = {Items.COBBLESTONE, Items.DIRT, Items.NETHERRACK, Items.END_STONE, Items.COBBLED_DEEPSLATE};
 
     private static final double SAVE_EVERY_SECONDS = 20;
+    // the keep-out wall's snapshot: how often, how far out the tracked portal blocks count (manhattan, a path that far off gets
+    // planned again long before it gets there), and the box we look at ourselves
+    private static final long PORTAL_SCAN_TICKS = 10;
+    private static final int PORTAL_WALL_REACH = 64;
+    private static final int PORTAL_BOX = 4;
     // an interrupt (mob defense flickering on and off) saves at most this often, wall clock
     private static final long INTERRUPT_SAVE_MILLIS = 5000;
     private static final double RECOVER_BUDGET_SECONDS = 90;
@@ -94,12 +109,16 @@ public class GamerTask extends Task {
     private final Host host = new Host();
     // the pickup for phases that do not run their own (sweepBenches)
     private final Workbenches benches = new Workbenches();
+    // the traps the tracker offers. here and not in the phases, every overworld phase walks to tracked blocks
+    private final DangerFilter danger = new DangerFilter();
 
     private AltoClef mod;
     private MinecraftFacts facts;
     private GamerConfig cfg;
     private RunState state;
     private Path statePath;
+    // static so it outlives the task: the idle runner keeps starting #gamer over, see sayFinishedOnce
+    private static String finishedSaidFor;
     // false until the first tick with a player loaded the run state. onStart runs again after every interrupt (eating, mob
     // defense) and that is only the task coming back, never a new run
     private boolean begun;
@@ -115,8 +134,9 @@ public class GamerTask extends Task {
     private BotBehaviour.State level;
     // watches for crafting tables, furnaces and smokers we place, so the registry (Workbenches) only ever takes back its own
     private Subscription<BlockPlaceEvent> placeWatch;
+    // the server's word on where we respawn (Respawn), written into the state as it comes
+    private RespawnWatch respawnWatch;
     // the engine owns the end portal walk flag: whatever a handler asked for last is put back on every (re)start
-    private boolean wantWalkOnPortal;
 
     private double lastSaveSeconds;
     private long lastWriteMillis;
@@ -129,15 +149,40 @@ public class GamerTask extends Task {
     private BlockPos deathPos;
     private long deathGameTime;
     private NetherTripRules.Cause deathCause = NetherTripRules.Cause.OTHER;
+    // what killed us, the entity's registry path ("piglin_brute"). null = nothing with a body did (a fall, fire, lava)
+    private String deathKiller;
     private RecoverItemsTask recover;
     // the pile's age clock (starts when it can be loaded, not at the death) and what the bag held the last tick we were alive
     private RecoverRules.Allowance allowance;
+    // the walk to the pile stands still to heal (RecoverRules.walkHold), same idea as the nether walk. recover is not ticked
+    // while we stand (it survives an interrupt anyway), so its own clock does not pay for the standing either
+    private final HealUpTask healUp = new HealUpTask();
+    private boolean recoverHolding;
+    private long recoverHeldTicks;
+    private long recoverHoldTick;
     // which pile the recovery is for, deathPos is already the next death's by the time we need it
     private BlockPos recoverPos;
     private Dimension recoverDimension;
     private DeathRules.Worth worth;
+    // a rich pile that waits for the day (DeathRules.waitsForDay): where, and in which dimension
+    private BlockPos waitingPile;
+    private Dimension waitingPileDimension;
     // the walk back into the nether for a pile we left there, alive for as long as state.netherTrip is set
     private NetherRecoverTask netherTrip;
+    // the walk back out of a nether we should not be in (WrongDimension)
+    private Task homeward;
+    // the walk out of a portal we stood in by accident while PortalKeepOut is on, and the portal cells the wall is made of
+    // (baritone asks from its own thread, so it reads a snapshot and a flag and never the world)
+    private StepOutOfPortalTask stepOut;
+    private volatile boolean portalWallOn;
+    private volatile LongSet portalCells = LongSets.EMPTY_SET;
+    private long portalScanTick = Long.MIN_VALUE;
+    // last tick the trip sat out a night hide, for the stage clock's credit. tripHiding lets the night branch run in the nether
+    // phase for that one call
+    private long tripHideTick = Long.MIN_VALUE;
+    private boolean tripHiding;
+    // the same bridge off a floating portal the nether phase has: the walk back arrives through a portal too
+    private final EscapeRun tripEscape = new EscapeRun();
     // deaths on the books when this run was (re)started by hand, so the run wide cap only counts the new ones
     private int deathsAtStart;
 
@@ -150,25 +195,55 @@ public class GamerTask extends Task {
     private boolean nightPrepHolding;
     // the last leftover/bag/standing triple nightBedReady printed, -1 before the first
     private int nightReadyKey = -1;
+    // the give on nightBedRadius for the bed that already counted as near (NightBedBand), shared by the finder and the far walk
+    private final NightBedBand nightBand = new NightBedBand();
     private LocalPlayer nightPrepPlayer;
     // the tick a container screen came up, for how long it has held a night back (-1 when none is up)
     private long screenSince = -1;
     private long loadSince = -1;
     private final NightSleep.Said nightSaid = new NightSleep.Said();
+    private final NightSleep.Said shelterNoHoleSaid = new NightSleep.Said();
     // the hole for the night after a death with no armor and no bed (NightShelter), its own once per night flag, and the look throttle
     private ShelterTask shelter;
     private final NightShelter.Once shelterOnce = new NightShelter.Once();
-    private long shelterLookAt = Long.MIN_VALUE;
+    // where the last try tonight gave up, so the retry digs somewhere else
+    private BlockPos shelterFailedSpot;
+    private long shelterFailedNight = Long.MIN_VALUE;
+    // halved so the subtraction in shelterTick can't wrap around into the negatives and look like "just looked" forever
+    private long shelterLookAt = Long.MIN_VALUE / 2;
+    // the walk to the far spawn bed before dusk instead of the hole (NightShelter.farBed). farBed is where we walk, null = no
+    // walk on. one try a night; a night it gave up on gets the hole back even with that bed in reach. farTrip = the night trip
+    // running was handed over by the walk, so its failure is the walk's too
+    private BlockPos farBed;
+    private Task farBedTask;
+    private final Task farBedWait = new IdleTask();
+    private long farBedSince;
+    private long farBedBestAt;
+    private double farBedFrom;
+    private double farBedBest;
+    private float farBedTopHealth;
+    private long farBedNight = Long.MIN_VALUE;
+    private long farBedFailedNight = Long.MIN_VALUE;
+    private boolean farTrip;
+    // halved for the same reason as shelterLookAt
+    private long farBedLookAt = Long.MIN_VALUE / 2;
+    // the mech lines for the play-test logs, once a run each
+    private boolean farBedTagged;
+    private boolean farBedFallbackTagged;
 
     // what the user had before we changed it for the run, to hand back on stop
     private Boolean userBlastFurnace;
     private Boolean userThrowUnused;
     private Integer userFoodKeep;
+    private Integer userReserve;
     // the floor we last put, so a #set from the user mid-run is not stomped on the next tick
     private Integer foodKeepPut;
     private Boolean userLadderClutch;
     private List<Item> userThrowaway;
     private List<Item> userFuels;
+    private Boolean userBoats;
+    // what updateBoats put last, same deal as foodKeepPut
+    private Boolean boatsPut;
     private Boolean userReplant;
 
     // hud text is only rebuilt when something in it changed
@@ -195,18 +270,26 @@ public class GamerTask extends Task {
         machine = new PhaseMachine(handlers, host);
     }
 
+    public static boolean guards(Item item) {
+        return GUARDED.contains(item);
+    }
+
     private static Item[] protectedItems() {
         Item[] own = {
                 Items.ENDER_EYE, Items.ENDER_PEARL, Items.BLAZE_ROD, Items.BLAZE_POWDER, Items.BUCKET, Items.WATER_BUCKET,
                 Items.LAVA_BUCKET, Items.FLINT_AND_STEEL, Items.CRAFTING_TABLE, Items.OBSIDIAN, Items.SHIELD,
-                Items.IRON_PICKAXE, Items.DIAMOND_PICKAXE, Items.IRON_SWORD, Items.DIAMOND_SWORD, Items.IRON_AXE, Items.DIAMOND_AXE,
+                Items.IRON_PICKAXE, Items.DIAMOND_PICKAXE, Items.IRON_SWORD, Items.DIAMOND_SWORD, Items.STONE_SWORD, Items.IRON_AXE, Items.DIAMOND_AXE,
                 Items.IRON_INGOT, Items.RAW_IRON, Items.GOLD_INGOT, Items.DIAMOND, Items.COAL, Items.CHARCOAL, Items.FLINT,
                 Items.SHEARS, Items.CARVED_PUMPKIN, Items.GOLDEN_BOOTS, Items.GOLDEN_HELMET, Items.GOLD_BLOCK, Items.GOLD_NUGGET,
                 Items.RAW_GOLD, Items.LADDER,
+                // same deal as the table: a station we mined to carry along is not garbage. unguarded, a lone furnace was the
+                // "unused" pick, got thrown to make room, and the pickup refused our own because it would be the next thing out
+                Items.FURNACE, Items.SMOKER,
                 // the nether digs a lot of netherrack and the spares are all that stands between that and bare hands
                 Items.STONE_PICKAXE, Items.WOODEN_PICKAXE};
         Item[] all = own;
-        for (Item[] more : new Item[][]{ItemHelper.BED, ItemHelper.WOOL, ItemHelper.IRON_ARMORS, ItemHelper.DIAMOND_ARMORS, ItemHelper.GOLDEN_ARMORS}) {
+        // the boat is one slot of wood and the smallest stack in the bag, so the junk drop would pick it first
+        for (Item[] more : new Item[][]{ItemHelper.WOOD_BOAT, ItemHelper.BED, ItemHelper.WOOL, ItemHelper.IRON_ARMORS, ItemHelper.DIAMOND_ARMORS, ItemHelper.GOLDEN_ARMORS}) {
             all = ArrayUtils.addAll(all, more);
         }
         return all;
@@ -224,7 +307,8 @@ public class GamerTask extends Task {
         if (!pushed) {
             applyBehaviour(mod);
         }
-        mod.getExtraBaritoneSettings().canWalkOnEndPortal(wantWalkOnPortal);
+        // never handed back from memory: the phase that wants the portal says so on its own tick, after it looked at the bag
+        mod.getExtraBaritoneSettings().canWalkOnEndPortal(false);
         // back from an interrupt: same run, same phase, the stall timer should not blame the chain that had the wheel. the
         // facts are stale in here (only engineTick refreshes them), so the forgiving happens on the first real tick
     }
@@ -234,6 +318,8 @@ public class GamerTask extends Task {
     @Override
     protected void onStop(AltoClef mod, Task interruptTask) {
         if (isInterrupting()) {
+            // whoever has the wheel now has no business on the portal, and may be driving a body that just respawned with an empty bag
+            mod.getExtraBaritoneSettings().canWalkOnEndPortal(false);
             if (begun && interruptedAt < 0) {
                 interruptedAt = machine.now();
                 // a recovery that got interrupted stops giving time back, the excuse below covers the stall
@@ -272,6 +358,10 @@ public class GamerTask extends Task {
             CookTrip.unbind();
             StationHook.clear();
             stopWatchingPlacements();
+            if (respawnWatch != null) {
+                respawnWatch.stop();
+                respawnWatch = null;
+            }
             releaseBehaviour(mod);
         }
     }
@@ -291,8 +381,10 @@ public class GamerTask extends Task {
             if (state.netherTrip != null) {
                 // the trip's own child threw, not the phase. the phase machine is not ticking while the trip has the wheel,
                 // so a trip left standing would throw again every tick until its six minutes ran out
-                host.say("gave up: the trip hit an error (" + e.getClass().getSimpleName() + ")"
-                        + (NetherRegress.kitShort(facts, cfg) ? ", rebuilding" : ", carrying on"));
+                // the class name is for the log, chat gets plain words
+                Debug.logInternal("gamer: the nether trip threw " + e);
+                host.say(NetherRegress.kitShort(facts, cfg) ? "Something went wrong on the Nether trip, getting the kit again."
+                        : "Something went wrong on the Nether trip, carrying on.");
                 state.netherTrip = null;
                 netherTrip = null;
                 host.save();
@@ -347,9 +439,19 @@ public class GamerTask extends Task {
         // a furnace or smoker with a job of ours in it is not ours to dig through. one predicate in our own level, reading a snapshot
         // (baritone asks from its own thread), so a station stops being protected the moment its job is done
         mod.getBehaviour().avoidBlockBreaking(p -> jobSpots.contains(p));
+        // the bed by the overworld portal is all that stands between a nether death and the world spawn, and nothing of ours ever
+        // needs to break it (the collectors already skip it, see Respawn.keepsBed). this covers the pather and every miner at once
+        mod.getBehaviour().avoidBlockBreaking(p -> {
+            var world = mod.getWorld();
+            return world != null && PortalBedStep.guarded(Respawn.boundRun(), p, world::getBlockState);
+        });
         // and nothing builds on or beside a standing station: the cell over it and the four around it. breaking stays free, a box
         // there would refuse the ore and the logs next to the table
         mod.getBehaviour().avoidBlockPlacing(p -> StationBox.avoids(stationBox, p));
+        // the home portal while we are not meant to go through it (PortalKeepOut). avoided AND break protected is a real wall, and
+        // canWalkOn refuses the floor under an avoided cell, so no path ends standing in it either. both read the snapshot
+        mod.getBehaviour().avoidWalkingThrough(p -> portalWallOn && portalCells.contains(p.asLong()));
+        mod.getBehaviour().avoidBlockBreaking(p -> portalWallOn && portalCells.contains(p.asLong()));
         mod.getBlockTracker().trackBlock(TRACKED);
         applyRunSettings();
     }
@@ -384,7 +486,6 @@ public class GamerTask extends Task {
             Debug.logInternal("gamer: stopTracking " + e);
         }
         try {
-            wantWalkOnPortal = false;
             mod.getExtraBaritoneSettings().canWalkOnEndPortal(false);
             releaseRunSettings();
         } catch (RuntimeException e) {
@@ -418,6 +519,9 @@ public class GamerTask extends Task {
             userFoodKeep = s.altoFoodKeepUnits.value;
         }
         foodKeepPut = null;
+        if (!SettingsOverrides.isHeld(s.altoReservedBuildingBlockCount)) {
+            userReserve = s.altoReservedBuildingBlockCount.value;
+        }
         if (!SettingsOverrides.isHeld(s.allowLadderClutch)) {
             userLadderClutch = s.allowLadderClutch.value;
         }
@@ -427,6 +531,10 @@ public class GamerTask extends Task {
         if (!SettingsOverrides.isHeld(s.replantCrops)) {
             userReplant = s.replantCrops.value;
         }
+        if (!SettingsOverrides.isHeld(s.allowBoats)) {
+            userBoats = s.allowBoats.value;
+        }
+        boatsPut = null;
         // a replant is a carrot and a click for a field we never come back to
         SettingsOverrides.put(s.replantCrops, false);
         // the kit chops spare logs for the cook (cookFuelLogs) and WoodReserve decides which ones may burn, but the default list is
@@ -437,6 +545,10 @@ public class GamerTask extends Task {
         // the iron kit has ladders in it for a reason, a long fall in the nether is what they are for
         SettingsOverrides.put(s.allowLadderClutch, true);
         SettingsOverrides.put(s.altoThrowawayItems, withBuildBlocks(userThrowaway != null ? userThrowaway : s.altoThrowawayItems.value));
+        // junk disposal keeps this many throwaway blocks and drops the rest, so under the arrival stack it would throw away the very
+        // stack the nether just dug (see BuildBlocks.reserveFor)
+        int keep = userReserve != null ? userReserve : s.altoReservedBuildingBlockCount.value;
+        SettingsOverrides.put(s.altoReservedBuildingBlockCount, BuildBlocks.reserveFor(keep, GamerConfigs.get().overworld.netherEntryBlocks));
     }
 
     // a full bag throws cobble and junk before any food, and food only when the bag is over the same floor the planner refills to
@@ -450,6 +562,29 @@ public class GamerTask extends Task {
             foodKeepPut = floor;
             SettingsOverrides.put(Baritone.settings().altoFoodKeepUnits, floor);
         }
+    }
+
+    // the eye walks go wherever the eyes point and that's often straight over an ocean. wading is 9 a block to A* and dry land 4.6, so it
+    // happily swims a thousand blocks with drowned throwing tridents. rowing is under 3. only these two phases: everywhere else a boat
+    // trip is a detour we didn't plan the kit around
+    static boolean rowsBoats(GamerPhase phase) {
+        return phase == GamerPhase.LOCATE || phase == GamerPhase.ROOM;
+    }
+
+    // per tick like the food floor, but only puts when the answer changes, so a #set allowBoats mid-phase sticks until the next phase.
+    // off means the user's own value back, not false
+    private void updateBoats() {
+        boatsPut = updateBoats(Baritone.settings().allowBoats, state.phase, boatsPut, userBoats);
+    }
+
+    // returns what it put (or had put already). user = the value from before the run, null = never read, take what's there
+    static Boolean updateBoats(Settings.Setting<Boolean> boats, GamerPhase phase, Boolean put, Boolean user) {
+        boolean want = rowsBoats(phase);
+        if (put != null && put == want) {
+            return put;
+        }
+        SettingsOverrides.put(boats, want ? Boolean.TRUE : (user != null ? user : boats.value));
+        return want;
     }
 
     private static List<Item> withBuildBlocks(List<Item> list) {
@@ -496,9 +631,16 @@ public class GamerTask extends Task {
         if (userThrowaway != null) {
             SettingsOverrides.put(s.altoThrowawayItems, userThrowaway);
         }
+        if (userReserve != null) {
+            SettingsOverrides.put(s.altoReservedBuildingBlockCount, userReserve);
+        }
         if (userFoodKeep != null) {
             SettingsOverrides.put(s.altoFoodKeepUnits, userFoodKeep);
         }
+        if (userBoats != null) {
+            SettingsOverrides.put(s.allowBoats, userBoats);
+        }
+        boatsPut = null;
     }
 
     // ---- state
@@ -538,6 +680,11 @@ public class GamerTask extends Task {
         // so a log of a run says which jar played it
         Debug.logInternal(BuildInfo.line());
         watchPlacements();
+        if (respawnWatch != null) {
+            respawnWatch.stop();
+        }
+        respawnWatch = new RespawnWatch(state, () -> facts.dimension().name(), host::save);
+        respawnWatch.start();
         machine.begin(mod, resumedAsIs);
     }
 
@@ -575,6 +722,18 @@ public class GamerTask extends Task {
 
     private static boolean isJobBlock(BlockState block) {
         return block.is(Blocks.BLAST_FURNACE) || block.is(Blocks.GRINDSTONE) || block.is(Blocks.SMITHING_TABLE);
+    }
+
+    // a bed gone from where we respawn is forgotten, and a night bed that holds the respawn on the stronghold leg stays (a trip that
+    // is still running adopts it itself when it wraps up, taking its bed from under it mid-sleep would break the lift)
+    private void trackRespawn(AltoClef mod) {
+        if (respawnWatch != null) {
+            respawnWatch.tick(mod.getWorld());
+        }
+        nightBand.inDimension(facts.dimension().name());
+        if (nightTrip == null && Respawn.adoptNightBed(state, facts.count(ItemHelper.BED), cfg.end.beds)) {
+            host.save();
+        }
     }
 
     private void stopWatchingPlacements() {
@@ -617,6 +776,23 @@ public class GamerTask extends Task {
         }
     }
 
+    // the idle runner starts a finished run again and again, chat hears about it once per world per session
+    private void sayFinishedOnce() {
+        String line = "This world's run is already finished. #gamer reset starts a new one.";
+        String world = state.fingerprint + "@" + statePath;
+        if (world.equals(finishedSaidFor)) {
+            Debug.logInternal(line);
+            return;
+        }
+        finishedSaidFor = world;
+        host.say(line);
+    }
+
+    // a reset run that finishes again gets its line again
+    public static void forgetFinishedLine() {
+        finishedSaidFor = null;
+    }
+
     private void jumpTo(GamerPhase phase) {
         state.phase = phase;
         // a jump starts a new run as far as the win card's total goes, or a jump to the dragon would show the hours since GATHER
@@ -630,6 +806,7 @@ public class GamerTask extends Task {
         state.phaseAttempts.put(phase.name(), 1);
         state.deathsThisPhase = 0;
         state.regressCounts.clear();
+        state.restartedThisPhase = false;
         host.say("Starting at: " + phase.hud());
     }
 
@@ -638,7 +815,7 @@ public class GamerTask extends Task {
             startedOver = true;
             state.phase = GamerPhase.DONE;
             state.finished = true;
-            host.say("This world's run is already finished. #gamer reset starts a new one.");
+            sayFinishedOnce();
             return;
         }
         if (state.stuck) {
@@ -648,6 +825,7 @@ public class GamerTask extends Task {
             state.deathsThisPhase = 0;
             state.regressCounts.clear();
             state.phaseAttempts.put(state.phase.name(), 1);
+            state.restartedThisPhase = false;
         } else {
             host.say("Resuming at: " + state.phase.hud());
             resumedAsIs = true;
@@ -761,14 +939,26 @@ public class GamerTask extends Task {
         machine.giveWood(wood);
         updateStoneFloor(mod);
         updateFoodKeep();
+        updateBoats();
         if (facts.creditsShown()) {
             machine.finish(true);
             return null;
         }
         trackDeaths(mod);
+        trackRespawn(mod);
         trackNightGates();
         if (machine.ended()) {
             return null;
+        }
+        // dead and not respawned yet: the bag reads empty, and a regress decided off it sent the run back to gather before the
+        // respawn got to start the walk back for our things. nothing to decide until the new body shows up
+        if (deadSeen) {
+            machine.observe();
+            machine.holdClocks();
+            return null;
+        }
+        if (facts.dimension() == Dimension.OVERWORLD) {
+            danger.tick(mod, state);
         }
         // a new player is a death: the night trip died with the old one, and its stand down must not outlive it into the walk back
         // for our things (the recovery branches below return before the night branch is asked)
@@ -785,32 +975,79 @@ public class GamerTask extends Task {
             nightPrep.drop();
             // (and so did the hole: a death in it is a respawn up top, the new body starts from the recovery)
             dropShelter();
+            dropFarBed();
+            farTrip = false;
+        }
+        startDeferredTrip();
+        startWaitingPile();
+        Task out = keepOutOfPortal(mod);
+        if (out != null) {
+            // not the phase's time and not its fault, same as the trip and the recovery below
+            machine.observe();
+            machine.holdClocks();
+            setDebugState("Stepping out of the portal.", "Stepping out of the portal");
+            autosave(now);
+            return out;
+        }
+        // a naked respawn at night hides first, the trip picks up where it was once the night is over. only when the night branch
+        // really has something to do (hole, bed): at dusk it has not, and the walk for blocks goes on until it does. a hole or bed
+        // trip already going is seen through to the end, dawn or not
+        Task hideNight = null;
+        if (state.netherTrip != null && NetherTripRules.hides(NetherTripRules.Stage.parse(state.netherTrip.stage), facts.dimension(),
+                darkAndBare(mod) || nightTrip != null || shelter != null || farBed != null)) {
+            tripHiding = true;
+            hideNight = nightSleepTick(mod);
+            tripHiding = false;
+        }
+        if (hideNight != null) {
+            // the stage clock sits out the hide, or pick() would time out the moment the trip came back
+            state.netherTrip.stageTick += NetherTripRules.hiddenCredit(tripHideTick, facts.gameTime());
+            tripHideTick = facts.gameTime();
+            machine.observe();
+            machine.holdClocks();
+            setDebugState("Hiding from the night before the trip.", "Hiding from the night");
+            updateRecoveryHud("Hiding from the night");
+            autosave(now);
+            return hideNight;
         }
         if (state.netherTrip != null) {
+            // whatever stretch the hide lost to a fight or the dawn is not the stage's time either
+            state.netherTrip.stageTick += NetherTripRules.hiddenCredit(tripHideTick, facts.gameTime());
+        }
+        tripHideTick = Long.MIN_VALUE;
+        if (state.netherTrip != null) {
             dropShelter();
+            dropFarBed();
             dropNightTrip();
             // same deal as the recovery below: the trip is not the phase's time and not its fault. the task clears the
             // state when it is over, and the machine has the next tick
             if (netherTrip == null) {
-                netherTrip = new NetherRecoverTask(state, facts, () -> cfg, host::say, host::save);
+                netherTrip = new NetherRecoverTask(state, facts, () -> cfg, host::say, host::save, machine);
             }
             machine.observe();
             machine.holdClocks();
             setDebugState("Going back to the nether for our stuff.", "Getting our stuff back");
             updateRecoveryHud(tripWords());
             autosave(now);
-            return netherTrip;
+            Task off = tripEscape.step(mod, facts.dimension() == Dimension.NETHER, facts.gameTime(), host::say, what -> machine.progress());
+            return off != null ? off : netherTrip;
         }
         netherTrip = null;
+        tripEscape.reset();
         if (recoverStillWanted(now)) {
             dropNightTrip();
             dropShelter();
+            dropFarBed();
             // the recovery is not the phase's time and not its fault: both clocks wait for it (a stall is forgiven the same way)
             machine.observe();
             machine.holdClocks();
             setDebugState("Recovering items after a death.", "Getting our stuff back");
             updateRecoveryHud(HudRules.recoveryWords(blocksTo(recoverPos)));
             autosave(now);
+            if (recoverHeals()) {
+                setDebugState("Healing up before the walk to our stuff.", "Healing up");
+                return healUp;
+            }
             return recover;
         }
         Task night = nightSleepTick(mod);
@@ -818,12 +1055,26 @@ public class GamerTask extends Task {
             // same deal again: a night in bed is not the phase's time and not its fault
             machine.observe();
             machine.holdClocks();
-            String words = night == shelter ? "Hiding from the night" : nightPrepHolding ? "Getting a bed ready for the night" : "Sleeping through the night";
+            String words = night == shelter ? "Hiding from the night" : night == farBedTask || night == farBedWait ? "Walking to our bed before dark"
+                    : nightPrepHolding ? "Getting a bed ready for the night" : "Sleeping through the night";
             setDebugState(words + ".", words);
             updateRecoveryHud(words);
             autosave(now);
             return night;
         }
+        // nobody asked for the nether and the phase is an overworld one: back through the portal we are most likely standing in
+        if (WrongDimension.fires(state.phase, facts.dimension())) {
+            if (homeward == null) {
+                Debug.logInternal("in the nether during " + state.phase + " with no trip that wants it, heading back through a portal");
+                homeward = new EnterNetherPortalTask(Dimension.OVERWORLD);
+            }
+            machine.observe();
+            machine.holdClocks();
+            setDebugState("Wrong dimension, going home.", "Heading home");
+            autosave(now);
+            return homeward;
+        }
+        homeward = null;
         Task child = machine.tick(mod);
         if (!machine.ended()) {
             child = sweepBenches(mod, child);
@@ -831,6 +1082,62 @@ public class GamerTask extends Task {
         }
         autosave(now);
         return child;
+    }
+
+    // the portal keep-out (PortalKeepOut): keeps the wall's snapshot fresh while it is on, and hands out the walk out of a portal we
+    // stand in. null = carry on. the miners' own "getting out" only runs with baritone idle and loses the wheel a tick later
+    private Task keepOutOfPortal(AltoClef mod) {
+        NetherTripRules.Stage stage = state.netherTrip == null ? null : NetherTripRules.Stage.parse(state.netherTrip.stage);
+        boolean on = PortalKeepOut.on(facts.dimension(), state.phase, state.netherTrip != null, stage);
+        refreshPortalWall(mod, on);
+        if (!on || !WorldHelper.isStandingInPortal(mod)) {
+            stepOut = null;
+            return null;
+        }
+        if (stepOut == null) {
+            stepOut = new StepOutOfPortalTask();
+            BlockPos feet = mod.getPlayer().blockPosition();
+            Debug.logInternal("portal keep-out: standing in the portal at " + feet.toShortString() + " during "
+                    + (stage != null ? "the nether trip's " + stage + " stage" : state.phase) + ", stepping out");
+        }
+        return stepOut;
+    }
+
+    // every half second: the portal blocks the tracker knows near us, plus a small box around our feet for one lit since its last
+    // scan. off = empty, so the predicate has nothing to say in the phases that mean to go through
+    private void refreshPortalWall(AltoClef mod, boolean on) {
+        portalWallOn = on;
+        if (!on) {
+            if (!portalCells.isEmpty()) {
+                portalCells = LongSets.EMPTY_SET;
+            }
+            portalScanTick = Long.MIN_VALUE;
+            return;
+        }
+        long now = facts.gameTime();
+        if (portalScanTick != Long.MIN_VALUE && now >= portalScanTick && now - portalScanTick < PORTAL_SCAN_TICKS) {
+            return;
+        }
+        portalScanTick = now;
+        BlockPos feet = mod.getPlayer().blockPosition();
+        LongOpenHashSet cells = new LongOpenHashSet();
+        for (BlockPos p : mod.getBlockTracker().getKnownLocations(Blocks.NETHER_PORTAL)) {
+            if (p.distManhattan(feet) <= PORTAL_WALL_REACH) {
+                cells.add(p.asLong());
+            }
+        }
+        BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+        for (int dx = -PORTAL_BOX; dx <= PORTAL_BOX; dx++) {
+            for (int dz = -PORTAL_BOX; dz <= PORTAL_BOX; dz++) {
+                for (int dy = -2; dy <= 3; dy++) {
+                    at.set(feet.getX() + dx, feet.getY() + dy, feet.getZ() + dz);
+                    if (mod.getWorld().getBlockState(at).is(Blocks.NETHER_PORTAL)) {
+                        cells.add(at.asLong());
+                    }
+                }
+            }
+        }
+        portalCells = LongSets.unmodifiable(cells);
     }
 
     // GATHER, IRON and PORTAL run the station pickup with their own plan (PhaseHandler.ownsBenches). any other phase can still
@@ -919,6 +1226,11 @@ public class GamerTask extends Task {
         mod.getGamerHudOverlay().win(GamerHud.won(hudSnapshot, cfg, total));
     }
 
+    // the phase the run is in, null before it has begun. a plain read for the chains that behave differently per phase
+    public GamerPhase phase() {
+        return begun && state != null ? state.phase : null;
+    }
+
     // the card's numbers as of the last engine tick, null while there is no run on the screen worth a card
     public GamerHudState hudSnapshot() {
         return begun && !machine.ended() ? hudSnapshot : null;
@@ -1001,15 +1313,23 @@ public class GamerTask extends Task {
         deathGameTime = death.gameTime();
         // lava eats the pile and the void takes it, so those are the two we write down
         deathCause = NetherTripRules.cause(death.inLava(), death.outOfWorld());
+        deathKiller = death.attacker();
     }
 
     private void onRespawn(DeathRules.Source seenBy) {
         // first thing, before this method logs and the lead up scrolls off the end of the buffer
         Trace.dump("respawn");
+        PhaseHandler live = machine.current();
+        if (live != null) {
+            live.onRespawn();
+        }
+        // the walk in was decided by the body that had the beds. this one has an empty bag, and the recovery walks wherever it likes
+        // before END_PREP gets another look
+        mod.getExtraBaritoneSettings().canWalkOnEndPortal(false);
         // the same number the recovery decides on, and who told us about it
         double blocks = flatBlocksTo(deathPos);
         Debug.logInternal("respawned after dying in " + deathDimension + " at " + deathPos.toShortString() + ", now in " + facts.dimension()
-                + " " + Math.round(blocks) + " blocks away (recovery goes up to " + cfg.death.recoverReach
+                + " " + Math.round(blocks) + " blocks away (recovery goes up to " + DeathRules.reachFor(worth, cfg.overworld.refillStartFoodUnits, cfg.death.recoverReach)
                 + ", seen by " + seenBy.name().toLowerCase(Locale.ROOT).replace('_', ' ') + ")");
         // all read before this death goes in the book and before the old recovery is dropped. only this run's deaths count
         // for a spot, a hand restart is a clean slate
@@ -1027,48 +1347,110 @@ public class GamerTask extends Task {
         death.gameTime = deathGameTime;
         death.phase = state.phase.name();
         death.cause = deathCause.name().toLowerCase(Locale.ROOT);
+        death.killer = deathKiller;
         state.deaths.add(death);
         state.deathsThisPhase++;
+        WoolHunt.onDeath(state);
+        nightBand.reset();
         // dying on the way to a pile is the end of that trip: the second pile is not worth a third life
         boolean wasOnTrip = state.netherTrip != null;
         if (wasOnTrip) {
-            host.say("gave up: died on the way, rebuilding");
+            deathLine("Died on the way back to the items, letting them go.", "gave up: died on the way, rebuilding");
             state.netherTrip = null;
             netherTrip = null;
         }
+        // the old life's stations a world away are not worth this one's walk, before anything adopts them as a job to go collect.
+        // the ones by the pile wait for the recovery call below, it may be walking right back to them
+        forgetFarStations(deathDimension == facts.dimension() ? deathPos : null);
         host.save();
         recover = null;
         if (state.deathsThisPhase >= cfg.death.maxPerPhase) {
-            host.say(DeathRules.leaving("died " + state.deathsThisPhase + " times in this phase, the run is stuck"));
+            // the give up line right after says it in chat
+            Debug.logInternal(DeathRules.leaving("died " + state.deathsThisPhase + " times in this phase, the run is stuck"));
             machine.stuck("died " + state.deathsThisPhase + " times in this phase");
             return;
         }
         if (state.deaths.size() - deathsAtStart >= cfg.death.maxTotal) {
-            host.say(DeathRules.leaving("died " + (state.deaths.size() - deathsAtStart) + " times since the run was started, the run is stuck"));
+            Debug.logInternal(DeathRules.leaving("died " + (state.deaths.size() - deathsAtStart) + " times since the run was started, the run is stuck"));
             machine.stuck("died " + (state.deaths.size() - deathsAtStart) + " times since the run was started");
             return;
         }
         if (wasRecovering) {
             // the older pile is not worth another life either, and the new one is judged below on its own
-            host.say("death: died on the way to the last pile, giving that one up");
+            // the new pile's line below is the one chat needs
+            Debug.logInternal("death: died on the way to the last pile, giving that one up");
         }
-        String why = DeathRules.refuse(facts.dimension() == deathDimension, blocks, cfg.death.recoverReach, worth,
-                cfg.overworld.refillStartFoodUnits, killedBefore, diedAtThePile);
-        if (why == null) {
-            host.say(DeathRules.going(blocks, worth));
-            recover = new RecoverItemsTask(deathPos, RecoverRules.budget(RECOVER_BUDGET_SECONDS, blocks),
-                    () -> KitPlanner.toEquip(facts, cfg.overworld));
-            recoverPos = deathPos;
-            recoverDimension = deathDimension;
-            allowance = new RecoverRules.Allowance(deathGameTime / 20.0, cfg.death.recoverSeconds);
+        // same night the shelter uses, with a minute of walking ahead of it counted (the shelter is blocked while we recover)
+        boolean darkAndBare = darkAndBare(mod);
+        String why = DeathRules.refuse(facts.dimension() == deathDimension, blocks,
+                DeathRules.reachFor(worth, cfg.overworld.refillStartFoodUnits, cfg.death.recoverReach), worth,
+                cfg.overworld.refillStartFoodUnits, killedBefore, diedAtThePile, darkAndBare);
+        waitingPile = null;
+        if (why == null && DeathRules.waitsForDay(darkAndBare, worth, cfg.overworld.refillStartFoodUnits,
+                DeathRules.pileUnloaded(facts.x() - deathPos.getX(), facts.z() - deathPos.getZ(), cfg.death.tickingBlocks))) {
+            deathLine("Died. It's night and we have no armor, so the items wait for morning.", DeathRules.waiting(blocks, worth));
+            waitingPile = deathPos;
+            waitingPileDimension = deathDimension;
+        } else if (why == null) {
+            startRecovery(deathPos, blocks, deathGameTime);
         } else if (NetherTripRules.applies(deathDimension, facts.dimension())) {
             // the nether has its own trip and its own words
             if (!wasOnTrip) {
                 maybeGoBackToTheNether();
             }
         } else {
-            host.say(DeathRules.leaving(why));
+            deathLine("Died, leaving the items behind: " + why + ".", DeathRules.leaving(why));
         }
+        if (recover == null && waitingPile == null) {
+            // nobody is going back to the pile, so its neighbourhood is just as far as the rest
+            forgetFarStations(null);
+            host.save();
+        }
+    }
+
+    // death calls: one plain line for chat, the full why for the log
+    private void deathLine(String chat, String detail) {
+        Debug.logInternal(detail);
+        host.say(chat);
+    }
+
+    private void forgetFarStations(BlockPos pile) {
+        RunState.Pos at = pile == null ? null : new RunState.Pos(pile.getX(), pile.getY(), pile.getZ());
+        Workbenches.respawned(state, facts.dimension().name(), facts.x(), facts.y(), facts.z(), at, facts.gameTime());
+    }
+
+    private void startRecovery(BlockPos pile, double blocks, long sinceTicks) {
+        deathLine("Died, going back for the items (" + Math.round(blocks) + " blocks away).", DeathRules.going(blocks, worth));
+        recoverHolding = false;
+        recoverHeldTicks = 0;
+        recover = new RecoverItemsTask(pile, RecoverRules.budget(RECOVER_BUDGET_SECONDS, blocks),
+                () -> KitPlanner.toEquip(facts, cfg.overworld));
+        recoverPos = pile;
+        recoverDimension = deathDimension;
+        allowance = new RecoverRules.Allowance(sinceTicks / 20.0, cfg.death.recoverSeconds);
+    }
+
+    // the pile that waited out the night: day (or armor from the rebuild) and we go, same dimension or it is let go
+    private void startWaitingPile() {
+        if (waitingPile == null || recover != null || darkAndBare(mod)) {
+            return;
+        }
+        // another dimension right now: the pile keeps waiting for the next visit here, a new death is what clears it
+        if (facts.dimension() != waitingPileDimension) {
+            return;
+        }
+        BlockPos pile = waitingPile;
+        Dimension where = waitingPileDimension;
+        waitingPile = null;
+        // (the allowance starts now, the night already ate the one from the death)
+        startRecovery(pile, flatBlocksTo(pile), facts.gameTime());
+        recoverDimension = where;
+    }
+
+    private boolean darkAndBare(AltoClef mod) {
+        return facts.dimension() == Dimension.OVERWORLD
+                && NightShelter.dark(!mod.getWorld().isBrightOutside(), mod.getWorld().getOverworldClockTime(), NightShelter.PILE_LEAD_TICKS)
+                && facts.armorPoints() < NightShelter.ARMOR_LINE;
     }
 
     // a nether death respawns us at home, so the dimension test above says no and the whole kit used to be rebuilt. the pile
@@ -1077,20 +1459,98 @@ public class GamerTask extends Task {
         if (!NetherTripRules.applies(deathDimension, facts.dimension())) {
             return;
         }
+        // a new nether pile is the one that matters, an older deferred one is stale
+        state.deferredPile = null;
         String where = deathPos.getX() + " " + deathPos.getY() + " " + deathPos.getZ();
         String why = NetherTripRules.refuse(deathCause, state.overworldPortal != null,
                 cfg.death.netherRecover && cfg.death.netherTripSeconds > 0, false,
                 NetherTripRules.tried(state.lastTripPile, deathPos.getX(), deathPos.getZ()),
                 !NetherRegress.kitShort(facts, cfg));
         if (why != null) {
-            host.say("nether death at " + where + ", not going back: " + why + ", rebuilding");
+            deathLine("Died in the Nether at " + where + ", making a new kit instead of going back.",
+                    "nether death at " + where + ", not going back: " + why + ", rebuilding");
             return;
         }
         RunState.Pos pile = new RunState.Pos(deathPos.getX(), deathPos.getY(), deathPos.getZ());
+        double far = flatBlocksFromHome(pile);
+        if (NetherTripRules.hotPortal(deathCause, deathKiller, far)) {
+            // whatever killed us is standing at the far side of the portal, and the trip would come out right next to it with
+            // no armor. the kit goes in first: the same put off as a far pile, so eye parts wait for it and the rest is rebuilt
+            Debug.logInternal("nether trip: died " + (int) far + " blocks from the portal's nether side (" + deathKiller
+                    + "), not going back in naked");
+            if (!NetherTripRules.defersFor(worth)) {
+                deathLine("Died right by the Nether portal, nothing in the pile is worth walking back into that, making a new kit.",
+                        "nether death at " + where + " by the portal with no rods, powder, pearls or eyes in it, letting the pile go, rebuilding");
+                return;
+            }
+            state.deferredPile = pile;
+            host.save();
+            deathLine("Died right by the Nether portal. Going back for the items once the kit is ready.",
+                    "nether death at " + where + " by the portal: deferring the pile until the kit is back, rebuilding");
+            return;
+        }
+        if (NetherTripRules.defers(far) && !NetherTripRules.defersFor(worth)) {
+            // a pile with no eye parts in it is a stick and a bucket the rebuild makes anyway, and the second walk to it goes
+            // through whatever killed us the first time
+            deathLine("Died in the Nether at " + where + ", nothing in the pile is worth the walk, making a new kit.",
+                    "nether death at " + where + ", " + (int) far + " blocks from the portal with no rods, powder, pearls or eyes in it, "
+                    + "letting the pile go, rebuilding");
+            return;
+        }
+        if (NetherTripRules.defers(far)) {
+            // naked and that far out is how the last few trips died, so the pile waits for a kit and the rebuild runs
+            state.deferredPile = pile;
+            host.save();
+            deathLine("Died in the Nether at " + where + ", too far to walk back without gear. Going back once the kit is ready.",
+                    "nether death at " + where + ", " + (int) far + " blocks from the portal, too far to walk naked: "
+                    + "deferring the pile until the kit is back, rebuilding");
+            return;
+        }
         state.netherTrip = new RunState.NetherTrip(pile, NetherTripRules.Stage.BLOCKS.name(), facts.gameTime());
         state.lastTripPile = pile;
         host.save();
-        host.say("nether death at " + where + ", going back for it");
+        deathLine("Died in the Nether at " + where + ", going back for the items.", "nether death at " + where + ", going back for it");
+    }
+
+    // how far a nether pile is from the nether side of the home portal, flat. the overworld portal over eight when the nether
+    // side was never recorded. no portal known at all reads as zero (refuse already turned that death down)
+    private double flatBlocksFromHome(RunState.Pos pile) {
+        double hx;
+        double hz;
+        if (state.netherPortal != null) {
+            hx = state.netherPortal.x;
+            hz = state.netherPortal.z;
+        } else if (state.overworldPortal != null) {
+            hx = state.overworldPortal.x / 8.0;
+            hz = state.overworldPortal.z / 8.0;
+        } else {
+            return 0;
+        }
+        return Math.hypot(pile.x - hx, pile.z - hz);
+    }
+
+    // the pile we put off, once we stand in the nether with the kit on: start the trip at the walk. a pile out of reach is let go
+    private void startDeferredTrip() {
+        RunState.Pos pile = state.deferredPile;
+        if (pile == null || state.netherTrip != null || facts.dimension() != Dimension.NETHER) {
+            return;
+        }
+        boolean kitShort = NetherRegress.kitShort(facts, cfg);
+        double far = Math.hypot(pile.x - facts.x(), pile.z - facts.z());
+        if (NetherTripRules.dropsDeferred(facts.dimension(), kitShort, far)) {
+            state.deferredPile = null;
+            host.save();
+            deathLine("Letting the Nether items at " + pile.x + " " + pile.y + " " + pile.z + " go, they're too far away now.",
+                    "deferred pile at " + pile.x + " " + pile.y + " " + pile.z + " is " + (int) far + " blocks away, letting it go");
+        } else if (NetherTripRules.startsDeferred(facts.dimension(), kitShort, far)) {
+            state.deferredPile = null;
+            state.lastTripPile = pile;
+            state.netherTrip = new RunState.NetherTrip(pile, NetherTripRules.Stage.WALK.name(), facts.gameTime());
+            host.save();
+            deathLine("Kit's ready, going back for the Nether items at " + pile.x + " " + pile.y + " " + pile.z + ".",
+                    "kit is on and the deferred pile at " + pile.x + " " + pile.y + " " + pile.z + " is " + (int) far
+                    + " blocks away, going for it");
+        }
     }
 
     // flat, height does not make a walk longer
@@ -1100,8 +1560,35 @@ public class GamerTask extends Task {
         return Math.sqrt(dx * dx + dz * dz);
     }
 
+    // the walk is the part before the pile's neighbourhood. past that the task is chasing drops that are despawning, and it
+    // does not stand for anyone
+    private boolean recoverWalking() {
+        return recoverPos != null && flatBlocksTo(recoverPos) > RecoverRules.DROP_RADIUS;
+    }
+
+    // hurt on the way to the pile, nobody shooting: stand and heal instead of dropping into the cave at half a bar. the pile
+    // keeps aging while we stand (it is loaded in range), so the allowance is not credited, the minute cap is the price
+    private boolean recoverHeals() {
+        long t = facts.gameTime();
+        boolean hold = recoverWalking() && RecoverRules.walkHold(mod.getPlayer().getHealth(), NetherRecoverTask.shooterSees(mod),
+                mod.getFoodChain().ticksSinceBodyHit(mod), recoverCanRegen(), recoverHolding, recoverHeldTicks);
+        if (hold) {
+            long gap = recoverHolding ? Math.max(0, Math.min(t - recoverHoldTick, 2)) : 0;
+            recoverHeldTicks += gap;
+            recoverHoldTick = t;
+        }
+        recoverHolding = hold;
+        return hold;
+    }
+
+    private boolean recoverCanRegen() {
+        return CombatRules.canRegen(mod.getPlayer().getFoodData().getFoodLevel(), mod.getFoodChain().hasHealFood());
+    }
+
     private boolean recoverStillWanted(double now) {
         if (recover == null) {
+            recoverHolding = false;
+            recoverHeldTicks = 0;
             return false;
         }
         // every way out says so once. a task that finished itself already said why (most of its ways out log, the no way and no pickaxe ones just say so on the hud), so that one
@@ -1112,11 +1599,15 @@ public class GamerTask extends Task {
             return false;
         } else if (facts.dimension() != recoverDimension) {
             over = "we left the dimension";
+        } else if (recoverWalking() && RecoverRules.walkAbort(mod.getPlayer().getHealth(), mod.getFoodChain().ticksSinceBodyHit(mod))) {
+            over = "hurt and under fire on the way";
+        } else if (recoverWalking() && RecoverRules.noRegenAbort(mod.getPlayer().getHealth(), recoverCanRegen())) {
+            over = "too hurt to go on with nothing to heal on";
         } else if (allowance == null || allowance.expired(now, flatBlocksTo(recoverPos))) {
             over = "it has been lying there too long";
         }
         if (over != null) {
-            host.say("death: no longer going for the pile, " + over);
+            deathLine("Stopped going back for the items (" + over + ").", "death: no longer going for the pile, " + over);
             recover = null;
             return false;
         }
@@ -1136,6 +1627,10 @@ public class GamerTask extends Task {
                 if (NightSleep.droppedByDimension(nightTrip.isFinished(mod), facts.dimension() == Dimension.OVERWORLD)) {
                     nightBudget.failed(seconds, cfg.overworld.nightCooldownSeconds);
                 }
+                if (farTrip && nightTrip.outcome() == NightSleepTask.Outcome.GAVE_UP) {
+                    farBedFellBack(mod, "the bed would not have us");
+                }
+                farTrip = false;
                 dropNightTrip();
                 machine.releaseHold();
                 return null;
@@ -1147,13 +1642,19 @@ public class GamerTask extends Task {
         if (!Baritone.settings().altoSleepAtNight.value || facts.dimension() != Dimension.OVERWORLD) {
             nightPrep.drop();
             dropShelter();
+            dropFarBed();
             return null;
         }
         boolean leftover = leftoverNightBed(mod);
         boolean windowOpen = !mod.getWorld().isBrightOutside();
         // the evening's own tasks open screens (a table, the inventory), which are not a reason to stop them halfway
-        NightSleep.Busy busy = nightBusy(nightPrep.running());
+        NightSleep.Busy busy = nightBusy(mod, nightPrep.running());
         boolean fighting = nightFighting(mod);
+        // the far bed goes before the hole: it starts before dusk, and once it gives up the hole is the answer again
+        Task walk = farBedTick(mod, leftover, windowOpen, busy);
+        if (walk != null) {
+            return walk;
+        }
         // before decide on purpose: low health and a spent bed trip answer QUIET/LOW_HEALTH there, and neither is a reason to
         // stay out on the surface with no armor
         Task hole = shelterTick(mod, leftover, windowOpen, busy);
@@ -1171,8 +1672,9 @@ public class GamerTask extends Task {
             BlockPos found = findNightBed(mod);
             NightSleep.BedSource source = NightSleep.bedSource(found != null, facts.count(ItemHelper.BED),
                     BedCraft.bestWoolStack(mod), BedCraft.usableWood(mod));
-            sayNight(mod, source == NightSleep.BedSource.NONE ? NightSleep.Why.NO_BED : why, busy, source);
-            if (source == NightSleep.BedSource.NONE) {
+            boolean keepSpawn = NightSleep.keepsSpawnBed(state.phase, source, spawnBedHeld(mod));
+            sayNight(mod, source == NightSleep.BedSource.NONE || keepSpawn ? NightSleep.Why.NO_BED : why, busy, source);
+            if (source == NightSleep.BedSource.NONE || keepSpawn) {
                 // (a prep that was still going when the window opened is over, it does not get to keep its screens all night)
                 nightPrep.drop();
                 return null;
@@ -1187,7 +1689,7 @@ public class GamerTask extends Task {
             return nightTrip;
         }
         // not time yet, or not allowed to go: the bed gets made ready for when it is
-        NightPrep.Gate gate = new NightPrep.Gate(busy != NightSleep.Busy.PHASE, inPortal || (busy != NightSleep.Busy.NONE && busy != NightSleep.Busy.PHASE),
+        NightPrep.Gate gate = new NightPrep.Gate(busy != NightSleep.Busy.PHASE && !NightSleep.keepsSpawnBed(state.phase, NightSleep.BedSource.BAG, spawnBedHeld(mod)), inPortal || (busy != NightSleep.Busy.NONE && busy != NightSleep.Busy.PHASE),
                 fighting, hurt, spent, windowOpen);
         Task prep = nightPrep.tick(mod, gate, () -> nightBedReady(mod, leftover));
         sayNight(mod, why, busy, null);
@@ -1198,6 +1700,23 @@ public class GamerTask extends Task {
         return prep;
     }
 
+    // the spawn bed the night rules protect
+    private boolean spawnBedHeld(AltoClef mod) {
+        return spawnBedStands(mod) && Respawn.worthKeeping(state.phase, state);
+    }
+
+    // the overworld respawn bed we know of is still standing where we put it (unloaded counts as still there)
+    private boolean spawnBedStands(AltoClef mod) {
+        RunState.Pos at = Respawn.bed(state);
+        if (at == null) {
+            return false;
+        }
+        BlockPos pos = new BlockPos(at.x, at.y, at.z);
+        // an unloaded chunk is not news, only a loaded one with no bed in it says the spawn is gone (Respawn.stale)
+        return !Respawn.stale("OVERWORLD", "OVERWORLD", mod.getWorld().hasChunkAt(pos),
+                mod.getWorld().getBlockState(pos).getBlock() instanceof net.minecraft.world.level.block.BedBlock);
+    }
+
     // the hole for a night with no armor and no bed after a death (NightShelter). a running one keeps the wheel until it is over,
     // a new one starts when the trigger says so. the bed trip's budget is not touched either way
     private Task shelterTick(AltoClef mod, boolean leftover, boolean windowOpen, NightSleep.Busy busy) {
@@ -1205,6 +1724,11 @@ public class GamerTask extends Task {
         long night = NightSleep.nightOf(mod.getWorld().getOverworldClockTime());
         if (shelter != null) {
             if (shelter.isFinished(mod)) {
+                // a try that gave up gets one more at another spot, anything else (and every other way out) leaves the night spent
+                if (shelter.gaveUp() && shelterOnce.reopen(night)) {
+                    shelterFailedSpot = shelter.top();
+                    shelterFailedNight = night;
+                }
                 dropShelter();
                 machine.releaseHold();
                 return null;
@@ -1216,23 +1740,31 @@ public class GamerTask extends Task {
             }
             return shelter;
         }
-        long sinceDeath = deathGameTime > 0 ? gameTime - deathGameTime : -1;
         // the cheap questions first, the bed hunt and the column scan only when everything else says yes
         // (a daytime thunderstorm opens the window too, it is dark enough to sleep but not to hide from: time of day says dusk)
-        boolean dusk = windowOpen && Math.floorMod(mod.getWorld().getOverworldClockTime(), NightSleep.DAY_LENGTH) >= NightSleep.EARLIEST_WINDOW;
-        // only a fight that is really on counts, the heal-up hold after one is the very case for a hole
-        boolean inFight = mod.getMobDefenseChain().combatMode() != CombatCommit.Mode.NONE;
-        NightShelter.Trigger t = new NightShelter.Trigger(dusk, true, facts.armorPoints(), !leftover && facts.count(ItemHelper.BED) == 0,
-                SmeltSurface.depthBelowSky(mod), recover != null, inFight, busy != NightSleep.Busy.NONE || WorldHelper.isStandingInPortal(mod),
-                shelterOnce.used(night), sinceDeath);
+        boolean dusk = NightShelter.dark(windowOpen, mod.getWorld().getOverworldClockTime(), 0);
+        NightShelter.Trigger t = shelterTrigger(mod, dusk, leftover, busy, sinceDeath(gameTime), night);
         if (!NightShelter.wanted(t) || gameTime - shelterLookAt < 20) {
             return null;
         }
         shelterLookAt = gameTime;
-        boolean noBed = NightSleep.bedSource(findNightBed(mod) != null, facts.count(ItemHelper.BED), BedCraft.bestWoolStack(mod),
-                BedCraft.usableWood(mod)) == NightSleep.BedSource.NONE;
-        BlockPos spot = noBed ? ShelterTask.pick(mod) : null;
+        NightSleep.BedSource source = NightSleep.bedSource(findNightBed(mod) != null, facts.count(ItemHelper.BED), BedCraft.bestWoolStack(mod),
+                BedCraft.usableWood(mod));
+        // a bed that keepsSpawnBed would not let it use is no bed for tonight, and neither is the far bed once its walk gave up
+        // (it is in reach by then, and a second go at it is the loop the hole is there to end)
+        boolean noBed = NightShelter.noBedTonight(state.phase, source, spawnBedHeld(mod)) || farBedFailedNight == night;
+        BlockPos skipSpot = shelterFailedNight == night ? shelterFailedSpot : null;
+        BlockPos spot = noBed ? ShelterTask.pick(mod, skipSpot) : null;
         if (spot == null) {
+            // (the depth gate is already inside wanted, so the reasons left are the ground and the columns)
+            if (noBed) {
+                String why = ShelterTask.whyNoColumn(mod, skipSpot);
+                // the counts shift as we walk, so the key is the text with the nonzero numbers blanked: it says again when the failing mix changes
+                // (the block ids are in the key too, and those change every few steps on mixed ground, hence the gap)
+                if (shelterNoHoleSaid.worthSaying(why.replaceAll("[1-9]\\d*", "N"), gameTime, 100)) {
+                    Debug.logInternal("night: shelter wanted, no hole (" + why + ")");
+                }
+            }
             return null;
         }
         shelterOnce.mark(night);
@@ -1245,6 +1777,159 @@ public class GamerTask extends Task {
     private void dropShelter() {
         shelter = null;
         NightSleepHook.clearSheltered();
+    }
+
+    private long sinceDeath(long gameTime) {
+        return deathGameTime > 0 ? gameTime - deathGameTime : -1;
+    }
+
+    // what the hole's trigger sees. dusk is passed in, the far bed asks it ahead of time
+    private NightShelter.Trigger shelterTrigger(AltoClef mod, boolean dusk, boolean leftover, NightSleep.Busy busy, long sinceDeath, long night) {
+        // only a fight that is really on counts, the heal-up hold after one is the very case for a hole
+        boolean inFight = mod.getMobDefenseChain().combatMode() != CombatCommit.Mode.NONE;
+        // a nether or eyes leg home for food with no bed it may use (noBedTonight): no armor or death needed, the hole is the answer
+        boolean tripNight = state.phase == GamerPhase.NETHER || state.phase == GamerPhase.EYES;
+        return new NightShelter.Trigger(dusk, true, facts.armorPoints(), !leftover && (tripNight || facts.count(ItemHelper.BED) == 0),
+                SmeltSurface.depthBelowSky(mod), recover != null, inFight, busy != NightSleep.Busy.NONE || WorldHelper.isStandingInPortal(mod),
+                shelterOnce.used(night), sinceDeath, tripNight, mod.getPlayer().getHealth(), mod.getPlayer().getFoodData().getFoodLevel(),
+                mod.getFoodChain().hasHealFood());
+    }
+
+    // the far bed (NightShelter.farBed): a naked night after a death with the spawn bed further than nightBedRadius. instead of
+    // the hole at dusk we walk there a little before and the night trip sleeps in it. anything going wrong on the way gives the
+    // night back to the hole (farBedFellBack), so the worst case is the hole a minute later than before
+    private Task farBedTick(AltoClef mod, boolean leftover, boolean windowOpen, NightSleep.Busy busy) {
+        long gameTime = mod.getWorld().getGameTime();
+        long tod = Math.floorMod(mod.getWorld().getOverworldClockTime(), NightSleep.DAY_LENGTH);
+        if (farBed != null) {
+            return farBedWalk(mod, gameTime, tod, windowOpen);
+        }
+        long night = NightSleep.nightOf(mod.getWorld().getOverworldClockTime());
+        RunState.Pos spawn = Respawn.bed(state);
+        if (spawn == null || farBedNight == night || farBedFailedNight == night || shelter != null || !spawnBedStands(mod)) {
+            return null;
+        }
+        BlockPos bed = new BlockPos(spawn.x, spawn.y, spawn.z);
+        double blocks = Math.sqrt(bed.distToCenterSqr(mod.getPlayer().position()));
+        // (the same near the finder uses, so the spawn bed is never near to one and a walk to the other)
+        int near = nightBand.limit(spawn, cfg.overworld.nightBedRadius, cfg.overworld.nightBedRadiusSlack);
+        NightShelter.FarBed when = NightShelter.farBed(blocks, near, cfg.overworld.nightFarBedRadius, tod);
+        if (when != NightShelter.FarBed.GO || gameTime - farBedLookAt < 20) {
+            return null;
+        }
+        farBedLookAt = gameTime;
+        // the hole's own question, as it will be asked once the bed opens: a night it would not hide from is not ours either
+        NightShelter.Trigger t = shelterTrigger(mod, true, leftover, busy, NightShelter.deathAgeAtOpen(sinceDeath(gameTime), tod), night);
+        if (!NightShelter.farBedWanted(t)) {
+            return null;
+        }
+        // same test the hole makes: a bed in the bag, one standing close, or wool to make one, and the hole never comes
+        NightSleep.BedSource source = NightSleep.bedSource(findNightBed(mod) != null, facts.count(ItemHelper.BED), BedCraft.bestWoolStack(mod),
+                BedCraft.usableWood(mod));
+        if (!NightShelter.noBedTonight(state.phase, source, spawnBedHeld(mod))) {
+            return null;
+        }
+        // a wool hunt or a craft under way is not ours to cut off, it may still end in a bed right here
+        if (!NightShelter.prepAllowsWalk(nightPrep.last(), nightPrep.running())) {
+            return null;
+        }
+        farBedNight = night;
+        farBed = bed;
+        farBedTask = new NightBeds.ReachTask(bed);
+        farBedSince = gameTime;
+        farBedBestAt = gameTime;
+        farBedFrom = blocks;
+        farBedBest = blocks;
+        farBedTopHealth = mod.getPlayer().getHealth();
+        nightPrep.drop();
+        nightPrepDone(mod);
+        if (!farBedTagged) {
+            farBedTagged = true;
+            Debug.logInternal("mech r206-bed-sleep: walking to the spawn bed for the night instead of a hole");
+        }
+        Debug.logInternal("night: far bed, walking to the spawn bed at " + bed.toShortString() + ", " + Math.round(blocks) + " blocks, day time " + tod
+                + ", eta " + NightShelter.walkTicks(blocks) + " ticks");
+        host.say("No armor and the night is coming, walking back to our bed");
+        return farBedTask;
+    }
+
+    private Task farBedWalk(AltoClef mod, long gameTime, long tod, boolean windowOpen) {
+        BlockPos bed = farBed;
+        if (mod.getWorld().hasChunkAt(bed) && !(mod.getWorld().getBlockState(bed).getBlock() instanceof net.minecraft.world.level.block.BedBlock)) {
+            farBedFellBack(mod, "the bed is gone");
+            return null;
+        }
+        float health = mod.getPlayer().getHealth();
+        farBedTopHealth = Math.max(farBedTopHealth, health);
+        double blocks = Math.sqrt(bed.distToCenterSqr(mod.getPlayer().position()));
+        if (blocks < farBedBest - NightShelter.STUCK_BLOCKS) {
+            farBedBest = blocks;
+            farBedBestAt = gameTime;
+        }
+        NightShelter.WalkEnd end = NightShelter.walkEnd(NightBeds.inReach(mod, bed), blocks, health, farBedTopHealth, gameTime - farBedSince,
+                gameTime - farBedBestAt, farBedFrom, tod);
+        switch (end) {
+            case ON -> {
+                // (pushed off the bed while waiting: the old walk already called itself done)
+                if (farBedTask.isFinished(mod)) {
+                    farBedTask = new NightBeds.ReachTask(bed);
+                }
+                return farBedTask;
+            }
+            case ARRIVED -> {
+                return farBedAtBed(mod, bed, tod, windowOpen);
+            }
+            default -> {
+                farBedFellBack(mod, end.name().toLowerCase() + " on the way, " + Math.round(blocks) + " blocks short");
+                return null;
+            }
+        }
+    }
+
+    // standing at the bed: wait for it to open, then the ordinary night trip sleeps in it (it walks the last step, clicks, and
+    // never picks up a bed it did not put down, so the spawn stays where it is)
+    private Task farBedAtBed(AltoClef mod, BlockPos bed, long tod, boolean windowOpen) {
+        NightShelter.AtBed at = NightShelter.atBed(windowOpen, tod);
+        if (at == NightShelter.AtBed.WAIT) {
+            // still a walk while we wait, the stuck clock is not for standing still
+            farBedBestAt = mod.getWorld().getGameTime();
+            return farBedWait;
+        }
+        if (at == NightShelter.AtBed.GIVE_UP) {
+            farBedFellBack(mod, "the bed never opened");
+            return null;
+        }
+        BlockPos found = findNightBed(mod);
+        boolean same = found != null && NightShelter.sameBed(Respawn.bed(state), new RunState.Pos(found.getX(), found.getY(), found.getZ()));
+        if (!same) {
+            farBedFellBack(mod, "the bed will not have us (" + NightBeds.nearestWhy(mod, cfg.overworld.nightBedRadius, cfg.overworld.nightBedRadiusSlack, nightBand) + ")");
+            return null;
+        }
+        dropFarBed();
+        farTrip = true;
+        // (click reach: the trip's own walk would try to stand on the bed, and a walled in one never lets it)
+        startNightTrip(mod, NightSleep.BedSource.FOUND, found, true);
+        return nightTrip;
+    }
+
+    // the walk (or the trip it handed over) is off: tonight is the hole's again
+    private void farBedFellBack(AltoClef mod, String why) {
+        farBedFailedNight = NightSleep.nightOf(mod.getWorld().getOverworldClockTime());
+        if (!farBedFallbackTagged) {
+            farBedFallbackTagged = true;
+            Debug.logInternal("mech r206-bed-sleep-fallback: gave up on the spawn bed, the hole it is");
+        }
+        Debug.logInternal("night: far bed, giving up (" + why + "), back to the hole");
+        boolean walking = farBed != null;
+        dropFarBed();
+        if (walking) {
+            machine.releaseHold();
+        }
+    }
+
+    private void dropFarBed() {
+        farBed = null;
+        farBedTask = null;
     }
 
     // the prep had the wheel and does not any more: the phase gets its clocks back, same as when a trip ends
@@ -1278,32 +1963,54 @@ public class GamerTask extends Task {
     }
 
     private void startNightTrip(AltoClef mod, NightSleep.BedSource source, BlockPos found) {
+        startNightTrip(mod, source, found, false);
+    }
+
+    private void startNightTrip(AltoClef mod, NightSleep.BedSource source, BlockPos found, boolean clickReach) {
         if (state.nightBed == null) {
             nightBudget.began();
         }
         nightPlayer = mod.getPlayer();
         nightPrep.drop();
-        nightTrip = new NightSleepTask(state, () -> cfg.overworld, nightBudget, this::nightBlocks, host::say, host::save, source, found);
+        nightTrip = new NightSleepTask(state, () -> cfg.overworld, nightBudget, this::nightBlocks, host::say, host::save, source, found, cfg.end.beds, true,
+                clickReach);
     }
 
     // blocks the pillar may really spend: the cobble the stone kit still eats is spoken for (updateStoneFloor) and placing never
     // touches it, so counting it here would start a pillar that runs dry halfway up
     private int nightBlocks() {
         boolean kitPhase = state.phase == GamerPhase.GATHER || state.phase == GamerPhase.IRON;
-        return Math.max(0, facts.buildBlocks() - (kitPhase ? KitPlanner.stoneFloor(facts, cfg.overworld) : 0));
+        return Math.max(0, facts.buildBlocks() - NightSleep.blockReserve(state.phase, kitPhase ? KitPlanner.stoneFloor(facts, cfg.overworld) : 0));
     }
 
     // what may not be interrupted for a night (NightSleep.busy has the reasoning): phases that must not be cut into, a station
     // coming down that is being driven, ore going into a furnace, the first iron's load, a screen that is up. the evening's own
     // tasks open screens, so while one runs a screen does not count
-    private NightSleep.Busy nightBusy(boolean ownScreens) {
+    private NightSleep.Busy nightBusy(AltoClef mod, boolean ownScreens) {
         boolean pickup = false;
         for (Bench b : state.benches) {
             pickup |= WorkbenchRules.inFlight(b, facts.gameTime());
         }
         boolean screenUp = !ownScreens && screenSince >= 0 && NightSleep.screenHolds(facts.gameTime() - screenSince);
         boolean loading = loadSince >= 0 && NightSleep.loadHolds(facts.gameTime() - loadSince);
-        return NightSleep.busy(NightSleep.phaseAllowed(state.phase), pickup, loading, facts.earlyLoadInFlight(), screenUp);
+        PhaseHandler h = machine.current();
+        boolean phaseHolds = h != null && h.phase() == state.phase && h.nightHold();
+        return NightSleep.busy(tripHiding || NightSleep.phaseAllowed(state.phase), !tripHiding && phaseHolds, pickup, loading, facts.earlyLoadInFlight(),
+                earlyCollect(mod), screenUp);
+    }
+
+    // the early iron is about to come out of a furnace we are standing near: the armor is worth the half minute, the bed is not going anywhere
+    private boolean earlyCollect(AltoClef mod) {
+        if (!EarlyIronPick.collectNow(facts, cfg.overworld)) {
+            return false;
+        }
+        RunState.Pos me = FurnaceWatch.where(mod);
+        for (RunState.FurnaceJob job : facts.furnaceJobs()) {
+            if (FurnacePlan.earlyIronNear(job, me, facts.gameTime())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // since when a container screen has been up and a furnace load has been going. every engine tick, not only the ones the night
@@ -1338,7 +2045,7 @@ public class GamerTask extends Task {
     }
 
     private BlockPos findNightBed(AltoClef mod) {
-        return NightBeds.find(mod, cfg.overworld.nightBedRadius);
+        return NightBeds.find(mod, cfg.overworld.nightBedRadius, cfg.overworld.nightBedRadiusSlack, nightBand);
     }
 
     // the prep's "is a bed ready". all three get asked (no short circuit) so the line can say which one moved when the answer
@@ -1350,7 +2057,7 @@ public class GamerTask extends Task {
         if (key != nightReadyKey) {
             nightReadyKey = key;
             Debug.logInternal("night prep: bed ready? leftover " + leftover + ", bag " + facts.count(ItemHelper.BED) + ", standing "
-                    + found + " (" + NightBeds.nearestWhy(mod, cfg.overworld.nightBedRadius) + ")");
+                    + found + " (" + NightBeds.nearestWhy(mod, cfg.overworld.nightBedRadius, cfg.overworld.nightBedRadiusSlack, nightBand) + ")");
         }
         return leftover || bag || found;
     }
@@ -1422,6 +2129,11 @@ public class GamerTask extends Task {
             Debug.logMessage(line);
         }
 
+        @Override
+        public void note(String line) {
+            Debug.logInternal(line);
+        }
+
         // identical json is not written twice, the saves come from phase moves, deaths, stops and a timer
         @Override
         public void save() {
@@ -1447,7 +2159,6 @@ public class GamerTask extends Task {
 
         @Override
         public void walkOnEndPortal(boolean on) {
-            wantWalkOnPortal = on;
             if (mod != null) {
                 mod.getExtraBaritoneSettings().canWalkOnEndPortal(on);
             }

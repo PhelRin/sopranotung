@@ -5,8 +5,12 @@ import adris.altoclef.util.baritone.CachedProjectile;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.projectile.hurtingprojectile.AbstractHurtingProjectile;
+import net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.phys.Vec3;
+
+import java.lang.reflect.Type;
+import java.util.Locale;
 
 /**
  * Projectile motion math functions
@@ -15,6 +19,22 @@ public class ProjectileHelper {
 
     public static final double ARROW_GRAVITY_ACCEL = 0.05000000074505806;
     public static final double THROWN_ENTITY_GRAVITY_ACCEL = 0.03;
+
+    // how far out the shield starts caring about a projectile (squared). a ghast ball speeds up the whole way and covers its
+    // last 12 blocks in about 7 ticks, while a raised shield needs 5 to block plus one or two to reach the offhand, so at 150
+    // it was seen with nothing left to do about it. arrows and blaze balls are slow enough for the old number
+    public static final double WATCH_RANGE_SQ = 150;
+    public static final double FIREBALL_WATCH_RANGE_SQ = 28 * 28;
+
+    public static double watchRangeSq(Type type) {
+        return type == LargeFireball.class ? FIREBALL_WATCH_RANGE_SQ : WATCH_RANGE_SQ;
+    }
+
+    // the line for the moment the projectile shield goes up
+    public static String shieldLine(Type type, double impactTicks, double dist) {
+        String name = type instanceof Class<?> c ? c.getSimpleName() : String.valueOf(type);
+        return String.format(Locale.ROOT, "shield: up for %s, impact %dt, dist %.1f", name, Math.round(impactTicks), dist);
+    }
 
     public static boolean hasGravity(Projectile entity) {
         if (entity instanceof AbstractHurtingProjectile) return false;
@@ -49,6 +69,14 @@ public class ProjectileHelper {
      * of the arrow when it reaches that point as the result's Y value.
      */
     public static Vec3 calculateArrowClosestApproach(Vec3 shootOrigin, Vec3 shootVelocity, double yGravity, Vec3 playerOrigin) {
+        if (yGravity == 0) {
+            // no gravity (fireballs): a straight line, closest point in 3d. the flat version below turns distance into time with
+            // the horizontal speed, which a ball that speeds up (or one that drops straight down) does not keep
+            double speedSq = shootVelocity.lengthSqr();
+            if (speedSq < 1.0E-12) return shootOrigin;
+            double t = shootVelocity.dot(playerOrigin.subtract(shootOrigin)) / speedSq;
+            return shootOrigin.add(shootVelocity.scale(t));
+        }
         Vec3 flatEncounter = getClosestPointOnFlatLine(shootOrigin.x, shootOrigin.z, shootVelocity.x, shootVelocity.z, playerOrigin.x, playerOrigin.z);
         double encounterDistanceTraveled = (flatEncounter.subtract(shootOrigin.x, flatEncounter.y, shootOrigin.z)).length();
 
@@ -59,6 +87,14 @@ public class ProjectileHelper {
         double hitHeight = getArrowHitHeight(yGravity, horizontalVel, verticalVel, initialHeight, encounterDistanceTraveled);
 
         return new Vec3(flatEncounter.x, hitHeight, flatEncounter.z);
+    }
+
+    // ticks until a projectile is closest to a point, going straight at its current speed (no gravity, no speeding up: a rough
+    // clock, good enough to ask "is it about to land"). infinity for one that is standing still, 0 for one already past
+    public static double ticksToClosest(Vec3 origin, Vec3 velocity, Vec3 target) {
+        double speedSq = velocity.lengthSqr();
+        if (speedSq < 1.0E-12) return Double.POSITIVE_INFINITY;
+        return Math.max(0, velocity.dot(target.subtract(origin)) / speedSq);
     }
 
     public static Vec3 calculateArrowClosestApproach(CachedProjectile projectile, Vec3 pos) {

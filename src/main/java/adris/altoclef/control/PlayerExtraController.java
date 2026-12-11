@@ -6,26 +6,40 @@ import adris.altoclef.Debug;
 import adris.altoclef.eventbus.EventBus;
 import adris.altoclef.eventbus.events.BlockBreakingCancelEvent;
 import adris.altoclef.eventbus.events.BlockBreakingEvent;
+import adris.altoclef.util.helpers.EntityHelper;
 import adris.altoclef.util.helpers.ItemHelper;
 import baritone.api.utils.input.Input;
 import net.minecraft.client.player.LocalPlayer;
 import adris.altoclef.util.helpers.BackOffRules;
 import adris.altoclef.util.helpers.ReachRules;
+import adris.altoclef.util.helpers.SwordSwing;
+import adris.altoclef.util.helpers.WorldHelper;
+import baritone.api.utils.Dimension;
 import baritone.behavior.CombatAim;
 import baritone.behavior.LegacyCombat;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.NeutralMob;
 import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.monster.Blaze;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.monster.Enderman;
+import net.minecraft.world.entity.monster.piglin.Piglin;
+import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
@@ -78,6 +92,17 @@ public class PlayerExtraController {
         return _mod.getPlayer().closerThan(entity, Baritone.settings().altoEntityReachRange.value);
     }
 
+    // the last tick we were bitten, kept past hurtTime (10 ticks) so a mob that bites every 20 still reads as on us in between
+    private long _lastHurtTick = Long.MIN_VALUE / 2;
+
+    public long ticksSinceHurt() {
+        long now = gameTime();
+        if (_mod.getPlayer().hurtTime > 0) {
+            _lastHurtTick = now;
+        }
+        return now - _lastHurtTick;
+    }
+
     // swings that really went out, for the kill task's "stood in reach and nothing swung" cap
     private volatile long _swings;
 
@@ -89,9 +114,20 @@ public class PlayerExtraController {
     // two attack packets in one tick is a thing no hand does
     private long _lastSwingTick = Long.MIN_VALUE;
 
+    public long lastSwingTick() {
+        return _lastSwingTick;
+    }
+
     public boolean attack(Entity entity) {
+        return attack(entity, Baritone.settings().altoEntityReachRange.value);
+    }
+
+    // objectReach is how far a crystal or ghast ball can be. only CrystalStep passes more than the setting (CRYSTAL_REACH),
+    // after its blast check said yes. the other crystal swings never asked, so they keep the short arm
+    public boolean attack(Entity entity, double objectReach) {
         long now = gameTime();
-        if (now == _lastSwingTick || !canSwingAt(entity)) {
+        // the odd item is in hand to throw the charge away, nothing swings with it
+        if (now == _lastSwingTick || chargeResetActive() || !canSwingAt(entity, objectReach)) {
             return false;
         }
         // pre 1.9 there is no cooldown to wait on, so everybody calls this every tick and the clicker is the pacing
@@ -100,8 +136,14 @@ public class PlayerExtraController {
             return false;
         }
         _lastSwingTick = now;
+        _swingAt = now;
+        _swingScale = chargeScale();
+        _swingTargetId = entity.getId();
+        _swingBox = entity.getBoundingBox();
         // every deliberate swing comes through here: the one we hit is angry at us now, neutral or not
         _mod.getEntityTracker().noteProvoked(entity);
+        logPiglinsBeside(entity, now);
+        logBlazeSwing(entity);
         LegacyCombat.hit(_mod.getController(), _mod.getPlayer(), entity, InteractionHand.MAIN_HAND);
         if (legacy) {
             combat().clicker().clicked(now);
@@ -110,12 +152,49 @@ public class PlayerExtraController {
         return true;
     }
 
+    // a blaze fight is short and messy, and whether the sword even went out was anyone's guess. one line per swing at a blaze,
+    // and tickHurtWatch says which of them landed. a sword swing is 12+ ticks apart, so this is its own rate limit. pre 1.9
+    // the clicker swings every few ticks and would flood it, those stay out
+    private void logBlazeSwing(Entity target) {
+        if (!(target instanceof Blaze blaze) || LegacyCombat.active()) {
+            return;
+        }
+        LocalPlayer player = _mod.getPlayer();
+        Debug.logInternal("swing: blaze #" + blaze.getId() + " at " + String.format(java.util.Locale.ROOT, "%.1f", blaze.getHealth())
+                + " hp, ours " + String.format(java.util.Locale.ROOT, "%.1f", player.getHealth()) + ", charge "
+                + String.format(java.util.Locale.ROOT, "%.2f", chargeScale()) + ", gap "
+                + String.format(java.util.Locale.ROOT, "%.1f", reachGap(player, blaze)));
+    }
+
+    // zombified piglins snap angry mid fight in the nether and we never knew which swing did it. one line per swing with one near, at most
+    // every 10 ticks, so a sweep can be told from a stray hit
+    private long _lastPiglinLog = -100;
+
+    private void logPiglinsBeside(Entity target, long now) {
+        if (now - _lastPiglinLog < 10 || WorldHelper.getCurrentDimension() != Dimension.NETHER) {
+            return;
+        }
+        LocalPlayer player = _mod.getPlayer();
+        StringBuilder near = new StringBuilder();
+        for (ZombifiedPiglin z : _mod.getWorld().getEntitiesOfClass(ZombifiedPiglin.class, player.getBoundingBox().inflate(4))) {
+            if (player.distanceTo(z) <= 4) {
+                near.append(near.length() == 0 ? "" : ", ").append(String.format("%.1f", player.distanceTo(z))).append(z == target ? " (target)" : "")
+                        .append(z.isAggressive() ? " angry" : " calm");
+            }
+        }
+        if (near.length() > 0) {
+            _lastPiglinLog = now;
+            Debug.logInternal("swing: at " + BuiltInRegistries.ENTITY_TYPE.getKey(target.getType()).getPath() + ", charge "
+                    + String.format("%.2f", chargeScale()) + ", zombified piglins within 4: " + near);
+        }
+    }
+
     // a mob only gets hit when the crosshair the server knows about is on it (CombatAim.onTarget). crystals and ghast balls
     // keep the old reach-only rule: nobody aims at those, the dragon fight and the fireball swat never did, and the server
     // doesn't care either way
-    private boolean canSwingAt(Entity entity) {
+    private boolean canSwingAt(Entity entity, double objectReach) {
         if (!(entity instanceof LivingEntity)) {
-            return inRange(entity) || reachGap(_mod.getPlayer(), entity) <= Baritone.settings().altoEntityReachRange.value;
+            return inRange(entity) || reachGap(_mod.getPlayer(), entity) <= objectReach;
         }
         return onTarget(entity);
     }
@@ -154,7 +233,11 @@ public class PlayerExtraController {
     // the stall breaker for a kill task that has stood in reach for too long: no hop, no ground check, no look at the keys,
     // just the hit when the cooldown allows it
     public boolean swingNow(Entity entity) {
-        if (!attackReady()) {
+        // same no-sweep rule as swordSwing: a calm neutral next to the target gets the early swing, a full one would sweep it
+        // and the stall breaker is the swing that fires most in a fight that is biting us
+        boolean ready = swordInHand() && entity instanceof LivingEntity target
+                ? swordReady(target) : attackReady();
+        if (!ready) {
             return false;
         }
         _crit.reset();
@@ -226,7 +309,16 @@ public class PlayerExtraController {
     // (see CritTiming.LEAD_TICKS) and has to be steered all the way down, so those ticks are worth a call. false whenever
     // baritone is walking, then nobody jumps and the old "wait for full" rules are the whole story
     public boolean wantsCritTick() {
-        if (LegacyCombat.active() || !Baritone.settings().altoJumpCrits.value || _mod.getClientBaritone().getPathingBehavior().isPathing()) {
+        if (LegacyCombat.active() || _mod.getClientBaritone().getPathingBehavior().isPathing()
+                || _mod.getMobDefenseChain().creeperStepActive()) {
+            return false;
+        }
+        // a sword never hops. the ticks right before the charge fills are still worth a call, that is when sprint comes off.
+        // from the early swing scale on too, the callers gate on this and the swing beside a calm neutral goes out down there
+        if (swordInHand()) {
+            return ticksToFull() <= SwordSwing.LOCK_LEAD_TICKS || chargeScale() >= SwordSwing.CALM_SWING_SCALE;
+        }
+        if (!Baritone.settings().altoJumpCrits.value) {
             return false;
         }
         // mid hop we still want the call (it is how the hop gets cancelled), a new one under pressure we don't: that is
@@ -245,10 +337,28 @@ public class PlayerExtraController {
     // jump went out this tick. with altoJumpCrits off (or a target that can't crit) it is the plain rule: hit when the
     // cooldown is full and we are on the ground, falling, in water, or rising with no crit hop in flight
     public boolean melee(Entity entity) {
+        if (chargeResetActive()) {
+            return false;
+        }
         LocalPlayer player = _mod.getPlayer();
+        // a creeper step owns the keys: no hop, no sprint cancel, no walking up. a plain swing is all that is left of the module
+        boolean stepping = _mod.getMobDefenseChain().creeperStepActive();
         // pre 1.9 the scale is faked full, so CritTiming would see a charged swing every tick and hop at everything. plain
         // clicking it is
-        if (LegacyCombat.active() || !(entity instanceof LivingEntity target) || !Baritone.settings().altoJumpCrits.value) {
+        if (stepping || LegacyCombat.active() || !(entity instanceof LivingEntity target)) {
+            _crit.reset();
+            // the step owns sprint and the keys, the sweep rule is still ours
+            if (stepping && !LegacyCombat.active() && swordInHand() && entity instanceof LivingEntity stepTarget) {
+                return plainSwing(player, entity, swordReady(stepTarget));
+            }
+            return plainSwing(player, entity);
+        }
+        // a sword is paced by the charge and sweeps, no hop (see SwordSwing)
+        if (swordInHand()) {
+            _crit.reset();
+            return swordSwing(player, target);
+        }
+        if (!Baritone.settings().altoJumpCrits.value) {
             _crit.reset();
             return plainSwing(player, entity);
         }
@@ -295,6 +405,213 @@ public class PlayerExtraController {
                 return false;
             default:
                 return plainSwing(player, entity);
+        }
+    }
+
+    // the hand holds a sword (the sweep and the no-hop rules are the sword's)
+    public boolean swordInHand() {
+        return _mod.getPlayer().getMainHandItem().is(ItemTags.SWORDS);
+    }
+
+    // charge, then swing. shortly before the charge is full sprint is locked off so the swing can sweep. if we were still
+    // sprinting when this call began, the stop packet has not gone out yet and the swing waits a tick for it
+    private boolean swordSwing(LocalPlayer player, LivingEntity target) {
+        boolean wasSprinting = player.isSprinting();
+        boolean calm = calmBeside(target);
+        boolean lock = SwordSwing.lockSprint(true, inKillReach(target), ticksToFull(), calm);
+        if (lock) {
+            _mod.getClientBaritone().getInputOverrideHandler().lockSprintOff();
+            player.setSprinting(false);
+        }
+        // a neutral mob beside the target and the sweep would anger it: swing early, under the 0.9 a sweep needs (SwordSwing)
+        boolean ready = swordReady(target);
+        if (!SwordSwing.swing(ready, lock, !wasSprinting)) {
+            return false;
+        }
+        return plainSwing(player, target, ready);
+    }
+
+    // the scale the server will judge the swing by, pre 1.9 always full
+    private double chargeScale() {
+        return LegacyCombat.active() ? 1 : _mod.getPlayer().getAttackStrengthScale(SERVER_PARTIAL);
+    }
+
+    // a neutral mob nobody has poked near the target (SwordSwing.calmNear): a full charge sword swing would sweep it and start a
+    // fight we did not pick. we swing early then (SwordSwing.charged), and leave sprint alone: a sprint hit can't sweep either
+    public boolean calmNeutralNear(Entity entity) {
+        return entity instanceof LivingEntity target && calmBeside(target);
+    }
+
+    private boolean calmBeside(LivingEntity target) {
+        AABB box = target.getBoundingBox();
+        // the box around the target alone missed piglins right beside us while the target (a teleporting enderman) stood off a
+        // couple of blocks: the client's view of who stands where lags the server's, and they got swept anyway. anything calm
+        // within 3 of us counts too
+        AABB a = box.inflate(2);
+        AABB b = _mod.getPlayer().getBoundingBox().inflate(3);
+        AABB around = new AABB(Math.min(a.minX, b.minX), Math.min(a.minY, b.minY), Math.min(a.minZ, b.minZ),
+                Math.max(a.maxX, b.maxX), Math.max(a.maxY, b.maxY), Math.max(a.maxZ, b.maxZ));
+        for (Mob mob : _mod.getWorld().getEntitiesOfClass(Mob.class, around)) {
+            if (mob == target || !EntityHelper.isCalmNeutral(_mod, mob)) continue;
+            double d = _mod.getPlayer().distanceToSqr(mob);
+            if (SwordSwing.calmNear(box, mob.getBoundingBox(), d) || SwordSwing.calmByUs(d)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // the shared gate for every sword swing (melee, the stall breaker and the aura all end up here): charged enough, and never a
+    // full charge swing with a calm neutral near. the early window is only four ticks, an aim that misses all of them lands past
+    // the sweep line, and then the charge gets thrown away (item swap) instead of held: a held swing is a sweep waiting for the
+    // mob to wander into the box, and there is no timeout that gives up and swings. no client movement exemptions either, the
+    // server's idea of where everyone stands is a tick or two off ours
+    private boolean swordReady(LivingEntity target) {
+        boolean calm = calmBeside(target);
+        double scale = chargeScale();
+        if (SwordSwing.needsReset(scale, calm)) {
+            if (resetCharge()) {
+                _resetStuckSince = -1;
+                return false;
+            }
+            // nothing to swap to or park on: wait a while for an item to show up, then swing (never on the first stuck tick)
+            long now = gameTime();
+            // (a clock that went backwards is a new world: start the wait over)
+            if (_resetStuckSince < 0 || _resetStuckSince > now) {
+                _resetStuckSince = now;
+                return false;
+            }
+            if (SwordSwing.resetGaveUp(now, _resetStuckSince)) {
+                // (and forget what the swap refused: the inventory may have moved since)
+                _resetFailed.clear();
+                _resetStuckSince = -1; // one swing per wait, the next full charge earns its own
+                return true;
+            }
+            return false;
+        }
+        _resetStuckSince = -1;
+        return SwordSwing.charged(scale, calm);
+    }
+
+    private long _resetAt = Long.MIN_VALUE / 2;
+    private long _resetStuckSince = -1;
+    // odd items the swap would not take (offhand and friends), skipped until a reset works again
+    private final java.util.Set<Item> _resetFailed = new java.util.HashSet<>();
+
+    // an odd item went into the hand to throw the charge away and has to stay a few ticks, see SwordSwing.RESET_HOLD_TICKS.
+    // the weapon pick leaves the hand alone meanwhile
+    public boolean chargeResetActive() {
+        return SwordSwing.resetHeld(gameTime(), _resetAt);
+    }
+
+    // vanilla zeroes the charge when the held item changes type. an axe never sweeps so it is the better odd item, else any
+    // block, else anything that is not a sword. true when the hand changed (or got parked), false when there was no way to
+    private boolean resetCharge() {
+        Item odd = resetItem();
+        if (odd == null) {
+            return emptyHandReset();
+        }
+        if (_mod.getSlotHandler().forceEquipItem(odd)) {
+            // (the axe holds too: the callers without a target, the perch hit and the golem fight, swap straight back otherwise)
+            _resetAt = gameTime();
+            _resetFailed.clear();
+            Debug.logInternal("swing: calm neutral near and a full charge, swapped to " + BuiltInRegistries.ITEM.getKey(odd).getPath()
+                    + " to throw the charge away");
+            return true;
+        }
+        // the swap can't reach it: remember, so the next pick tries something else
+        _resetFailed.add(odd);
+        return emptyHandReset();
+    }
+
+    // nothing but swords and armor on us: park the hand on an empty hotbar slot instead. the weapon pick walks back to slot 1
+    private boolean emptyHandReset() {
+        Inventory inventory = _mod.getPlayer().getInventory();
+        for (int slot = 0; slot < 9; slot++) {
+            if (slot != inventory.getSelectedSlot() && inventory.getItem(slot).isEmpty()) {
+                inventory.setSelectedSlot(slot);
+                _resetAt = gameTime();
+                Debug.logInternal("swing: calm neutral near and a full charge, nothing to swap to, empty hand to throw the charge away");
+                return true;
+            }
+        }
+        Debug.logInternal("swing: calm neutral near and a full charge, nothing to swap to, not swinging");
+        return false;
+    }
+
+    private Item resetItem() {
+        Item block = null;
+        Item other = null;
+        for (ItemStack stack : _mod.getItemStorage().getItemStacksPlayerInventory(false)) {
+            Item item = stack.getItem();
+            if (stack.isEmpty() || ItemHelper.isSword(item) || ItemHelper.isEquippable(item) || _resetFailed.contains(item)) {
+                continue;
+            }
+            if (ItemHelper.isAxe(item)) {
+                return item;
+            }
+            if (block == null && item instanceof BlockItem) {
+                block = item;
+            } else if (other == null) {
+                other = item;
+            }
+        }
+        return block != null ? block : other;
+    }
+
+    // what the last swing that went out looked like, for the damage watch below
+    private long _swingAt = Long.MIN_VALUE / 2;
+    private double _swingScale;
+    private int _swingTargetId = -1;
+    private AABB _swingBox;
+
+    // neutral mobs that took damage from us: who, how charged our last swing was, and whether the victim was the target or sat in
+    // its sweep box. the client has the damage event's source (LivingEntity.handleDamageEvent sets lastDamageSource and hurtTime),
+    // so this answers "which swing angered it". called every tick from the mod tick, once per mob per second
+    private final java.util.Map<Integer, Long> _hurtLogged = new java.util.HashMap<>();
+
+    public void tickHurtWatch() {
+        LocalPlayer player = _mod.getPlayer();
+        if (player == null || _mod.getWorld() == null) {
+            return;
+        }
+        long now = gameTime();
+        _hurtLogged.values().removeIf(at -> now - at > 200);
+        for (Mob mob : _mod.getWorld().getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(8))) {
+            if (mob.hurtTime < 9) {
+                continue;
+            }
+            Long was = _hurtLogged.get(mob.getId());
+            // (a blaze gets hit every 12 ticks or so with a sword, the 20 would eat every other one)
+            if (was != null && now - was < (mob instanceof Blaze ? 8 : 20)) {
+                continue;
+            }
+            DamageSource source = mob.getLastDamageSource();
+            if (source == null || source.getEntity() != player) {
+                continue;
+            }
+            _hurtLogged.put(mob.getId(), now);
+            boolean target = mob.getId() == _swingTargetId;
+            // a sweep victim never went through attack(), the anger model has to hear about it from here
+            if (!target) {
+                _mod.getEntityTracker().noteProvoked(mob);
+            }
+            if (mob instanceof Blaze) {
+                // the hp can be a tick behind the hurt flash, the next swing line has the settled number
+                Debug.logInternal("hurt by us: blaze #" + mob.getId() + (target ? "" : " (sweep)") + ", "
+                        + String.format(java.util.Locale.ROOT, "%.1f", mob.getHealth()) + " hp left, ours "
+                        + String.format(java.util.Locale.ROOT, "%.1f", player.getHealth()) + ", last swing " + (now - _swingAt) + " ticks ago");
+                continue;
+            }
+            if (!(mob instanceof ZombifiedPiglin || mob instanceof Piglin || mob instanceof Enderman)) {
+                continue;
+            }
+            boolean inBox = !target && _swingBox != null && SwordSwing.inSweepBox(_swingBox, mob.getBoundingBox(), player.distanceToSqr(mob));
+            Debug.logInternal("hurt by us: " + BuiltInRegistries.ENTITY_TYPE.getKey(mob.getType()).getPath() + " #" + mob.getId() + ", "
+                    + String.format("%.1f", player.distanceTo(mob)) + " away, "
+                    + (target ? "the target" : inBox ? "NOT the target, inside the sweep box now" : "NOT the target, outside the sweep box now")
+                    + ", last swing " + (now - _swingAt) + " ticks ago at charge " + String.format("%.2f", _swingScale)
+                    + ", sprinting " + player.isSprinting() + ", angry now " + mob.isAggressive());
         }
     }
 
@@ -384,7 +701,8 @@ public class PlayerExtraController {
     // asks CritTiming.hopPlanned: the hop question with the path left out (the path in the way is usually the back-off
     // itself) and the lead window left out (a back-off that starts mid charge is still walking when the lead comes)
     public boolean hopWantsToStayClose(Entity entity) {
-        if (LegacyCombat.active() || !Baritone.settings().altoJumpCrits.value) {
+        if (LegacyCombat.active() || !Baritone.settings().altoJumpCrits.value || _mod.getMobDefenseChain().creeperStepActive()
+                || swordInHand()) {
             return false;
         }
         if (critInFlight()) {
@@ -400,7 +718,11 @@ public class PlayerExtraController {
     // on the ground, coming down or swimming is the old rule, and it is what keeps a swing from spending the rise of a crit hop.
     // with no hop in flight there is no crit to spare, so a bot climbing or pillaring with a mob on it gets to hit it too
     private boolean plainSwing(LocalPlayer player, Entity entity) {
-        if (attackReady() && (player.onGround() || player.getDeltaMovement().y() < 0 || player.isInWater() || !critInFlight())) {
+        return plainSwing(player, entity, attackReady());
+    }
+
+    private boolean plainSwing(LocalPlayer player, Entity entity, boolean ready) {
+        if (ready && (player.onGround() || player.getDeltaMovement().y() < 0 || player.isInWater() || !critInFlight())) {
             attack(entity);
             return true;
         }

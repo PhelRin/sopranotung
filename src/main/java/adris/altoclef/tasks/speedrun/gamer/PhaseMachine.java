@@ -23,6 +23,9 @@ public final class PhaseMachine implements GamerContext {
 
         void say(String line);
 
+        // the handlers' play by play (ctx.log): the client log, not chat. phase moves and give ups still say()
+        void note(String line);
+
         // write RunState now
         void save();
 
@@ -36,6 +39,10 @@ public final class PhaseMachine implements GamerContext {
 
     // a place we have not left by this much since the last "progress" counts as standing still (squared, in blocks)
     static final double MOVED_SQ = 36;
+    // how many past anchors a new one has to stay clear of, and by how much (squared). 6 blocks out and 6 back re-armed the
+    // timer twice for a bot that went nowhere
+    static final int OLD_ANCHORS = 3;
+    static final double LOOP_SQ = 9;
 
     // the same regress (LOCATE>NETHER) may happen this many times in one run, then it is a loop and not a recovery
     static final int MAX_REGRESS_PER_PAIR = 2;
@@ -53,6 +60,8 @@ public final class PhaseMachine implements GamerContext {
     private PhaseHandler entered;
     // the level's game time can read 0 for a few ticks after a dimension change, the machine's clock never goes back
     private double lastNow;
+    // when a handler last asked to hold the budget (holdBudgetIfAsked), -1 when it is not asking
+    private double budgetHeldAt = -1;
     // when the death recovery last held the clocks, -1 when it is not running
     private double heldAt = -1;
 
@@ -66,9 +75,15 @@ public final class PhaseMachine implements GamerContext {
     // the tick's StationVerdict, see stations()
     private StationVerdict stations;
     private int lastFingerprint;
+    // the most of each item held this phase, what counts as the bag getting somewhere (HighWater)
+    private final HighWater highWater = new HighWater();
     private int anchorX;
     private int anchorY;
     private int anchorZ;
+    // the anchors we moved on from, newest overwrites oldest. a walk back to one of these is a loop, not a trip
+    private final int[][] oldAnchors = new int[OLD_ANCHORS][3];
+    private int oldCount;
+    private int oldNext;
     private Dimension lastDimension;
 
     public PhaseMachine(List<PhaseHandler> handlers, Host host) {
@@ -152,12 +167,18 @@ public final class PhaseMachine implements GamerContext {
     }
 
     private void resetWatch() {
+        budgetHeldAt = -1;
         GamerFacts f = host.facts();
         watchdog.reset(now());
         lastFingerprint = f.inventoryFingerprint();
+        if (f.inventoryCounts() != null) {
+            highWater.reset(f.inventoryCounts());
+        }
         anchorX = f.x();
         anchorY = f.y();
         anchorZ = f.z();
+        oldCount = 0;
+        oldNext = 0;
         lastDimension = f.dimension();
     }
 
@@ -180,6 +201,8 @@ public final class PhaseMachine implements GamerContext {
         double now = now();
         giveBackHeldTime(now);
         heldAt = now;
+        // the full hold gives the time back by itself, the budget only hold must not count the same stretch twice
+        budgetHeldAt = -1;
     }
 
     // the recovery lost the wheel for a while: what it held so far is given back, the rest is the caller's to excuse
@@ -202,28 +225,53 @@ public final class PhaseMachine implements GamerContext {
         watchdog.excuse(now(), seconds);
     }
 
-    // inventory changed, dimension changed, or we got about six blocks away from where we last made progress. not "changed
+    // an item count passed its high mark, dimension changed, or we got about six blocks away from where we last made progress. not "changed
     // chunk": a bot dancing on a chunk border is not getting anywhere
     public void observe() {
         GamerFacts f = host.facts();
         double now = now();
-        if (f.inventoryFingerprint() != lastFingerprint) {
-            lastFingerprint = f.inventoryFingerprint();
+        // a count passing its high mark, not any change: a bucket swapping between water and lava and empty is a change every
+        // few seconds and never gets anywhere. a snapshot with no counts (null) keeps the any-change rule
+        if (f.inventoryCounts() != null) {
+            if (highWater.rose(f.inventoryCounts())) {
+                watchdog.progress(now);
+            }
+        } else if (f.inventoryFingerprint() != lastFingerprint) {
             watchdog.progress(now);
         }
+        lastFingerprint = f.inventoryFingerprint();
         if (f.dimension() != lastDimension) {
             lastDimension = f.dimension();
+            oldCount = 0;
+            oldNext = 0;
             watchdog.progress(now);
         }
         double dx = f.x() - anchorX;
         double dy = f.y() - anchorY;
         double dz = f.z() - anchorZ;
-        if (dx * dx + dy * dy + dz * dz >= MOVED_SQ) {
+        if (dx * dx + dy * dy + dz * dz >= MOVED_SQ && clearOfOldAnchors(f.x(), f.y(), f.z())) {
+            oldAnchors[oldNext][0] = anchorX;
+            oldAnchors[oldNext][1] = anchorY;
+            oldAnchors[oldNext][2] = anchorZ;
+            oldNext = (oldNext + 1) % OLD_ANCHORS;
+            oldCount = Math.min(oldCount + 1, OLD_ANCHORS);
             anchorX = f.x();
             anchorY = f.y();
             anchorZ = f.z();
             watchdog.progress(now);
         }
+    }
+
+    private boolean clearOfOldAnchors(int x, int y, int z) {
+        for (int i = 0; i < oldCount; i++) {
+            double dx = x - oldAnchors[i][0];
+            double dy = y - oldAnchors[i][1];
+            double dz = z - oldAnchors[i][2];
+            if (dx * dx + dy * dy + dz * dz <= LOOP_SQ) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // ---- the tick
@@ -243,6 +291,7 @@ public final class PhaseMachine implements GamerContext {
             return null;
         }
         observe();
+        holdBudgetIfAsked();
         checkWatchdog();
         if (ended()) {
             return null;
@@ -265,21 +314,36 @@ public final class PhaseMachine implements GamerContext {
         }
     }
 
+    // the handler's long walk does not eat the budget: the time since the last tick that asked is handed back to the budget
+    // clock (and the saved phase start, a relog reads that one), the stall timer keeps running
+    private void holdBudgetIfAsked() {
+        double now = now();
+        if (budgetHeldAt >= 0 && now > budgetHeldAt) {
+            // capped: a gap this long is another chain having the wheel, and that already costs the phase what it costs
+            long ticks = Math.round(Math.min(now - budgetHeldAt, 5) * 20);
+            host.state().phaseEnteredGameTime += ticks;
+            watchdog.pauseBudget(ticks / 20.0);
+        }
+        budgetHeldAt = current().holdsBudget() ? now : -1;
+    }
+
     private void checkWatchdog() {
         String failure = pendingFail;
         pendingFail = null;
+        boolean fromWatchdog = false;
         if (failure == null) {
             Watchdog.Verdict v = watchdog.check(now(), host.state().phase, host.cfg(), current());
             if (!v.ok()) {
                 failure = v.reason();
+                fromWatchdog = true;
             }
         }
         if (failure != null) {
-            onTimeout(failure);
+            onTimeout(failure, fromWatchdog);
         }
     }
 
-    private void onTimeout(String reason) {
+    private void onTimeout(String reason, boolean fromWatchdog) {
         PhaseHandler h = current();
         int attempt = attempt();
         Timeout what;
@@ -287,19 +351,49 @@ public final class PhaseMachine implements GamerContext {
             what = h.onTimeout(this, attempt, reason);
         } catch (RuntimeException e) {
             Debug.logWarning("onTimeout of " + h.phase() + " threw " + e);
-            what = Timeout.STUCK;
+            // a handler that can't answer the question doesn't get to ask it again
+            stuck(reason);
+            return;
         }
         switch (what) {
             case RETRY -> retry(h, attempt, reason);
             case SKIP -> skip(reason);
-            default -> stuck(reason);
+            case STUCK_NO_RESTART -> stuck(reason);
+            default -> {
+                // only the clock earns a restart. a ctx.fail is somebody saying "the dragon killed us" or "no way to get it",
+                // and a fresh phase entry has no answer to that
+                if (fromWatchdog && !host.state().restartedThisPhase) {
+                    restart(h, reason);
+                } else {
+                    stuck(reason);
+                }
+            }
         }
     }
 
     private void retry(PhaseHandler h, int attempt, String reason) {
         RunState s = host.state();
-        host.say(s.phase.hud() + " is not working (" + reason + "), trying again");
+        host.say(where(h, s.phase) + " is not working (" + reason + "), trying again");
         s.phaseAttempts.put(s.phase.name(), attempt + 1);
+        enterAgain(h);
+    }
+
+    // out of retries on the clock and nobody around to type #gamer, so do what typing it would do. deaths and regress counts
+    // stay on the books or a restart would quietly buy a fresh death cap. one per phase entry: attempts = 1 means the retries
+    // come back once (4 budgets by the default rules, the portal's pool and the free retries get theirs on top), then the real give up
+    private void restart(PhaseHandler h, String reason) {
+        RunState s = host.state();
+        host.say(where(h, s.phase) + " still isn't working (" + reason + "), starting this part over");
+        // after the message for the same reason as stuck, and before the exit so it's the stall on tape and not the way back in
+        Trace.dump("restart: " + reason);
+        s.restartedThisPhase = true;
+        // before the enter: Room and EndPrep clear their free retries when they read attempt 1 there
+        s.phaseAttempts.put(s.phase.name(), 1);
+        enterAgain(h);
+    }
+
+    // the common part of a retry and a restart, the handler goes out and comes back in on fresh clocks
+    private void enterAgain(PhaseHandler h) {
         safeExit(h);
         host.onPhaseReset();
         restartClocks();
@@ -314,7 +408,7 @@ public final class PhaseMachine implements GamerContext {
             stuck(reason);
             return;
         }
-        host.say("Skipping " + s.phase.hud().toLowerCase() + " (" + reason + ")");
+        host.say("Skipping: " + s.phase.hud() + " (" + reason + ")");
         moveTo(GamerPhase.values()[s.phase.ordinal() + 1]);
     }
 
@@ -332,7 +426,7 @@ public final class PhaseMachine implements GamerContext {
                 if (d.to() == GamerPhase.DONE) {
                     finish(false);
                 } else {
-                    host.say(d.to().hud());
+                    host.say("Next: " + d.to().hud());
                     moveTo(d.to());
                 }
             }
@@ -347,6 +441,13 @@ public final class PhaseMachine implements GamerContext {
     private void regress(PhaseRules.Decision d) {
         RunState s = host.state();
         String pair = s.phase.name() + ">" + d.to().name();
+        if (!countsAsPingPong(s.deathsThisPhase)) {
+            // died here, so the bag is on the floor and going back for a kit is the recovery, not a loop. the death caps already
+            // end a hopeless run, the ping pong cap was killing runs on the third nether death with half the deaths left
+            host.say(d.to().hud() + " again (" + d.reason() + ", after a death)");
+            moveTo(d.to());
+            return;
+        }
         int times = s.regressCounts.getOrDefault(pair, 0);
         if (times >= MAX_REGRESS_PER_PAIR) {
             stuck("phase ping pong (" + pair.toLowerCase() + " " + (times + 1) + " times)");
@@ -357,6 +458,12 @@ public final class PhaseMachine implements GamerContext {
         moveTo(d.to());
     }
 
+    // a regress counts toward the ping pong cap unless we died in this phase since we got here. moveTo zeroes the phase's deaths,
+    // so each death buys at most one free regress and the free ones can't outnumber death.maxTotal
+    static boolean countsAsPingPong(int deathsThisPhase) {
+        return deathsThisPhase == 0;
+    }
+
     // leave the current handler and enter another one, the common part of advance / regress / skip
     private void moveTo(GamerPhase target) {
         RunState s = host.state();
@@ -364,9 +471,14 @@ public final class PhaseMachine implements GamerContext {
         if (target == GamerPhase.NETHER && target.ordinal() < s.phase.ordinal()) {
             s.netherRevisits++;
         }
+        if (target == GamerPhase.NETHER) {
+            // the rods give-up lives here and not in onEnter: a retry or a relog enters the handler again and must keep it
+            s.netherRodsGaveUp = false;
+        }
         s.phase = target;
         s.phaseAttempts.put(target.name(), 1);
         s.deathsThisPhase = 0;
+        s.restartedThisPhase = false;
         pendingFail = null;
         host.onPhaseReset();
         restartClocks();
@@ -392,14 +504,38 @@ public final class PhaseMachine implements GamerContext {
         if (ended()) {
             return;
         }
+        // asked before the exit, which may clear the step
+        String where = where(current(), s.phase);
         safeExit(current());
         s.stuck = true;
         s.stuckReason = reason;
         host.save();
-        host.say("Gave up at " + s.phase.hud().toLowerCase() + ": " + reason + ". State saved, type #gamer to pick it back up."
+        host.say("Gave up at " + where.toLowerCase() + ": " + reason + ". State saved, type #gamer to pick it back up."
                 + restartHint(s.phase));
         // after the message so the dump has the line that says why it gave up
         Trace.dump("stuck: " + reason);
+    }
+
+    // stuck() with the owner's words instead of the "Gave up at" line
+    @Override
+    public void giveUp(String reason, String message) {
+        RunState s = host.state();
+        if (ended()) {
+            return;
+        }
+        safeExit(current());
+        s.stuck = true;
+        s.stuckReason = reason;
+        host.save();
+        host.say(message);
+        Trace.dump("stuck: " + reason);
+    }
+
+    // the phase headline is a static label ("Looking for a fortress" all through the nether), so name the step it was
+    // really on when it has one
+    static String where(PhaseHandler h, GamerPhase phase) {
+        String step = h == null ? null : h.hudState();
+        return step == null || step.isBlank() ? phase.hud() : step;
     }
 
     // a run that died its way to STUCK in the End comes back to the End with the same deaths on the books, the gear check is
@@ -543,7 +679,7 @@ public final class PhaseMachine implements GamerContext {
 
     @Override
     public void log(String line) {
-        host.say(line);
+        host.note(line);
     }
 
     @Override

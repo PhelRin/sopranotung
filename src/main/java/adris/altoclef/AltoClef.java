@@ -3,6 +3,8 @@ package adris.altoclef;
 import adris.altoclef.butler.Butler;
 import adris.altoclef.chains.*;
 import adris.altoclef.commands.AltoClefCommands;
+import adris.altoclef.control.CraftScreenShow;
+import adris.altoclef.control.EdgeBrake;
 import adris.altoclef.control.InputControls;
 import adris.altoclef.control.PlayerExtraController;
 import adris.altoclef.control.SlotHandler;
@@ -12,6 +14,7 @@ import adris.altoclef.trackers.*;
 import adris.altoclef.trackers.storage.ContainerSubTracker;
 import adris.altoclef.trackers.storage.ItemStorageTracker;
 import adris.altoclef.ui.CommandStatusOverlay;
+import adris.altoclef.ui.gui.mc.StatusPanelHud;
 import adris.altoclef.ui.GamerHudOverlay;
 import adris.altoclef.ui.MessagePriority;
 import adris.altoclef.ui.MessageSender;
@@ -19,6 +22,7 @@ import adris.altoclef.util.helpers.InputHelper;
 import adris.altoclef.util.helpers.SeenFilter;
 import adris.altoclef.util.helpers.StorageHelper;
 import adris.altoclef.util.helpers.WorldHelper;
+import adris.altoclef.util.helpers.PhantomScoops;
 import baritone.api.utils.Dimension;
 import baritone.altoclef.BaritoneSettingsScope;
 import baritone.Baritone;
@@ -78,15 +82,22 @@ public class AltoClef {
     private final Monitors _monitors = new Monitors();
     private Dimension _banDimension;
     private MiscBlockTracker _miscBlockTracker;
+    private LandMemory _landMemory;
     // Renderers
     private CommandStatusOverlay _commandStatusOverlay;
     private GamerHudOverlay _gamerHudOverlay;
     // Misc managers/input
     private MessageSender _messageSender;
     private InputControls _inputControls;
+    private final EdgeBrake _edgeBrake = new EdgeBrake();
+    private final CraftScreenShow _craftScreenShow = new CraftScreenShow();
     private SlotHandler _slotHandler;
     // Butler
     private Butler _butler;
+    // asks the player whether to get food when they run out mid task (altoOfferFoodWhenHungry)
+    private final FoodOffer _foodOffer = new FoodOffer();
+    // asks once whether to eat rotten flesh when it is the only food left (altoRottenFleshPolicy)
+    private final RottenFleshOffer _rottenFleshOffer = new RottenFleshOffer();
 
     // Are we in game (playing in a server/world)
     public static boolean inGame() {
@@ -135,6 +146,7 @@ public class AltoClef {
         _blockTracker = new BlockTracker(this, _trackerManager);
         _chunkTracker = new SimpleChunkTracker(this);
         _miscBlockTracker = new MiscBlockTracker(this);
+        _landMemory = new LandMemory(this);
 
         // Renderers
         _commandStatusOverlay = new CommandStatusOverlay();
@@ -166,6 +178,9 @@ public class AltoClef {
     // same spot the old Minecraft.tick HEAD mixin ran from.
     public void onClientTick() {
         runEnqueuedPostInits();
+        // its watchdog and the death cancel, before anything else gets to start or drop a task this tick
+        RoutineRunner.get().tick();
+        _userTaskChain.runOwedIdle();
 
         // The idle gate (altoRunsWhenIdle, read every tick so a #set takes effect at once): with it on we always run,
         // with it off we only run while a user task is going. Turning it off while idle disables the runner here, and
@@ -175,8 +190,7 @@ public class AltoClef {
             _taskRunner.enable();
             // the idle command used to be started when the settings loaded, now that is whenever the gate comes up
             if ((!_userTaskChain.isActive() || _userTaskChain.isRunningIdleTask()) && AltoSettings.shouldRunIdleCommandWhenNotActive()) {
-                _userTaskChain.signalNextTaskToBeIdleTask();
-                AltoClefCommands.executeTrusted(Baritone.settings().altoIdleCommand.value);
+                _userTaskChain.startIdleCommand();
             }
         } else if (!runsWhenIdle && _taskRunner.isActive() && !_userTaskChain.isActive()) {
             _taskRunner.disable();
@@ -202,6 +216,8 @@ public class AltoClef {
             _containerSubTracker.onServerTick();
             _miscBlockTracker.tick();
             tickBans();
+            PhantomScoops.tick(this);
+            _extraController.tickHurtWatch();
 
             _trackerManager.tick();
             _blockTracker.preTickTask();
@@ -210,12 +226,23 @@ public class AltoClef {
             } finally {
                 _blockTracker.postTickTask();
             }
+            // the chains can wipe baritone's forced keys (a cancel mid fight), the lava lean goes back on before the input tick
+            _mobDefenseChain.afterChains(this);
             _monitors.onActiveTick(this);
         }
 
         _monitors.onTick(this);
         _butler.tick();
+        // the rotten flesh question first: when both could go up on the same check only that one does
+        boolean rottenAsked = _rottenFleshOffer.tick(this);
+        _foodOffer.tick(this, rottenAsked);
         _messageSender.tick();
+        // outside the runner block above: a gate going false (task over, runner idle) has to let go of the sneak too
+        // (an idle command counts: that can be a whole #gamer game and its ledges are just as tall. a human on the keys still
+        // wins, realMoveKey reads the real key)
+        _edgeBrake.tick(this, _userTaskChain.isActive());
+        // after the runner: the grid clicks it made this tick decide whether the inventory screen goes up
+        _craftScreenShow.tick(this);
 
         _inputControls.onTickPost();
     }
@@ -242,13 +269,12 @@ public class AltoClef {
 
     // Called from Soprano's hud extract mixin at the end of every frame
     public void onClientRenderOverlay(GuiGraphicsExtractor graphics) {
-        // nothing of ours on screen unless we are the ones driving
-        if (_taskRunner.isActive()) {
-            _commandStatusOverlay.render(this, graphics);
-        }
         // not behind the check: after a win the runner is idle and the card is still up for a while. it works out for itself when
-        // there is nothing to draw
+        // there is nothing to draw. first, so the status panel knows where it went (HudObstacles)
         _gamerHudOverlay.render(this, graphics);
+        // the tree only has lines while we are the ones driving, but it gets called either way so it can show its idle
+        // pill for a moment after the last task. its own guard: a throw in there turns the panel off, not this whole hud
+        StatusPanelHud.guard("status panel", () -> _commandStatusOverlay.render(this, graphics, _taskRunner.isActive()));
     }
 
     public GamerHudOverlay getGamerHudOverlay() {
@@ -315,6 +341,7 @@ public class AltoClef {
             }
             // and so does what the placer told plain alto's station book
             adris.altoclef.util.helpers.StationHook.clearPlain();
+            _edgeBrake.letGo(_inputControls);
         }
     }
 
@@ -332,6 +359,11 @@ public class AltoClef {
             if (_taskRunner != null) {
                 _taskRunner.disable();
             }
+        } catch (Throwable t) {
+            t.printStackTrace();
+        }
+        try {
+            _edgeBrake.letGo(_inputControls);
         } catch (Throwable t) {
             t.printStackTrace();
         }
@@ -406,6 +438,10 @@ public class AltoClef {
      */
     public MiscBlockTracker getMiscBlockTracker() {
         return _miscBlockTracker;
+    }
+
+    public LandMemory getLandMemory() {
+        return _landMemory;
     }
 
     /**
@@ -488,6 +524,10 @@ public class AltoClef {
         return _inputControls;
     }
 
+    public CraftScreenShow getCraftScreenShow() {
+        return _craftScreenShow;
+    }
+
     /**
      * Run a user task
      */
@@ -503,6 +543,11 @@ public class AltoClef {
         _userTaskChain.runTask(this, task, onFinish);
     }
 
+    // same, for whoever has to tell a finish from a cancel or a replace (the routine runner)
+    public void runUserTask(Task task, UserTaskChain.Listener onEnd) {
+        _userTaskChain.runTask(this, task, onEnd);
+    }
+
     /**
      * Cancel currently running user task
      */
@@ -515,6 +560,14 @@ public class AltoClef {
     /**
      * Takes control away to eat food
      */
+    public FoodOffer getFoodOffer() {
+        return _foodOffer;
+    }
+
+    public RottenFleshOffer getRottenFleshOffer() {
+        return _rottenFleshOffer;
+    }
+
     public FoodChain getFoodChain() {
         return _foodChain;
     }

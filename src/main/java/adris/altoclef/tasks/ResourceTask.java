@@ -68,8 +68,13 @@ public abstract class ResourceTask extends Task implements ITaskCanForce {
     // our own behaviour level. the reserve goes in here and not in whatever is on top, a child task pushes its own on every
     // tick of ours and the numbers used to land in it (and count twice)
     private BotBehaviour.State _level;
+    // a throwaway dig (building blocks) must not hold its own targets back from the movements: the blocks exist to be placed,
+    // and a hold of the full count on every one of them left the pathing unable to place anything while it dug
+    private boolean _noReserve = false;
     private static final int CONTAINER_LOOKUP_TICKS = 20;
     private int _containerLookupCooldown = 0;
+    // which dropped items are ours to walk to, all of them unless a caller has spots it will not go into
+    private Predicate<ItemEntity> _acceptDrop = drop -> true;
 
     public ResourceTask(ItemTarget[] itemTargets) {
         _itemTargets = itemTargets;
@@ -80,8 +85,26 @@ public abstract class ResourceTask extends Task implements ITaskCanForce {
         this(new ItemTarget[]{target});
     }
 
+    // the drop filter for both halves: which drop we decide to go for, and which one the pickup task then picks itself
+    public ResourceTask acceptDrops(Predicate<ItemEntity> accept) {
+        _acceptDrop = accept;
+        _pickupTask.accepting(accept);
+        return this;
+    }
+
     public ResourceTask(Item item, int targetCount) {
         this(new ItemTarget(item, targetCount));
+    }
+
+    // construction time, like onlyWhere. skips the whole reserve call: writing zeros would still put the items in protectedItems
+    public ResourceTask noReserve() {
+        _noReserve = true;
+        return this;
+    }
+
+    // what the reserve call gets. empty means the call is skipped altogether
+    static <K> Map<K, Integer> reserveOrNone(boolean noReserve, Map<K, Integer> reserve) {
+        return noReserve ? Map.of() : reserve;
     }
 
     // a target that matches several items (any planks) saves its count for each of them, over-saving is the safe way. the
@@ -129,7 +152,10 @@ public abstract class ResourceTask extends Task implements ITaskCanForce {
             _reserve = reserveFor(_itemTargets);
         }
         // protected, but only up to the count we're after: the walk out of the hole may build with cobble above it
-        mod.getBehaviour().reserveProtectedItems(_level, _reserve);
+        Map<Item, Integer> held = reserveOrNone(_noReserve, _reserve);
+        if (!held.isEmpty()) {
+            mod.getBehaviour().reserveProtectedItems(_level, held);
+        }
         // If we have an item in an INACCESSIBLE inventory slot
         if (!ITaskUsesCraftingGrid.isUsingGrid(this) || _ensureFreeCraftingGridTask.isActive()) {
             for (ItemTarget target : _itemTargets) {
@@ -171,7 +197,7 @@ public abstract class ResourceTask extends Task implements ITaskCanForce {
                         return _pickupTask;
                     }
                     // Only get items that are CLOSE to us.
-                    Optional<ItemEntity> closest = mod.getEntityTracker().getClosestItemDrop(mod.getPlayer().position(), _itemTargets);
+                    Optional<ItemEntity> closest = mod.getEntityTracker().getClosestItemDrop(mod.getPlayer().position(), _acceptDrop, _itemTargets);
                     if (closest.isPresent() && !closest.get().closerThan(mod.getPlayer(), 10)) {
                         return onResourceTick(mod);
                     }
@@ -190,7 +216,7 @@ public abstract class ResourceTask extends Task implements ITaskCanForce {
                 Item[] owned = ownedBelow();
                 // one at our feet goes in the bag by itself, a path search for it is a waste (same skip as MineAndCollectTask's nearestDrop)
                 Optional<ItemEntity> closest = mod.getEntityTracker().getClosestItemDrop(me,
-                        drop -> !contains(owned, drop.getItem().getItem()) && !landsByItself(mod, me, drop)
+                        drop -> _acceptDrop.test(drop) && !contains(owned, drop.getItem().getItem()) && !landsByItself(mod, me, drop)
                                 && WalkCost.dropWorthWalking(drop.getX() - me.x, drop.getY() - me.y, drop.getZ() - me.z, craftable), _itemTargets);
                 if (closest.isPresent() && (range < 0 || closest.get().closerThan(mod.getPlayer(), range) || (_pickupTask.isActive() && !_pickupTask.isFinished(mod)))) {
                     setDebugState("Picking up");
@@ -201,7 +227,7 @@ public abstract class ResourceTask extends Task implements ITaskCanForce {
 
         // Check for chests and grab resources from them.
         // no containers known is the common case, and the lookup walks every cached one, so ask once a second at most
-        if (_currentContainer == null && --_containerLookupCooldown <= 0 && mod.getItemStorage().hasAnyContainers()) {
+        if (usesContainers() && _currentContainer == null && --_containerLookupCooldown <= 0 && mod.getItemStorage().hasAnyContainers()) {
             _containerLookupCooldown = CONTAINER_LOOKUP_TICKS;
             List<ContainerCache> containersWithItem = mod.getItemStorage().getContainersWithItem(_allMatches).stream()
                     .filter(cache -> cache.getContainerType().lootable()).toList();
@@ -356,6 +382,11 @@ public abstract class ResourceTask extends Task implements ITaskCanForce {
     // same thing as shouldAvoidPickingUp: crafts and smelts say yes to that and pick up nothing, their parents still sweep
     public boolean ownsDrops() {
         return false;
+    }
+
+    // no means a known chest holding the target doesn't count as a way to get it
+    protected boolean usesContainers() {
+        return true;
     }
 
     // a miner says yes when these are blocks it breaks anyway (see the mineIfPresent branch in onTick)

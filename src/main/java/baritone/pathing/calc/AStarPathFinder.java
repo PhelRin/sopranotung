@@ -26,6 +26,7 @@ import baritone.api.utils.BetterBlockPos;
 import baritone.api.utils.SettingsUtil;
 import baritone.pathing.calc.openset.BinaryHeapOpenSet;
 import baritone.pathing.movement.CalculationContext;
+import baritone.pathing.movement.CliffAvoidance;
 import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.Moves;
 import baritone.utils.pathing.BetterWorldBorder;
@@ -71,6 +72,9 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
         }
     }
 
+    // so a test can run the full 42 against the live set and compare, nothing in the game sets this
+    Moves[] movesOverride;
+
     private Optional<IPath> search(long primaryTimeout, long failureTimeout) {
         int minY = calcContext.minY;
         int maxY = calcContext.maxY;
@@ -106,10 +110,12 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
         int offFloorSkips = 0;
         int numEmptyChunk = 0;
         boolean isFavoring = !favoring.isEmpty();
+        // a fresh one every search, see CliffAvoidance.Memo
+        CliffAvoidance.Memo cliffs = new CliffAvoidance.Memo();
         int timeCheckInterval = 1 << 6;
         int pathingMaxChunkBorderFetch = Baritone.settings().pathingMaxChunkBorderFetch.value; // grab all settings beforehand so that changing settings during pathing doesn't cause a crash or unpredictable behavior
         double minimumImprovement = Baritone.settings().minimumImprovementRepropagation.value ? MIN_IMPROVEMENT : 0;
-        Moves[] allMoves = Moves.values();
+        Moves[] allMoves = movesOverride != null ? movesOverride : Moves.live(calcContext);
         while (!openSet.isEmpty() && numEmptyChunk < pathingMaxChunkBorderFetch && !cancelRequested) {
             if ((numNodes & (timeCheckInterval - 1)) == 0) { // only call this once every 64 nodes (about half a millisecond)
                 long now = System.currentTimeMillis(); // since nanoTime is slow on windows (takes many microseconds)
@@ -173,6 +179,11 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                 numMovementsConsidered++;
                 double actionCost = res.cost;
                 if (actionCost >= ActionCosts.COST_INF) {
+                    continue;
+                }
+                // a nether tower that a knock off the top drops into the lava sea is never a neighbour, so it can't be the
+                // partial path a timeout hands back either, see CliffAvoidance.pillarIntoLava
+                if (moves == Moves.PILLAR && CliffAvoidance.pillarIntoLava(calcContext, cliffs, res.x, res.y, res.z)) {
                     continue;
                 }
                 if (actionCost <= 0 || Double.isNaN(actionCost)) {
@@ -258,6 +269,8 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                 // and don't plan to stand in a nether portal unless that's the goal, see PortalAvoidance. after the favoring so
                 // a backtracking discount doesn't shrink it, it's a flat 80 ticks of standing there
                 actionCost += PortalAvoidance.penalty(goal, calcContext, res.x, res.y, res.z);
+                // and in the nether, don't hug a drop that a knockback could walk us off. flat too, so it's after the favoring
+                actionCost += CliffAvoidance.penalty(calcContext, cliffs, res.x, res.y, res.z);
                 double tentativeCost = currentNode.cost + actionCost;
                 if (neighbor.cost - tentativeCost > minimumImprovement) {
                     neighbor.previous = currentNode;

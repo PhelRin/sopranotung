@@ -3,18 +3,16 @@ package adris.altoclef.tasks.entity;
 import adris.altoclef.AltoClef;
 import adris.altoclef.Debug;
 import adris.altoclef.tasksystem.Task;
-import adris.altoclef.util.helpers.CombatRules;
-import baritone.behavior.LegacyCombat;
 import adris.altoclef.util.helpers.StorageHelper;
 import adris.altoclef.util.helpers.WeaponPick;
 import adris.altoclef.util.slots.PlayerSlot;
 import baritone.behavior.CombatAim;
 import java.util.ArrayList;
-import java.util.ConcurrentModificationException;
 import java.util.List;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Blaze;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 
@@ -42,27 +40,7 @@ public abstract class AbstractKillEntityTask extends AbstractDoToEntityTask {
 
     // per swing, the pick everything that sizes up a fight with one target uses (the chain's stand capacity, the golem)
     public static Item bestWeapon(AltoClef mod) {
-        return bestWeapon(mod, false, false);
-    }
-
-    // the one we swing: damage per second once two or more melee mobs are around us, the axe against a raised shield
-    private static Item weaponForNow(AltoClef mod) {
-        boolean crowd = mod.getMobDefenseChain().meleeAround(mod) >= 2;
-        return bestWeapon(mod, crowd, crowd && shieldUp(mod));
-    }
-
-    // a hostile close by that is blocking. only worth asking in a crowd, it walks the hostile list
-    private static boolean shieldUp(AltoClef mod) {
-        try {
-            for (Entity entity : mod.getEntityTracker().getHostiles()) {
-                if (entity instanceof LivingEntity living && living.isBlocking() && living.distanceTo(mod.getPlayer()) <= CombatRules.SWARM_RANGE) {
-                    return true;
-                }
-            }
-        } catch (ConcurrentModificationException ignored) {
-            // the tracker rebuilds on another thread, no shield seen this tick is fine
-        }
-        return false;
+        return WeaponPick.best(candidates(mod));
     }
 
     // the hand first, so it wins ties and we don't swap between two equal weapons
@@ -74,14 +52,6 @@ public abstract class AbstractKillEntityTask extends AbstractDoToEntityTask {
             candidates.add(WeaponPick.Candidate.of(invStack));
         }
         return candidates;
-    }
-
-    private static Item bestWeapon(AltoClef mod, boolean crowd, boolean shieldedTarget) {
-        List<WeaponPick.Candidate> candidates = candidates(mod);
-        // swords and axes by damage per swing, worn ones last (see WeaponPick). equipping goes by item, so a fresh and a
-        // worn copy of the same axe are the slot handler's coin flip. the mining tool picker never sees any of this, it
-        // only runs while we mine and an axe in hand is the right tool for a log anyway
-        return WeaponPick.best(candidates, crowd, shieldedTarget, LegacyCombat.active());
     }
 
     public static boolean equipWeapon(AltoClef mod) {
@@ -96,17 +66,31 @@ public abstract class AbstractKillEntityTask extends AbstractDoToEntityTask {
     // toolFallback: no sword or axe, so the hardest hitting tool still beats a bare hand. only a fight the bot picked for
     // itself asks for it (see useToolsWhenUnarmed), hunting a cow or a pearl keeps its pickaxe's durability
     public static boolean equipWeapon(AltoClef mod, boolean toolFallback) {
-        Item bestWeapon = weaponForNow(mod);
+        return equipWeapon(mod, toolFallback, null);
+    }
+
+    // target: who we are about to hit. a calm neutral mob near it means the axe, which never sweeps (the sword swing would)
+    public static boolean equipWeapon(AltoClef mod, boolean toolFallback, Entity target) {
+        // an odd item is in hand to throw the charge away, the sword comes back once it has been there long enough
+        if (mod.getControllerExtras().chargeResetActive()) {
+            return true;
+        }
+        Item axe = target != null && mod.getControllerExtras().calmNeutralNear(target) ? WeaponPick.bestAxe(candidates(mod)) : null;
+        Item bestWeapon = axe != null ? axe : bestWeapon(mod);
         if (bestWeapon == null && toolFallback) bestWeapon = WeaponPick.bestTool(candidates(mod));
         Item equipedWeapon = StorageHelper.getItemStackInSlot(PlayerSlot.getEquipSlot()).getItem();
         logPick(mod, bestWeapon, equipedWeapon);
-        // (the pick can flip with the crowd, the hand does not: see WeaponPick.hold)
+        // (the hand only moves once a swing landed or the charge is nearly empty: see WeaponPick.hold)
         long swings = mod.getControllerExtras().swings();
-        Item hold = WeaponPick.hold(equipedWeapon, bestWeapon, mod.getControllerExtras().chargedTicks(), swings != _swingsAtSwap);
+        // the swap to the axe is the point: it throws the charge away, so the cooldown is no reason to hold the sword
+        Item hold = axe != null ? axe : WeaponPick.hold(equipedWeapon, bestWeapon, mod.getControllerExtras().chargedTicks(), swings != _swingsAtSwap);
         if (hold != equipedWeapon) {
             _swingsAtSwap = swings;
-            mod.getSlotHandler().forceEquipItem(hold);
-            return true;
+            // the offhand counts as a candidate but the equip can't fetch from it. a failed axe falls back to the plain pick
+            // instead of asking for it every tick and never swinging
+            // (and a swap that failed both ways is no reason to skip the swing: melee goes on with what is in hand)
+            return WeaponPick.swapHand(item -> mod.getSlotHandler().forceEquipItem(item), hold, equipedWeapon, axe != null,
+                    () -> WeaponPick.hold(equipedWeapon, bestWeapon(mod), mod.getControllerExtras().chargedTicks(), true));
         }
         return false;
     }
@@ -150,10 +134,50 @@ public abstract class AbstractKillEntityTask extends AbstractDoToEntityTask {
     protected Task onStalledSwing(AltoClef mod, Entity entity) {
         // the path was told to go but may be mid step, the head is ours anyway (see CombatAim.wantOverPath)
         mod.getControllerExtras().aimAtOverPath(entity);
-        if (!equipWeapon(mod, _toolFallback)) {
-            mod.getControllerExtras().swingNow(entity);
+        if (equipWeapon(mod, _toolFallback, entity)) {
+            noteBlazeSwap(mod, entity);
+        } else {
+            noteBlazeMiss(mod, entity, mod.getControllerExtras().swingNow(entity));
         }
         return null;
+    }
+
+    // a blaze in reach, the charge full, and still no swing for this many ticks in a row is worth a line. one tick is normal
+    // (the sprint stop packet goes first), three is something holding it
+    private static final int BLAZE_MISS_TICKS = 3;
+    private static final long BLAZE_NOTE_GAP = 20;
+    private static int _blazeMissStreak;
+    private static long _blazeMissAt = Long.MIN_VALUE / 2;
+    private static long _blazeNotedAt = Long.MIN_VALUE / 2;
+
+    // the swap tick has no swing in it on purpose: vanilla resets the cooldown on any change of item, a swing now is a weak
+    // one. so it is not lost, but a fight that swaps a lot is a fight that hits a lot less, and that is what the line is for
+    private static void noteBlazeSwap(AltoClef mod, Entity entity) {
+        if (!(entity instanceof Blaze)) return;
+        _blazeMissStreak = 0;
+        long now = mod.getWorld().getGameTime();
+        if (now - _blazeNotedAt < BLAZE_NOTE_GAP) return;
+        _blazeNotedAt = now;
+        Debug.logInternal("swing: blaze #" + entity.getId() + " in reach, skipped for a weapon swap (hand "
+                + itemName(StorageHelper.getItemStackInSlot(PlayerSlot.getEquipSlot()).getItem()) + ")");
+    }
+
+    private static void noteBlazeMiss(AltoClef mod, Entity entity, boolean swung) {
+        if (!(entity instanceof Blaze)) return;
+        if (swung || !mod.getControllerExtras().attackReady()) {
+            _blazeMissStreak = 0;
+            return;
+        }
+        long now = mod.getWorld().getGameTime();
+        // only back to back ticks make a streak, a leftover from the last time we stood here is not one
+        _blazeMissStreak = now - _blazeMissAt == 1 ? _blazeMissStreak + 1 : 1;
+        _blazeMissAt = now;
+        if (_blazeMissStreak < BLAZE_MISS_TICKS || now - _blazeNotedAt < BLAZE_NOTE_GAP) return;
+        _blazeNotedAt = now;
+        String why = mod.getControllerExtras().chargeResetActive() ? "charge reset swap in hand"
+                : !mod.getControllerExtras().onTarget(entity) ? "aim not on it" : "a swing gate";
+        Debug.logInternal("swing: blaze #" + entity.getId() + " in reach at full charge, no swing for " + _blazeMissStreak
+                + " ticks: " + why);
     }
 
     @Override
@@ -162,11 +186,15 @@ public abstract class AbstractKillEntityTask extends AbstractDoToEntityTask {
         // swing is due, not start then
         mod.getControllerExtras().aimAt(entity, CombatAim.Priority.KILL_TASK);
         // Equip weapon
-        if (!equipWeapon(mod, _toolFallback)) {
+        if (equipWeapon(mod, _toolFallback, entity)) {
+            noteBlazeSwap(mod, entity);
+        } else {
+            boolean swung = false;
             // a crit hop starts a few ticks before the cooldown is full, so those ticks count while jumping is on
             if (mod.getControllerExtras().attackReady() || mod.getControllerExtras().wantsCritTick()) {
-                mod.getControllerExtras().melee(entity);
+                swung = mod.getControllerExtras().melee(entity);
             }
+            noteBlazeMiss(mod, entity, swung);
         }
         return null;
     }

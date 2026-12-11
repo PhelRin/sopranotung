@@ -6,6 +6,8 @@ import adris.altoclef.Debug;
 import adris.altoclef.tasks.container.DoStuffInContainerTask;
 import adris.altoclef.tasks.container.SmeltSplit;
 import adris.altoclef.tasks.resources.CollectFoodTask;
+import adris.altoclef.tasks.resources.PreyScan;
+import adris.altoclef.trackers.SimpleChunkTracker;
 import adris.altoclef.util.helpers.FoodHelper;
 import adris.altoclef.util.helpers.ItemHelper;
 import adris.altoclef.util.helpers.StationHook;
@@ -26,13 +28,17 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.AbstractFurnaceMenu;
 import net.minecraft.world.inventory.CraftingMenu;
 import net.minecraft.world.inventory.Slot;
-import net.minecraft.world.item.BlockItem;
+import adris.altoclef.util.helpers.ToolWear;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.chunk.EmptyLevelChunk;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.block.Blocks;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 // GamerFacts for the real game. refresh() is called once per tick by the engine and walks the inventory once, everything
@@ -42,6 +48,8 @@ public final class MinecraftFacts implements GamerFacts {
     // fastutil so a tick of counting does not box a pile of integers
     private final Object2IntOpenHashMap<Item> counts = new Object2IntOpenHashMap<>(64);
     private final Object2IntOpenHashMap<Item> spent = new Object2IntOpenHashMap<>(4);
+    private int bagBeds;
+    private int wornSwords;
     private final ItemStack[] worn = new ItemStack[5];
     // diagnostics only (PickDiag): every pickaxe the last scan saw, in scan order. nobody carries more than eight on purpose
     private final PickSeen[] picks = new PickSeen[8];
@@ -73,7 +81,17 @@ public final class MinecraftFacts implements GamerFacts {
     private RunState.Pos stationAt;
     private int buildBlocks;
     private boolean nearSurface;
+    // a gold ore in the loaded chunks near us, looked at every few seconds and only while the plan could use it (GoldHunt)
+    private boolean goldOreKnown;
+    private long goldLookAt = Long.MIN_VALUE;
+    private static final int GOLD_LOOK_TICKS = 40;
     private boolean bagFull;
+    // an edible animal is loaded close by (PreyScan), looked at every few ticks and with a bigger line to leave than to arrive
+    private boolean preyNear;
+    private long preyLookAt = Long.MIN_VALUE;
+    // last look that really saw one, so a kill's drops are not abandoned the tick the animal is gone (FoodDry.preyHeld)
+    private long preySeenAt = Long.MIN_VALUE;
+    private static final int PREY_LOOK_TICKS = 10;
     private int fingerprint;
     private int x;
     private int y;
@@ -94,6 +112,81 @@ public final class MinecraftFacts implements GamerFacts {
         }
     }
 
+    // the section palettes say "no gold here" for nearly every section, so this is a handful of cheap checks per look
+    private void lookForGold(Player player) {
+        if (dimension != Dimension.OVERWORLD || !GoldHunt.owed(this)) {
+            goldOreKnown = false;
+            goldLookAt = Long.MIN_VALUE;
+            return;
+        }
+        if (gameTime < goldLookAt + GOLD_LOOK_TICKS && gameTime >= goldLookAt) {
+            return;
+        }
+        goldLookAt = gameTime;
+        goldOreKnown = false;
+        int r = GoldHunt.RADIUS;
+        int cx0 = (x - r) >> 4;
+        int cx1 = (x + r) >> 4;
+        int cz0 = (z - r) >> 4;
+        int cz1 = (z + r) >> 4;
+        for (int cx = cx0; cx <= cx1 && !goldOreKnown; cx++) {
+            for (int cz = cz0; cz <= cz1 && !goldOreKnown; cz++) {
+                LevelChunk chunk = mod.getWorld().getChunk(cx, cz);
+                if (chunk instanceof EmptyLevelChunk) {
+                    continue;
+                }
+                // only the sections inside the height box: the finder goes bottom up, so a chunk with deepslate gold at the
+                // bottom would hide the vein at our own height. sections[i] covers world y minY + i * 16
+                LevelChunkSection[] sections = chunk.getSections();
+                int minY = chunk.getMinY();
+                int lo = Math.max(0, Math.floorDiv(y - r - minY, 16));
+                int hi = Math.min(sections.length - 1, Math.floorDiv(y + r - minY, 16));
+                if (lo > hi) {
+                    continue;
+                }
+                goldOreKnown = SimpleChunkTracker.findInSections(Arrays.copyOfRange(sections, lo, hi + 1), minY + lo * 16,
+                        cx << 4, cz << 4, s -> s.is(Blocks.GOLD_ORE) || s.is(Blocks.DEEPSLATE_GOLD_ORE)) != null;
+            }
+        }
+    }
+
+    private void lookForPrey() {
+        if (dimension != Dimension.OVERWORLD) {
+            preyNear = false;
+            preyLookAt = Long.MIN_VALUE;
+            preySeenAt = Long.MIN_VALUE;
+            if (state != null) {
+                state.foodSearchSince = -1;
+            }
+            return;
+        }
+        if (gameTime < preyLookAt + PREY_LOOK_TICKS && gameTime >= preyLookAt) {
+            return;
+        }
+        preyLookAt = gameTime;
+        boolean seen = PreyScan.near(mod, preyNear ? FoodDry.LEAVE : FoodDry.NEAR);
+        if (seen) {
+            preySeenAt = gameTime;
+        }
+        preyNear = FoodDry.preyKept(seen, preySeenAt, gameTime, CollectFoodTask.lootPending());
+        if (state != null) {
+            String line = FoodDry.tick(state, CollectFoodTask.searching(), preyNear, gameTime);
+            if (line != null) {
+                Debug.logInternal(line);
+            }
+        }
+    }
+
+    @Override
+    public boolean preyNear() {
+        return preyNear;
+    }
+
+    @Override
+    public boolean foodDryLatched() {
+        return state != null && state.foodDryOn;
+    }
+
     // false when there is no player to read (loading screen), the old numbers stay
     public boolean refresh() {
         Player player = mod.getPlayer();
@@ -112,6 +205,8 @@ public final class MinecraftFacts implements GamerFacts {
             credits = true;
         }
         countItems(player);
+        lookForGold(player);
+        lookForPrey();
         // the junk scan only runs with every slot taken, which is rare
         bagFull = !mod.getItemStorage().hasEmptyInventorySlot() && StorageHelper.getJunkSlot(mod).isEmpty();
         if (state != null) {
@@ -190,12 +285,17 @@ public final class MinecraftFacts implements GamerFacts {
     private void countItems(Player player) {
         counts.clear();
         spent.clear();
+        wornSwords = 0;
         picksSeen = 0;
         ironWornNow = false;
         Inventory inv = player.getInventory();
         // main + hotbar (0..35), armor (36..39) and the offhand (40) are all in the container
+        bagBeds = 0;
         for (int i = 0; i < inv.getContainerSize(); i++) {
             add(inv.getItem(i), areaOf(i), i);
+            if (java.util.Arrays.asList(adris.altoclef.util.helpers.ItemHelper.BED).contains(inv.getItem(i).getItem())) {
+                bagBeds += inv.getItem(i).getCount();
+            }
         }
         // the cursor and the 2x2 grid are "ours" for a moment while we craft, not gone
         add(player.containerMenu.getCarried(), "cursor", -1);
@@ -219,7 +319,9 @@ public final class MinecraftFacts implements GamerFacts {
         stationSynced = false;
         stationMenuId = -1;
         if (player.containerMenu instanceof AbstractFurnaceMenu furnace) {
-            stationFood = foodIn(furnace.getSlot(0).getItem()) + foodIn(furnace.getSlot(2).getItem());
+            boolean lit = StorageHelper.getFurnaceFuel(furnace) > 0;
+            stationFood = FoodPlan.stationUnits(foodIn(furnace.getSlot(0).getItem()), foodIn(furnace.getSlot(2).getItem()), lit,
+                    !furnace.getSlot(1).getItem().isEmpty());
             stationSynced = furnace.getStateId() > 0;
             stationMenuId = furnace.containerId;
             // which block the screen is, so only that station's own job hides its food (FoodPlan.inStation)
@@ -266,6 +368,9 @@ public final class MinecraftFacts implements GamerFacts {
         if (wornOut) {
             spent.addTo(item, stack.getCount());
             return;
+        }
+        if (NetherPick.isSword(item) && ToolWear.wornOut(stack.getDamageValue(), stack.getMaxDamage())) {
+            wornSwords += stack.getCount();
         }
         counts.addTo(item, stack.getCount());
     }
@@ -360,8 +465,8 @@ public final class MinecraftFacts implements GamerFacts {
             } else if (kind != FoodHelper.Kind.NOT_FOOD) {
                 junk += item.components().get(DataComponents.FOOD).nutrition() * n;
             }
-            // same rule as StorageHelper.getBuildingMaterialCount: throwaway blocks, minus the ones that fall over
-            if (item instanceof BlockItem && item != Items.GRAVEL && item != Items.SAND && AltoSettings.isThrowaway(item)) {
+            // same rule as StorageHelper.getBuildingMaterialCount and the nether restock: AltoSettings.isBuildBlock
+            if (AltoSettings.isBuildBlock(item) && AltoSettings.isThrowaway(item)) {
                 build += n;
             }
         }
@@ -410,6 +515,11 @@ public final class MinecraftFacts implements GamerFacts {
     @Override
     public int count(Item item) {
         return counts.getInt(item);
+    }
+
+    @Override
+    public int wornSwords() {
+        return wornSwords;
     }
 
     @Override
@@ -493,6 +603,31 @@ public final class MinecraftFacts implements GamerFacts {
     }
 
     @Override
+    public boolean goldHuntGaveUp() {
+        return state != null && state.goldHuntGaveUp;
+    }
+
+    @Override
+    public boolean woolHuntGaveUp() {
+        return state != null && state.woolHuntGaveUp;
+    }
+
+    @Override
+    public int bedsInBag() {
+        return bagBeds;
+    }
+
+    @Override
+    public boolean spawnBedOwed() {
+        return state != null && adris.altoclef.tasks.speedrun.gamer.end.EndGear.wantSpawnBed(state, adris.altoclef.tasks.speedrun.gamer.config.GamerConfigs.get().end);
+    }
+
+    @Override
+    public boolean goldOreKnown() {
+        return goldOreKnown;
+    }
+
+    @Override
     public boolean diamondHuntGaveUp() {
         return state != null && state.diamondHuntGaveUp;
     }
@@ -510,5 +645,10 @@ public final class MinecraftFacts implements GamerFacts {
     @Override
     public int inventoryFingerprint() {
         return fingerprint;
+    }
+
+    @Override
+    public java.util.Map<Item, Integer> inventoryCounts() {
+        return counts;
     }
 }

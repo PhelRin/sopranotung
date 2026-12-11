@@ -41,6 +41,56 @@ public final class GamerConfigs {
     static GamerConfig migrate(GamerConfig c) {
         int from = c.version;
         resetKitLists(c, new GamerConfig());
+        // 9 was the default until the 2x2 sweep, a file that still says 9 never chose it
+        if (from < 6 && c.nether != null && c.nether.sweepSpacingChunks == 9) {
+            c.nether.sweepSpacingChunks = new GamerConfig().nether.sweepSpacingChunks;
+        }
+        // same for the shields: 2 was the default until the blaze fight turned out to eat more than that
+        if (from < 8 && c.overworld != null && c.overworld.netherSpareShields == 2) {
+            c.overworld.netherSpareShields = new GamerConfig().overworld.netherSpareShields;
+        }
+        // and the pearl hunt window: 10 was the default until the window was widened for slow lava hunts
+        if (from < 9 && c.nether != null && c.nether.huntWanderMinutes == 10) {
+            c.nether.huntWanderMinutes = new GamerConfig().nether.huntWanderMinutes;
+        }
+        // and the End beds: 8 and then 5 were the defaults until the pillar fight wanted a real stack
+        if (from < 12 && c.end != null && (c.end.beds == 5 || c.end.beds == 8)) {
+            c.end.beds = new GamerConfig().end.beds;
+        }
+        // and the sheep clock: 3 was the default until it stopped counting while a sheep is in view
+        if (from < 12 && c.overworld != null && c.overworld.woolHuntMinutes == 3) {
+            c.overworld.woolHuntMinutes = new GamerConfig().overworld.woolHuntMinutes;
+        }
+        // and the floor eyes: 12 was the default until it got a spare for the lost throws
+        if (from < 11 && c.floorEyes == 12) {
+            c.floorEyes = new GamerConfig().floorEyes;
+        }
+        // and the End's block lines: the pillar fight needs a stand floor, not a stack, and the bridge still eats ~30
+        if (from < 13 && c.end != null && c.end.minBuildBlocks == 40) {
+            c.end.minBuildBlocks = new GamerConfig().end.minBuildBlocks;
+        }
+        if (from < 13 && c.end != null && c.end.endMinBlocks == 20) {
+            c.end.endMinBlocks = new GamerConfig().end.endMinBlocks;
+        }
+        // and the nether entry stack: 128 and 96 were the defaults until the nether started digging its own on arrival
+        if (from < 14 && c.overworld != null && c.overworld.netherEntryBlocks == 128) {
+            c.overworld.netherEntryBlocks = new GamerConfig().overworld.netherEntryBlocks;
+        }
+        if (from < 14 && c.overworld != null && c.overworld.netherEntryBlocksLow == 96) {
+            c.overworld.netherEntryBlocksLow = new GamerConfig().overworld.netherEntryBlocksLow;
+        }
+        // and the deaths per phase: 3 was the default until the stop turned out to cost more than the deaths did
+        if (from < 15 && c.death != null && c.death.maxPerPhase == 3) {
+            c.death.maxPerPhase = new GamerConfig().death.maxPerPhase;
+        }
+        // and the night wool radius: 40 was the default until the hunt got moved out of the dark
+        if (from < 16 && c.overworld != null && c.overworld.nightWoolRadius == 40) {
+            c.overworld.nightWoolRadius = new GamerConfig().overworld.nightWoolRadius;
+        }
+        // and the target eyes: 14 was the default until it turned out 2 spare is not enough room for the lost throws
+        if (from < 17 && c.targetEyes == 14) {
+            c.targetEyes = new GamerConfig().targetEyes;
+        }
         c.version = GamerConfig.VERSION;
         Debug.logMessage("gamer config v" + from + " -> v" + GamerConfig.VERSION + ": kit lists reset to defaults");
         return c;
@@ -149,9 +199,12 @@ public final class GamerConfigs {
         c.death.maxTotal = Math.max(1, c.death.maxTotal);
         c.death.recoverReach = Math.max(0, c.death.recoverReach);
         c.death.recoverSeconds = Math.max(0, c.death.recoverSeconds);
+        c.death.tickingBlocks = Math.max(0, c.death.tickingBlocks);
         c.death.netherTripSeconds = Math.max(0, c.death.netherTripSeconds);
         c.death.netherBlocks = Math.max(0, c.death.netherBlocks);
         c.death.netherBlocksSeconds = Math.max(0, c.death.netherBlocksSeconds);
+        // a negative floor would let the night bed's shed throw every last block we bridge with
+        c.overworld.nightBedShedFloor = Math.max(0, c.overworld.nightBedShedFloor);
         c.end.attempts = Math.max(1, c.end.attempts);
         c.end.beds = Math.max(0, c.end.beds);
         c.stronghold.maxThrows = Math.max(1, c.stronghold.maxThrows);

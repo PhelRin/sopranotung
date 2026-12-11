@@ -3,6 +3,7 @@ package adris.altoclef.tasks.speedrun.gamer.tasks;
 import adris.altoclef.AltoClef;
 import adris.altoclef.AltoSettings;
 import adris.altoclef.tasks.construction.DestroyBlockTask;
+import adris.altoclef.tasks.movement.GetDownColumnTask;
 import adris.altoclef.tasks.movement.GetToBlockTask;
 import adris.altoclef.tasks.speedrun.gamer.NightShelter;
 import adris.altoclef.tasksystem.Task;
@@ -60,6 +61,7 @@ public class ShelterTask extends Task {
     private Stage stage = Stage.WALK;
     private long stageSince = Long.MIN_VALUE;
     private boolean gaveUp;
+    private int bounces;
     private long sealedAt;
     private long waitCap;
     private int confirmed;
@@ -80,6 +82,10 @@ public class ShelterTask extends Task {
         this.night = night;
     }
 
+    public BlockPos top() {
+        return top;
+    }
+
     public boolean gaveUp() {
         return gaveUp;
     }
@@ -93,17 +99,55 @@ public class ShelterTask extends Task {
 
     // the standing cell of the first column near us that makes a good hole, null = nowhere to hide
     public static BlockPos pick(AltoClef mod) {
+        return pick(mod, null);
+    }
+
+    // skip = a spot that already failed tonight, the retry wants a different hole
+    public static BlockPos pick(AltoClef mod, BlockPos skip) {
         LocalPlayer player = mod.getPlayer();
         if (player == null || !player.onGround()) {
             return null;
         }
+        List<BlockPos> spots = new ArrayList<>();
+        List<NightShelter.Column> columns = new ArrayList<>();
+        scan(mod, player, skip, spots, columns);
+        int at = NightShelter.pickColumn(columns);
+        return at < 0 ? null : spots.get(at);
+    }
+
+    // the log line for a pick that came back empty: not standing on the ground, or the counts of what each column failed on
+    public static String whyNoColumn(AltoClef mod, BlockPos skip) {
+        LocalPlayer player = mod.getPlayer();
+        if (player == null || !player.onGround()) {
+            return "not on ground";
+        }
+        List<BlockPos> spots = new ArrayList<>();
+        List<NightShelter.Column> columns = new ArrayList<>();
+        scan(mod, player, skip, spots, columns);
+        return NightShelter.failCounts(columns) + ", nearest " + cellIds(mod.getWorld(), spots);
+    }
+
+    // what the three cells of the nearest column are made of. the counts say what failed, not what the ground was
+    private static String cellIds(Level level, List<BlockPos> spots) {
+        if (spots.isEmpty()) {
+            return "none";
+        }
+        StringBuilder ids = new StringBuilder();
+        for (int i = 0; i < NightShelter.DEPTH; i++) {
+            if (i > 0) {
+                ids.append('/');
+            }
+            ids.append(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(level.getBlockState(spots.get(0).below(i + 1)).getBlock()).getPath());
+        }
+        return ids.toString();
+    }
+
+    private static void scan(AltoClef mod, LocalPlayer player, BlockPos skip, List<BlockPos> spots, List<NightShelter.Column> columns) {
         Level level = mod.getWorld();
         BlockPos feet = player.blockPosition();
         boolean havePick = havePick(mod);
         Item[] caps = capItems(mod);
         int bag = mod.getItemStorage().getItemCount(caps);
-        List<BlockPos> spots = new ArrayList<>();
-        List<NightShelter.Column> columns = new ArrayList<>();
         for (int ring = 0; ring <= REACH; ring++) {
             for (int dx = -ring; dx <= ring; dx++) {
                 for (int dz = -ring; dz <= ring; dz++) {
@@ -111,13 +155,14 @@ public class ShelterTask extends Task {
                         continue;
                     }
                     BlockPos spot = feet.offset(dx, 0, dz);
+                    if (spot.equals(skip)) {
+                        continue;
+                    }
                     spots.add(spot);
                     columns.add(look(level, spot, havePick, bag));
                 }
             }
         }
-        int at = NightShelter.pickColumn(columns);
-        return at < 0 ? null : spots.get(at);
     }
 
     private static NightShelter.Column look(Level level, BlockPos spot, boolean havePick, int bag) {
@@ -165,6 +210,23 @@ public class ShelterTask extends Task {
 
     // the blocks we may put over our head: the throwaway list first, then the usual suspects. never anything that falls (sand and
     // gravel are on the throwaway list and would land on us), and the list is checked against the bag by the caller
+    // filled on first use in a world: tags are only bound once one is loaded, and a unit test loading this class must not
+    // touch the registry at all
+    private static java.util.List<Item> _wood = java.util.List.of();
+
+    private static java.util.List<Item> woodCaps() {
+        if (!_wood.isEmpty()) return _wood;
+        java.util.List<Item> wood = new java.util.ArrayList<>();
+        for (Item item : net.minecraft.core.registries.BuiltInRegistries.ITEM) {
+            net.minecraft.world.item.ItemStack stack = item.getDefaultInstance();
+            if (stack.is(net.minecraft.tags.ItemTags.PLANKS) || stack.is(net.minecraft.tags.ItemTags.LOGS)) {
+                wood.add(item);
+            }
+        }
+        _wood = wood;
+        return wood;
+    }
+
     private static Item[] capItems(AltoClef mod) {
         Set<Item> out = new LinkedHashSet<>();
         for (Item item : AltoSettings.getThrowawayItems(mod, true)) {
@@ -176,6 +238,9 @@ public class ShelterTask extends Task {
         out.add(Items.COBBLESTONE);
         out.add(Items.NETHERRACK);
         out.add(Items.COBBLED_DEEPSLATE);
+        // planks and logs last: a fresh respawn digging into snow gets nothing to put back over its head, but there is
+        // almost always some wood in the bag by night one. better a roof of planks than no hole at all
+        out.addAll(woodCaps());
         return out.toArray(new Item[0]);
     }
 
@@ -201,7 +266,7 @@ public class ShelterTask extends Task {
     @Override
     protected void onStop(AltoClef mod, Task interruptTask) {
         // an interrupt (a meal) is not the end of the night, the stand down must outlive it
-        if (interruptTask == null) {
+        if (!isInterrupting()) {
             NightSleepHook.clearSheltered();
         }
         mod.getInputControls().releaseOwnedBy(keys);
@@ -326,22 +391,18 @@ public class ShelterTask extends Task {
         }
         // knocked or walked out of the column before the first cell was open: start over from the walk
         if (!inColumn(player) && player.blockPosition().getY() >= top.getY()) {
+            // (the attempt's clock keeps running through these, three trips out and back and it is a lost cause)
+            if (NightShelter.bounceOver(++bounces)) {
+                fail(mod, now);
+                return null;
+            }
             enter(Stage.WALK, now);
             return null;
         }
-        // top to bottom: each one is the block under our feet until we drop into it
-        for (int i = 1; i <= NightShelter.DEPTH; i++) {
-            BlockPos cell = top.below(i);
-            if (!level.getBlockState(cell).canBeReplaced()) {
-                setDebugState("Digging a hole.");
-                return new DestroyBlockTask(cell);
-            }
-        }
-        // all open and we have not landed yet: if the hitbox is still on the edge of the next block, step into the hole
-        if (player.onGround()) {
-            return new GetToBlockTask(top.below(NightShelter.DEPTH));
-        }
-        return null;
+        // straight down the column: baritone mines the block under our feet and we drop, never a side cell to dig from.
+        // no wander, a failed progress check walking us out of the shaft is the bounce we are avoiding
+        setDebugState("Digging a hole.");
+        return new GetDownColumnTask(top.getX(), top.getZ(), top.getY() - NightShelter.DEPTH, false);
     }
 
     private Task cap(AltoClef mod, LocalPlayer player, Level level, long inStage, long now) {

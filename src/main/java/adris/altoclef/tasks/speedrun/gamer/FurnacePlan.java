@@ -1,5 +1,6 @@
 package adris.altoclef.tasks.speedrun.gamer;
 
+import adris.altoclef.util.helpers.GameClock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -18,6 +19,9 @@ public final class FurnacePlan {
     // within this of done counts as done: the trip leaves a little early (the walk is the rest of the wait) and at the station we
     // stand and wait instead of walking off and coming straight back. also how far ahead of its guess an unvisited job is due
     public static final long NEARLY_TICKS = 200;
+    // food still cooking when we leave the dimension is waited for all the way (the cap of the visit still ends it). the nether
+    // cooks nothing, and taking a batch back raw just lets the cook gate load it again, whatever its size
+    public static final long FOOD_LEAVE_TICKS = Integer.MAX_VALUE;
     // how long past the estimate we keep standing there: a furnace that never finishes (no fuel, a chunk that stopped ticking) must
     // not hold the run. the progress credit of a wait and the cap of one visit use it (a quick smoker's stand-by has its own, shorter
     // budget), and so does the revisit delay of a visit that gave up, so a capped job is not due again before it had its half minute
@@ -110,6 +114,7 @@ public final class FurnacePlan {
         IDLE_DUE("due, and there is nothing else to do"),
         FAR_BUSY("due, but we are far off and busy, collecting after"),
         FAR_TRIP("a long trip is next, so this batch is seen to first"),
+        EARLY_IRON("the early iron is nearly done, the armor is worth the wait"),
         IDLE_WAIT("nothing else to do, waiting it out"),
         QUICK("a smoker is quick, waiting for it instead of mining"),
         TOO_LONG("not due, and too long a batch to stand at, working it like a furnace"),
@@ -146,16 +151,23 @@ public final class FurnacePlan {
     //   me: where we stand, null = no idea (everything counts as close, the old behaviour). doing: what the far line says we are on
     //   farTrip: the need we are about to start is a long walk away (WorkbenchRules.farTrip), so a job that finishes soon is worth
     //   waiting for before we go: left behind it would sit done and cost a walk back
+    //   earlyIron: the iron on the stove is the early batch the plan is waiting on (EarlyIronPick.collectNow). a pick or armor that
+    //   is seconds from done is worth standing for like a far trip is, the walk back to a batch left done is the dear part
     public record Moment(boolean fillerLeft, boolean atBoundary, boolean headDone, Predicate<RunState.FurnaceJob> waitsOn, boolean stockUp,
-                         boolean mayStandBy, RunState.Pos me, String doing, boolean farTrip) {
+                         boolean mayStandBy, RunState.Pos me, String doing, boolean farTrip, boolean earlyIron) {
+        public Moment(boolean fillerLeft, boolean atBoundary, boolean headDone, Predicate<RunState.FurnaceJob> waitsOn, boolean stockUp,
+                      boolean mayStandBy, RunState.Pos me, String doing, boolean farTrip) {
+            this(fillerLeft, atBoundary, headDone, waitsOn, stockUp, mayStandBy, me, doing, farTrip, false);
+        }
+
         public Moment(boolean fillerLeft, boolean atBoundary, boolean headDone, Predicate<RunState.FurnaceJob> waitsOn, boolean stockUp,
                       boolean mayStandBy, RunState.Pos me, String doing) {
-            this(fillerLeft, atBoundary, headDone, waitsOn, stockUp, mayStandBy, me, doing, false);
+            this(fillerLeft, atBoundary, headDone, waitsOn, stockUp, mayStandBy, me, doing, false, false);
         }
 
         // the short form the tests grew up on: one interrupt for every job, and nowhere in particular
         public Moment(boolean fillerLeft, boolean atBoundary, boolean interrupt, boolean stockUp, boolean mayStandBy) {
-            this(fillerLeft, atBoundary, atBoundary, job -> interrupt, stockUp, mayStandBy, null, null, false);
+            this(fillerLeft, atBoundary, atBoundary, job -> interrupt, stockUp, mayStandBy, null, null, false, false);
         }
     }
 
@@ -214,6 +226,13 @@ public final class FurnacePlan {
             }
         }
         return false;
+    }
+
+    // an iron job we are close to that is done or done within the stand-by cap: the early batch's last half minute. one that has sat
+    // done for the patience is a pickup that is not happening, and the night stops waiting for it
+    public static boolean earlyIronNear(RunState.FurnaceJob job, RunState.Pos me, long now) {
+        return "iron_ingot".equals(job.output) && me != null && close(job, me) && job.doneTick - now <= STAND_BY_CAP_TICKS
+                && now - job.doneTick < PATIENCE_TICKS;
     }
 
     // is `me` within COLLECT_CUT_IN of the job. no idea where we are counts as close, that is how it always was
@@ -317,6 +336,11 @@ public final class FurnacePlan {
     // `pick` = the trip to start now, null when there is none or one is already running. a quick smoker's stand-by outranks every
     // other collect (it is out in under 50 s, the furnace can wait that long), then the one that is ready first
     public static Plan plan(List<RunState.FurnaceJob> jobs, Moment m, long now, RunState.FurnaceJob active) {
+        return plan(jobs, m, now, active, j -> false);
+    }
+
+    // `banned` = jobs whose furnace the pathing gave up on. they still get their calls, but they are picked last
+    public static Plan plan(List<RunState.FurnaceJob> jobs, Moment m, long now, RunState.FurnaceJob active, Predicate<RunState.FurnaceJob> banned) {
         List<Verdict> out = new ArrayList<>();
         List<String> changes = new ArrayList<>();
         boolean standingBy = false;
@@ -339,9 +363,18 @@ public final class FurnacePlan {
         }
         Verdict pick = null;
         if (active == null) {
-            pick = soonest(out, v -> v.call() == Call.STAND_BY && v.why() == Why.QUICK);
+            Predicate<Verdict> quick = v -> v.call() == Call.STAND_BY && v.why() == Why.QUICK;
+            Predicate<Verdict> trip = v -> v.call() == Call.COLLECT_NOW || v.call() == Call.STAND_BY || v.call() == Call.TAKE_ALL;
+            // banned goes behind every group, not just behind its own: a banned quick smoker still loses to a plain collect
+            pick = soonest(out, quick, banned, false);
             if (pick == null) {
-                pick = soonest(out, v -> v.call() == Call.COLLECT_NOW || v.call() == Call.STAND_BY || v.call() == Call.TAKE_ALL);
+                pick = soonest(out, trip, banned, false);
+            }
+            if (pick == null) {
+                pick = soonest(out, quick, banned, true);
+            }
+            if (pick == null) {
+                pick = soonest(out, trip, banned, true);
             }
         }
         // a quick smoker only holds the side jobs once its trip is the one picked or going, not while another job's trip runs
@@ -356,12 +389,21 @@ public final class FurnacePlan {
     // the bag is under the food floor: if the trip picked is not for food but a food job wants one too, that one goes first. the
     // plain pick is just the soonest ready, and an iron job ready a minute earlier would shadow the meat the bag is waiting for
     public static Plan foodFirst(Plan plan) {
+        return foodFirst(plan, j -> false);
+    }
+
+    public static Plan foodFirst(Plan plan, Predicate<RunState.FurnaceJob> banned) {
         Verdict pick = plan.pick();
         if (pick == null || pick.job().unitsEach > 0) {
             return plan;
         }
-        Verdict food = soonest(plan.verdicts(), v -> v.job().unitsEach > 0
-                && (v.call() == Call.COLLECT_NOW || v.call() == Call.STAND_BY || v.call() == Call.TAKE_ALL));
+        Predicate<Verdict> wantsFood = v -> v.job().unitsEach > 0
+                && (v.call() == Call.COLLECT_NOW || v.call() == Call.STAND_BY || v.call() == Call.TAKE_ALL);
+        Verdict food = soonest(plan.verdicts(), wantsFood, banned, false);
+        // only banned food left: it does not shove a pick we can reach aside
+        if (food == null && banned.test(pick.job())) {
+            food = soonest(plan.verdicts(), wantsFood, banned, true);
+        }
         return food == null ? plan : new Plan(plan.verdicts(), food, plan.changes(), plan.standingBy());
     }
 
@@ -420,8 +462,12 @@ public final class FurnacePlan {
             // the expensive part, so one that finishes within the stand-by cap is waited for. a job that already stood out a visit
             // without anything coming out (stalls) or a smoker that used its quick budget is not: both are re-stamped with a fresh
             // half minute, and standing again would just be the same wait twice
-            boolean waitFirst = close && m.farTrip() && job.doneTick - now <= STAND_BY_CAP_TICKS && job.stalls == 0 && !job.track.standSeen;
-            v = waitFirst ? verdict(job, Call.STAND_BY, Why.FAR_TRIP)
+            // the early iron batch gets the same treatment with no trip needed: its output is the armor, and a bot that walks off
+            // to mine leaves the ingots done in the furnace while the night and the mobs eat the walk back
+            boolean early = m.earlyIron() && "iron_ingot".equals(job.output);
+            boolean waitFirst = close && (m.farTrip() || early) && job.doneTick - now <= STAND_BY_CAP_TICKS && job.stalls == 0
+                    && !job.track.standSeen;
+            v = waitFirst ? verdict(job, Call.STAND_BY, m.farTrip() ? Why.FAR_TRIP : Why.EARLY_IRON)
                     : verdict(job, Call.LEAVE, tooLong(job) ? Why.TOO_LONG : Why.COOKING);
         } else {
             v = dueCall(job, m, close);
@@ -502,6 +548,12 @@ public final class FurnacePlan {
         };
     }
 
+    // a banned job (pathing gave up on its furnace) goes to the back, not out: dropping it would hold the phase open for ever.
+    // `bannedOnes` = ask for the banned jobs only (the pick falls through to them when nothing else wants a trip)
+    private static Verdict soonest(List<Verdict> verdicts, Predicate<Verdict> want, Predicate<RunState.FurnaceJob> banned, boolean bannedOnes) {
+        return soonest(verdicts, v -> want.test(v) && banned.test(v.job()) == bannedOnes);
+    }
+
     private static Verdict soonest(List<Verdict> verdicts, Predicate<Verdict> want) {
         Verdict best = null;
         for (Verdict v : verdicts) {
@@ -512,12 +564,29 @@ public final class FurnacePlan {
         return best;
     }
 
+    // the trip under way is for a furnace the pathing gave up on, and a job that is not banned has a trip of its own to make (its call
+    // from the last plan): let the trip go so the plan picks again. a banned target with nothing else to do keeps going
+    public static boolean abandonBanned(RunState.FurnaceJob target, List<RunState.FurnaceJob> jobs, Predicate<RunState.FurnaceJob> banned) {
+        if (target == null || !banned.test(target)) {
+            return false;
+        }
+        for (RunState.FurnaceJob job : jobs) {
+            Call c = job.track.call;
+            if (job != target && !banned.test(job) && (c == Call.COLLECT_NOW || c == Call.STAND_BY || c == Call.TAKE_ALL)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // the call for a job we are about to leave behind. nothing else asks: the phase says where it is going and which job is worth the
     // trip (PackUp for a mine, the soonest for a dimension), and the answer is always to take it with us
     public static Verdict leaving(RunState.FurnaceJob job, Leaving why, int depth) {
         boolean area = why == Leaving.AREA;
-        Verdict v = new Verdict(job, Call.TAKE_ALL, area ? Why.LEAVING_AREA : Why.LEAVING_DIMENSION, Mode.TAKE_ALL,
-                area ? leaveWindow(depth) : NEARLY_TICKS);
+        // the nether has no smoker, so meat we walk out on stays raw (and the PORTAL gate would just load it again). food on its
+        // way out of the dimension is waited for, whole
+        long window = area ? leaveWindow(depth) : job.unitsEach > 0 && !job.stranded ? FOOD_LEAVE_TICKS : NEARLY_TICKS;
+        Verdict v = new Verdict(job, Call.TAKE_ALL, area ? Why.LEAVING_AREA : Why.LEAVING_DIMENSION, Mode.TAKE_ALL, window);
         job.track.call = v.call();
         job.track.why = v.why();
         return v;
@@ -750,6 +819,6 @@ public final class FurnacePlan {
     // is an early load that started at `since` still worth waiting for. -1 = none, and a clock that went backwards (a relog,
     // another world) is not a flight
     public static boolean earlyLoadInFlight(long since, long now) {
-        return since >= 0 && now >= since && now - since < EARLY_LOAD_TICKS;
+        return since >= 0 && GameClock.since(since, now) < EARLY_LOAD_TICKS;
     }
 }

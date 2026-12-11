@@ -228,4 +228,51 @@ public class CastLavaTest {
         Grid beside = new Grid().set(lava, Mat.LAVA).room(lava.south());
         assertTrue(CastLava.safeStands(beside, lava, 3, 1, 1, lava, List.of()).isEmpty());
     }
+
+    @Test
+    public void emptyHandedClickIsNotAPour() {
+        assertFalse(CastLava.spent(1, 1));
+        assertFalse(CastLava.spent(0, 0));
+        assertTrue(CastLava.spent(1, 0));
+        assertTrue(CastLava.spent(2, 1));
+    }
+
+    @Test
+    public void dryCellAfterARealPourIsAStrike() {
+        assertTrue(CastLava.pourFailed(Mat.OPEN, false));
+        assertTrue(CastLava.pourFailed(Mat.LAVA_FLOW, false));
+        assertFalse(CastLava.pourFailed(Mat.LAVA, false));
+        assertFalse(CastLava.pourFailed(Mat.SOLID, true));
+    }
+
+    @Test
+    public void thirdFailedPourGivesTheSpotUp() {
+        assertFalse(CastLava.spoiled(2, 0));
+        assertTrue(CastLava.spoiled(3, 0));
+        // clicks that spent nothing don't count toward the pours, they have a looser cap of their own
+        assertFalse(CastLava.spoiled(0, 5));
+        assertTrue(CastLava.spoiled(0, 6));
+        // a cell that worked wipes the count, the task resets both to 0
+        assertFalse(CastLava.spoiled(0, 0));
+    }
+
+    @Test
+    public void ourOwnCellsAreNotScoopable() {
+        List<BlockPos> frame = List.of(P.offset(0, 0, 1));
+        List<BlockPos> foot = CastLava.footprint(P, List.of(P.offset(5, 0, 0)));
+        assertTrue(CastLava.scoopOff(P, P, foot, frame));
+        assertTrue(CastLava.scoopOff(P.offset(0, 0, 1), P, foot, frame));
+        assertTrue(CastLava.scoopOff(S, P, foot, frame));
+        assertTrue(CastLava.scoopOff(P.offset(5, 0, 0), P, foot, frame));
+        assertFalse("a separate pool is fair game", CastLava.scoopOff(P.offset(20, -3, 9), P, foot, frame));
+    }
+
+    @Test
+    public void aRebuiltCastIsADifferentTask() {
+        List<BlockPos> a = CastLava.footprint(P, List.of(P.offset(5, 0, 0)));
+        List<BlockPos> same = CastLava.footprint(P, List.of(P.offset(5, 0, 0)));
+        List<BlockPos> moved = CastLava.footprint(P, List.of(P.offset(-5, 0, 0)));
+        assertTrue(CastLava.sameCast(P, a, P, same));
+        assertFalse("same cell, new frame: the old instance must not keep ticking", CastLava.sameCast(P, a, P, moved));
+    }
 }

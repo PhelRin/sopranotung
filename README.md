@@ -29,17 +29,18 @@
 
 | Minecraft | Latest Soprano | Loaders | Download |
 |:--|:--|:--|:--|
-| 26.3 | 1.1.6 | Fabric, Forge, NeoForge | [Soprano v1.1.6](https://github.com/AverWasTaken/soprano/releases/tag/soprano-v1.1.6) |
+| 26.3 | 1.1.7 | Fabric, Forge, NeoForge | [Soprano v1.1.7](https://github.com/AverWasTaken/soprano/releases/tag/soprano-v1.1.7) |
 | 1.21.11 | 1.2.0 | Fabric, Forge, NeoForge | [Soprano v1.2.0](https://github.com/AverWasTaken/soprano/releases/tag/soprano-v1.2.0) |
 | 1.21.4 (2b2t) | 1.0.3 | Fabric, Forge, NeoForge | [Soprano v1.0.3](https://github.com/AverWasTaken/soprano/releases/tag/soprano-v1.0.3) |
-| Any Version (beta, 26.3 client joins any server) | 1.1.6 | Fabric | [Soprano v1.1.6 Any Version](https://github.com/AverWasTaken/soprano/releases/tag/soprano-v1.1.6-anyversion) |
+| Any Version (beta, 26.3 client joins any server) | 1.1.7 | Fabric | [Soprano v1.1.7 Any Version](https://github.com/AverWasTaken/soprano/releases/tag/soprano-v1.1.7-anyversion) |
 
 **Nightly builds** get new features and fixes first. They can be buggy and aren't confirmed stable releases.
 
 | Minecraft | Latest nightly | Loaders | Download |
 |:--|:--|:--|:--|
-| 26.3 | 1.1.7-nightly.2 | Fabric, Forge, NeoForge | [Soprano v1.1.7-nightly.2](https://github.com/AverWasTaken/soprano/releases/tag/soprano-v1.1.7-nightly.2) |
-| Any Version | 1.1.7-nightly.2 | Fabric | [Soprano v1.1.7-nightly.2 Any Version](https://github.com/AverWasTaken/soprano/releases/tag/soprano-v1.1.7-nightly.2-anyversion) |
+| 26.4 | 1.3.0-nightly.2 | Fabric | [Soprano v1.3.0-nightly.2](https://github.com/AverWasTaken/soprano/releases/tag/soprano-v1.3.0-nightly.2) |
+| 26.3 | 1.1.8-nightly.2 | Fabric, Forge, NeoForge | [Soprano v1.1.8-nightly.2](https://github.com/AverWasTaken/soprano/releases/tag/soprano-v1.1.8-nightly.2) |
+| Any Version | 1.1.8-nightly.2 | Fabric | [Soprano v1.1.8-nightly.2 Any Version](https://github.com/AverWasTaken/soprano/releases/tag/soprano-v1.1.8-nightly.2-anyversion) |
 
 <details>
 <summary><b>The version I want isn't here</b></summary>
@@ -120,6 +121,8 @@ Soprano is Baritone, made by [cabaletta](https://github.com/cabaletta), [leijurv
 The any-angle jumps and `#tungsten` take their idea from [Tungsten](https://github.com/Hackerokuz/Tungsten) by Hackerokuz (after KaptainWutax): pathfinding over the keys themselves through a player physics simulation. No Tungsten code is in here, the search is written fresh on top of Soprano's own 26.3 player sim.
 
 The built-in AltoClef is [AltoClef](https://github.com/gaucho-matrero/altoclef) by gaucho-matrero and Adris Jautakas, using MarvionKirito's 1.21 fork. It's MIT licensed, see [LICENSE-AltoClef](LICENSE-AltoClef).
+
+`#branchmine` is adapted from `BranchMiningTask` in [Hackerokuz's AltoClef fork](https://github.com/Hackerokuz/altoclef/tree/LegitMineFeature) (`LegitMineFeature` branch). That fork carries the same MIT license and copyright as AltoClef, so [LICENSE-AltoClef](LICENSE-AltoClef) covers it.
 
 ## License
 

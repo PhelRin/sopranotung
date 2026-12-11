@@ -11,15 +11,21 @@ import adris.altoclef.tasksystem.Task;
 import adris.altoclef.trackers.BanPolicy;
 import adris.altoclef.trackers.Bans;
 import adris.altoclef.trackers.EntityTracker;
+import adris.altoclef.tasks.speedrun.gamer.SmeltSurface;
 import adris.altoclef.util.ItemTarget;
 import adris.altoclef.util.MiningRequirement;
+import adris.altoclef.util.helpers.BuriedLogs;
+import adris.altoclef.util.helpers.FloatingBlock;
+import adris.altoclef.util.helpers.GameClock;
 import baritone.Baritone;
 import baritone.api.utils.Dimension;
 import adris.altoclef.util.helpers.ItemHelper;
 import adris.altoclef.util.helpers.ItemPickupRules;
+import adris.altoclef.util.helpers.LocalBlockSearch;
 import adris.altoclef.util.helpers.LookHelper;
 import adris.altoclef.util.helpers.HotbarTools;
 import adris.altoclef.util.helpers.StorageHelper;
+import adris.altoclef.util.helpers.UnloadedTrust;
 import adris.altoclef.util.helpers.DropPatience;
 import adris.altoclef.util.helpers.DropWatch;
 import adris.altoclef.util.helpers.MineAnchor;
@@ -45,11 +51,13 @@ import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 public class MineAndCollectTask extends ResourceTask {
@@ -261,6 +269,25 @@ public class MineAndCollectTask extends ResourceTask {
         return this;
     }
 
+    // onlyWhere for the drops: a pile from another life counts as ours wherever it lies
+    public MineAndCollectTask dropsOnlyWhere(Predicate<BlockPos> only) {
+        _subtask._onlyDrops = only;
+        return this;
+    }
+
+    // when the tracker's blocks all get refused, look at the world itself this far round the feet before calling it empty.
+    // only for a caller whose onlyWhere is narrow, the tracker's short list has no reason to hold the blocks it wants
+    public MineAndCollectTask localSearch(int radius) {
+        _subtask._localSearchRadius = radius;
+        return this;
+    }
+
+    @Override
+    public MineAndCollectTask noReserve() {
+        super.noReserve();
+        return this;
+    }
+
     public static Block[] itemTargetToBlockList(ItemTarget[] targets) {
         List<Block> result = new ArrayList<>(targets.length);
         for (ItemTarget target : targets) {
@@ -342,7 +369,7 @@ public class MineAndCollectTask extends ResourceTask {
         if (_dirtTask != null) {
             // the task's own count, not "anything to place": one dirt in the bag is a tower one block high
             boolean done = _dirtTask.isFinished(mod);
-            boolean late = now - _dirtSince > DIRT_PATIENCE_TICKS || now < _dirtSince;
+            boolean late = GameClock.since(_dirtSince, now) > DIRT_PATIENCE_TICKS;
             if (!done && !late) {
                 return _dirtTask;
             }
@@ -453,9 +480,17 @@ public class MineAndCollectTask extends ResourceTask {
         private ItemEntity _lockedDrop;
         // a caller's extra say on which blocks may be picked (see onlyWhere). last in the test, it may be the costly one
         private Predicate<BlockPos> _only = check -> true;
+        private Predicate<BlockPos> _onlyDrops = check -> true;
+        // see localSearch, -1 is off. the tick the last look came back empty, and whether the first hit got its log line
+        private int _localSearchRadius = -1;
+        private int _localSearchEmptyAt = Integer.MIN_VALUE / 2;
+        private boolean _localSearchLogged;
         // failed breaks per tree. static because the parent rebuilds this task whenever it likes and the count has to outlive that
         private static final TreeStrikes STRIKES = new TreeStrikes();
         private final TreeReachScan _scan = new TreeReachScan();
+        private final BuriedLogs _buried = new BuriedLogs();
+        // blocks picked while their chunk was unloaded, see trustBroke
+        private final UnloadedTrust _blind = new UnloadedTrust();
         // no digging for dirt before this tick. static for the same reason as the strikes, a rebuilt task would start another trip
         private static int dirtOffUntil = Integer.MIN_VALUE;
         // the last tree we dug dirt for, and when
@@ -552,6 +587,7 @@ public class MineAndCollectTask extends ResourceTask {
         protected Optional<Object> getClosestTo(AltoClef mod, Vec3 pos) {
             noteBreak(mod);
             Optional<Object> pick = pick(mod, pos);
+            noteBlind(mod, pick);
             // the drop we hand out is the one we stay on, see DropPatience
             if (pick.isPresent() && pick.get() instanceof ItemEntity drop) {
                 _lockedDrop = drop;
@@ -574,7 +610,11 @@ public class MineAndCollectTask extends ResourceTask {
             // halfway through a block is not the time to go and get a drop. the drop gets its turn when the block is gone
             // (a drop we are already walking to is not traded for a block that happens to be cracking behind us)
             BlockPos breaking = mod.getControllerExtras().getBreakingBlockPos();
-            if (locked == null && breaking != null && mod.getControllerExtras().isBreakingBlock() && stillOurs(mod, breaking)) {
+            // only the crack on the block we picked is a commitment. a stray click a frame after re-aiming lands on the neighbour,
+            // and adopting that one aimed us back at it, whose first click landed on the first one: two dirt blocks took turns
+            // every tick for four minutes and neither ever broke
+            if (locked == null && breaking != null && breaking.equals(_miningPos) && mod.getControllerExtras().isBreakingBlock()
+                    && stillOurs(mod, breaking)) {
                 _stick.breaking(now, breaking);
             } else if (locked == null) {
                 beginHold(mod, now);
@@ -713,15 +753,47 @@ public class MineAndCollectTask extends ResourceTask {
                 // the strikes (see giveUpTree) are what move us on from the tree
                 pick = pickBlock(mod, pos, false);
             }
-            return pick;
+            return pick.isPresent() ? pick : localPick(mod);
+        }
+
+        // the tracker keeps a handful per type and they don't have to be anywhere near what _only will take, with a wall of the
+        // right stuff in arm's reach it can still come back with nothing. same idea as localStones, but for whoever asks
+        private Optional<BlockPos> localPick(AltoClef mod) {
+            int now = WorldHelper.getTicks();
+            if (_localSearchRadius < 0 || LocalBlockSearch.emptyStands(pursuing() != null, now, _localSearchEmptyAt)) {
+                return Optional.empty();
+            }
+            // the type first, the rules are the costly part and most of the cube is air or lava anyway
+            Optional<BlockPos> hit = LocalBlockSearch.nearest(mod.getPlayer().blockPosition(), _localSearchRadius,
+                    check -> isOneOfOurs(mod.getWorld().getBlockState(check)) && usable(mod, check, false));
+            if (hit.isEmpty()) {
+                _localSearchEmptyAt = now;
+            } else if (!_localSearchLogged) {
+                _localSearchLogged = true;
+                BlockPos at = hit.get();
+                Debug.logInternal("restock: tracker had nothing usable, local pick at " + at.getX() + " " + at.getY() + " " + at.getZ());
+            }
+            return hit;
+        }
+
+        private boolean isOneOfOurs(BlockState state) {
+            for (Block block : _blocks) {
+                if (state.is(block)) return true;
+            }
+            return false;
+        }
+
+        private boolean usable(AltoClef mod, BlockPos check, boolean sparing) {
+            if (mod.getBlockTracker().unreachable(check)) return false;
+            if (hangsInTheNether(mod, check)) return false;
+            // ahead of worthTheTrip, so a mine post doesn't spend a column scan on the way out
+            if (buriedLog(mod, check)) return false;
+            return WorldHelper.canBreak(mod, check) && _only.test(check) && (!sparing || worthTheTrip(mod, check));
         }
 
         // sparing leaves out the logs we have no way up to (TreeReach.skip)
         private Optional<BlockPos> pickBlock(AltoClef mod, Vec3 pos, boolean sparing) {
-            Predicate<BlockPos> usable = check -> {
-                if (mod.getBlockTracker().unreachable(check)) return false;
-                return WorldHelper.canBreak(mod, check) && _only.test(check) && (!sparing || worthTheTrip(mod, check));
-            };
+            Predicate<BlockPos> usable = check -> usable(mod, check, sparing);
             // what we put down ourselves is scaffolding, not a resource. it is the best looking stone there is (exposed, at
             // our feet) and eating it is how the table placement looped. only when nothing else is close do we take it
             long gameTime = mod.getWorld().getGameTime();
@@ -753,6 +825,12 @@ public class MineAndCollectTask extends ResourceTask {
                 return pickStone(mod, pos, usable, notOurs);
             }
             return orOwnBlock(mod, pos, usable, nearestBlock(mod, pos, notOurs));
+        }
+
+        // not a tree, see TreeReach.buried. all three asks go through here (the pick, isValid, stillOurs): a pursuit that is already
+        // on its way never hears from the pick again, and a cached log in an unloaded chunk only shows what it is once we get close
+        private boolean buriedLog(AltoClef mod, BlockPos pos) {
+            return _logsOnly && _buried.buried(pos, check -> TreeReachScan.buried(mod, check));
         }
 
         // nothing of the real stuff within 16: a block we placed ourselves is a fair meal after all
@@ -1070,6 +1148,9 @@ public class MineAndCollectTask extends ResourceTask {
         // so we stand still until the drop shows. the pick that follows has the patience lock for the walk to it
         @Override
         protected void onPursuitGone(AltoClef mod, Object gone) {
+            if (gone instanceof BlockPos dropped) {
+                trustBroke(mod, dropped);
+            }
             if (!(gone instanceof BlockPos pos) || !pos.equals(_miningPos)) {
                 return;
             }
@@ -1080,6 +1161,11 @@ public class MineAndCollectTask extends ResourceTask {
                 return;
             }
             if (mod.getBlockTracker().unreachable(pos) || mod.getBlockTracker().blockIsValid(pos, _blocks)) {
+                // nobody broke it and nobody banned it, it just stopped being a tree. left set, the stall checker and dirtWanted
+                // would go on working on that log the whole wander
+                if (buriedLog(mod, pos)) {
+                    _miningPos = null;
+                }
                 return;
             }
             Vec3 spot = Vec3.atCenterOf(pos);
@@ -1091,6 +1177,37 @@ public class MineAndCollectTask extends ResourceTask {
             _miningPos = null;
             _progressChecker.reset();
             expectDrop(false, spot);
+        }
+
+        // the pursuit still held here passed isValid this very tick (the base drops it before asking us), so loaded or not
+        // is all there is to say about it. the pick gets the same
+        private void noteBlind(AltoClef mod, Optional<Object> pick) {
+            if (pursuing() instanceof BlockPos held) {
+                _blind.seen(held, mod.getChunkTracker().isChunkLoaded(held));
+            }
+            if (pick.isPresent() && pick.get() instanceof BlockPos picked) {
+                _blind.seen(picked, mod.getChunkTracker().isChunkLoaded(picked));
+            }
+        }
+
+        // a block picked while its chunk was unloaded, still there now that it loaded, and canBreak says no. left alone it
+        // comes straight back as the pick the moment we step out of range again, and we spend the rest of the day on that
+        // step. once is enough, it was never going to pass once loaded. a plain ban, not the CHUNK_RELOAD kind, the reload
+        // is the loop
+        private void trustBroke(AltoClef mod, BlockPos pos) {
+            if (!_blind.picked(pos)) {
+                return;
+            }
+            boolean loaded = mod.getChunkTracker().isChunkLoaded(pos);
+            boolean there = loaded && mod.getBlockTracker().blockIsValid(pos, _blocks);
+            if (!_blind.caught(pos, loaded, there, !there || WorldHelper.canBreak(mod, pos))) {
+                return;
+            }
+            UnloadedTrust.Part part = WorldHelper.canBreakFailure(mod, pos);
+            long ticks = BanPolicy.unloadedTrustTicks(part);
+            Debug.logInternal("pick: " + pos.toShortString() + " " + mod.getWorld().getBlockState(pos).getBlock().getName().getString()
+                    + " passes while unloaded but fails " + part.label + " once loaded, banning for " + (ticks == Bans.RUN ? "the run" : (ticks / 1200) + " min"));
+            BanPolicy.unloadedTrust(mod.getBans(), WorldHelper.getCurrentDimension(), pos.getX(), pos.getY(), pos.getZ(), part);
         }
 
         @Override
@@ -1154,7 +1271,7 @@ public class MineAndCollectTask extends ResourceTask {
             }
             Vec3 feet = mod.getPlayer().position();
             Predicate<ItemEntity> worthIt = drop -> {
-                if (!mod.getEntityTracker().isEntityReachable(drop)) return false;
+                if (!mod.getEntityTracker().isEntityReachable(drop) || !_onlyDrops.test(drop.blockPosition())) return false;
                 if (!skipInReach) return true;
                 Vec3 at = drop.position();
                 return !DropPatience.alreadyInReach(at.x - feet.x, at.y - feet.y, at.z - feet.z)
@@ -1202,6 +1319,10 @@ public class MineAndCollectTask extends ResourceTask {
         private boolean askForDirt(AltoClef mod, BlockPos stuck) {
             // nether stems: no dirt down there, the trip would wander a minute and lock every high log out for five
             if (WorldHelper.getCurrentDimension() != Dimension.OVERWORLD) {
+                return false;
+            }
+            // down a mine the tower goes nowhere, the gamer climbs out first (SmeltSurface.logTick)
+            if (!TreeChop.dirtDepthOk(SmeltSurface.depthBelowSky(mod), SmeltSurface.GO_UP_DEPTH)) {
                 return false;
             }
             int now = WorldHelper.getTicks();
@@ -1298,10 +1419,23 @@ public class MineAndCollectTask extends ResourceTask {
             return recent ? dirtTreeTrips : 0;
         }
 
+        // the nether has no floating blocks of its own, so one over a drop is a bridge of ours (or a ledge) and stays up
+        private static boolean hangsInTheNether(AltoClef mod, BlockPos at) {
+            if (WorldHelper.getCurrentDimension() != Dimension.NETHER) return false;
+            return FloatingBlock.floating(k -> {
+                BlockState below = mod.getWorld().getBlockState(at.below(k));
+                return below.isAir() || below.getFluidState().is(FluidTags.LAVA);
+            });
+        }
+
         // one of the blocks we are after, still standing, not given up on, and close enough to keep swinging at
         private boolean stillOurs(AltoClef mod, BlockPos pos) {
             if (mod.getBlockTracker().unreachable(pos)) return false;
+            if (hangsInTheNether(mod, pos)) return false;
+            if (buriedLog(mod, pos)) return false;
             if (!mod.getBlockTracker().blockIsValid(pos, _blocks)) return false;
+            // same answer as isValid, or a block that went unbreakable got dropped there and handed straight back here
+            if (!WorldHelper.canBreak(mod, pos)) return false;
             // a block we placed is scaffolding, holding on to it skipped the notOurs filter in pickBlock. stone only: everyone
             // else has the "nothing else within 16, take our own" fallback, and dropping that pick every tick would just repick it
             if (_stoneOnly && PlacedByUs.GLOBAL.recent(pos.getX(), pos.getY(), pos.getZ(), mod.getWorld().getGameTime())) return false;
@@ -1459,8 +1593,11 @@ public class MineAndCollectTask extends ResourceTask {
             if (!vein.isEmpty()) {
                 BanPolicy.noPathVein(mod.getBans(), vein, stuck.getX(), stuck.getY(), stuck.getZ());
             }
-            // a strike either way, like the stall this replaces: a block that times out every time has to reach the long ban
-            mod.getBlockTracker().requestBlockUnreachable(stuck, 2, "no path to it");
+            // a strike either way, like the stall this replaces: a block that times out every time has to reach the long ban.
+            // a timed out search to something far off gets the long ban at once: walking toward it resets the strike count
+            // (the ban book counts a closer approach as a new try), so the same far block came back every couple of minutes
+            mod.getBlockTracker().requestBlockUnreachable(stuck,
+                    NoPathScope.strikesAllowed(verdict, mod.getPlayer().blockPosition().distSqr(stuck)), "no path to it");
             if (_logsOnly) {
                 // the stall used to be what counted a tree's strikes, and the pick relies on them to leave a canopy
                 giveUpTree(mod, stuck);
@@ -1536,7 +1673,7 @@ public class MineAndCollectTask extends ResourceTask {
             if (obj instanceof BlockPos b) {
                 // a block we gave up on is not valid anymore, or the "new target must be twice as close" rule would
                 // keep us on it (it used to be swapped out for any other nearest block, which is how it got away with this)
-                return !mod.getBlockTracker().unreachable(b)
+                return !mod.getBlockTracker().unreachable(b) && !hangsInTheNether(mod, b) && !buriedLog(mod, b)
                         && mod.getBlockTracker().blockIsValid(b, _blocks) && WorldHelper.canBreak(mod, b);
             }
             if (obj instanceof ItemEntity drop) {

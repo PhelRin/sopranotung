@@ -17,6 +17,7 @@
 
 package baritone.command.defaults;
 
+import baritone.Baritone;
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
 import baritone.api.command.Command;
@@ -24,6 +25,7 @@ import baritone.api.command.argument.IArgConsumer;
 import baritone.api.command.datatypes.ForBlockOptionalMeta;
 import baritone.api.command.exception.CommandException;
 import baritone.api.utils.BlockOptionalMeta;
+import baritone.api.utils.BlockOptionalMetaLookup;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -46,7 +48,7 @@ public class MineCommand extends Command {
         }
         BaritoneAPI.getProvider().getWorldScanner().repack(ctx);
         logDirect(String.format("Mining %s", boms.toString()));
-        baritone.getMineProcess().mine(quantity, boms.toArray(new BlockOptionalMeta[0]));
+        baritone.getMineProcess().mine(quantity, new BlockOptionalMetaLookup(boms, Baritone.settings().mineDropsConsiderSilkTouch.value));
     }
 
     @Override
@@ -66,7 +68,7 @@ public class MineCommand extends Command {
     @Override
     public List<String> getLongDesc() {
         return Arrays.asList(
-                "The mine command allows you to tell Baritone to search for and mine individual blocks.",
+                "The mine command allows you to tell Soprano to search for and mine individual blocks.",
                 "",
                 "The specified blocks can be ores, or any other block.",
                 "",
@@ -78,7 +80,7 @@ public class MineCommand extends Command {
                 "",
                 "Examples:",
                 "> mine diamond_ore deepslate_diamond_ore - Mines all diamonds it can find.",
-                "> mine 64 diamond_ore - Mines diamond ore until you have 5 diamonds."
+                "> mine 64 diamond_ore - Mines diamond ore until you have 64 diamonds."
         );
     }
 }

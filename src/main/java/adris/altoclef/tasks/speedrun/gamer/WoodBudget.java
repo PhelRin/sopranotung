@@ -334,8 +334,8 @@ public record WoodBudget(
     static int owed(GamerFacts f, OverworldConfig cfg, int endBeds, boolean gathering) {
         int[] wood = new int[2];
         List<KitItem> all = new ArrayList<>(cfg.starterKit);
-        all.addAll(cfg.ironKit);
-        // a diamond pick or axe has the same two sticks as the iron one it stands in for, so the kit item steps aside and the
+        all.addAll(KitPlanner.ironKit(f, cfg));
+        // a diamond pick or sword has the same sticks as the iron one it stands in for, so the kit item steps aside and the
         // diamond one is paid below (a pick we upgrade on top of an iron one we hold is the only case that adds sticks)
         List<String> diamond = DiamondSpend.choose(f, cfg);
         for (KitItem k : all) {
@@ -370,7 +370,8 @@ public record WoodBudget(
     }
 
     static int bedPlanksOwed(GamerFacts f, int endBeds) {
-        return 3 * Math.max(0, endBeds - f.count(ItemHelper.BED));
+        // IRON's sheep clock running out changes nothing here, END_PREP still gets every bed and most of them want planks
+        return 3 * Math.max(0, KitPlanner.bedGoal(f, endBeds) - f.count(ItemHelper.BED));
     }
 
     // the first trip to the trees: just the table and the axe, so the axe is in hand for the real batch
@@ -397,6 +398,7 @@ public record WoodBudget(
         switch (item) {
             case "shield" -> wood[0] += 6 * count;
             case "bed" -> wood[0] += 3 * count;
+            case "boat" -> wood[0] += 5 * count;
             // 7 sticks make 3 ladders
             case "ladder" -> wood[1] += 7 * ((count + 2) / 3);
             default -> {

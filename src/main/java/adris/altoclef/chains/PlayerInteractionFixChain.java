@@ -1,5 +1,6 @@
 package adris.altoclef.chains;
 
+import adris.altoclef.ui.HudText;
 import baritone.Baritone;
 import adris.altoclef.AltoClef;
 import adris.altoclef.Debug;
@@ -11,6 +12,7 @@ import adris.altoclef.util.helpers.StorageHelper;
 import adris.altoclef.util.slots.Slot;
 import adris.altoclef.util.time.TimerGame;
 import baritone.api.utils.Rotation;
+import baritone.command.defaults.ExecutionControlCommands;
 import baritone.api.utils.input.Input;
 import java.util.Optional;
 import net.minecraft.client.Minecraft;
@@ -18,6 +20,7 @@ import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.WinScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.ItemStack;
@@ -89,7 +92,10 @@ public class PlayerInteractionFixChain extends TaskChain {
 
         // Unpress shift (it gets stuck for some reason???)
         if (mod.getInputControls().isHeldDown(Input.SNEAK)) {
-            if (_shiftDepressTimeout.elapsed()) {
+            if (mod.getInputControls().isHeldBy(Input.SNEAK, WorldSurvivalChain.MAGMA_SNEAK)) {
+                // the magma sneak is held on purpose for as long as the floor hurts, one tick of this letting go is a burn
+                _shiftDepressTimeout.reset();
+            } else if (_shiftDepressTimeout.elapsed()) {
                 mod.getInputControls().release(Input.SNEAK);
             }
         } else {
@@ -104,13 +110,28 @@ public class PlayerInteractionFixChain extends TaskChain {
             // the clicks go to containerMenu, so a menu still open behind a closed screen counts too
             boolean containerOpen = Minecraft.getInstance().gui.screen() instanceof AbstractContainerScreen<?>
                     || mod.getPlayer().containerMenu != mod.getPlayer().inventoryMenu;
-            if (!mod.getControllerExtras().isBreakingBlock() && !containerOpen) {
+            // and not mid bite: 72 slot clicks cut the use short
+            boolean eating = mod.getFoodChain().isTryingToEat() || mod.getPlayer().isUsingItem();
+            if (!mod.getControllerExtras().isBreakingBlock() && !containerOpen && !eating) {
                 // this fires every 30s for as long as altoclef runs, chat is no place for it
                 Debug.logInternal("Refreshed inventory...");
                 mod.getSlotHandler().refreshInventory();
                 _generalDuctTapeSwapTimeout.reset();
                 return Float.NEGATIVE_INFINITY;
             }
+        }
+
+        // paused, or nothing of ours running: an open screen is the player's, and so is whatever they hold on its cursor.
+        // without this an inventory opened during #pause got shut the moment mob defense turned our head, and an item
+        // held over a slot for 3 s got put away for them. with no screen there's no player holding anything, so a stack
+        // a task left on the cursor still gets tidied
+        if (Minecraft.getInstance().gui.screen() != null && (ExecutionControlCommands.isPaused() || !mod.getUserTaskChain().isActive())) {
+            _stackHeldTimeout.reset();
+            _keptStackWatch.reset();
+            _mouseMovingButScreenOpenTimeout.reset();
+            _lastHandStack = null;
+            _lastLookRotation = null;
+            return Float.NEGATIVE_INFINITY;
         }
 
         ItemStack currentStack = StorageHelper.getItemStackInCursorSlot();
@@ -151,7 +172,7 @@ public class PlayerInteractionFixChain extends TaskChain {
             // but a screen that never closes freezes the bot, so after 10s vanilla gets to drop it
             if (_keptStackWatch.tick()) {
                 ItemStack kept = StorageHelper.getItemStackInCursorSlot();
-                Debug.logMessage("Bag is full and nothing to swap, dropping the held " + kept.getCount() + "x " + kept.getItem().getDescriptionId());
+                Debug.logMessage("Inventory is full and nothing can be swapped, dropping the held " + HudText.count(kept.getCount(), HudText.item(kept)));
                 if (Minecraft.getInstance().gui.screen() != null) {
                     StorageHelper.closeScreen();
                 } else {
@@ -199,7 +220,15 @@ public class PlayerInteractionFixChain extends TaskChain {
             _mouseMovingButScreenOpenTimeout.reset();
         }
         // We're in the player screen/a screen we DON'T want to cancel out of
-        if (openScreen == null || openScreen instanceof ChatScreen || openScreen instanceof PauseScreen || openScreen instanceof DeathScreen) {
+        // (the credits too: closing them our way skips the respawn, and the player is left standing in the end with no world
+        // under them. vanilla's own close sends it, so let them roll or let the player skip them. and the inventory
+        // CraftScreenShow put up to watch a 2x2 craft: the craft looks around while it works, and that one closes itself)
+        // Only an inventory container gets closed this way (furnace, chest, crafting table...), which is what the bot can
+        // get stuck in. Any other screen (the Soprano gui, another mod's menu, a book) belongs to the user and must stay
+        // up: the bot looking around while a task runs is not a reason to shut it.
+        if (openScreen == null || !(openScreen instanceof AbstractContainerScreen<?>) || openScreen instanceof ChatScreen
+                || openScreen instanceof PauseScreen || openScreen instanceof DeathScreen
+                || openScreen instanceof WinScreen || mod.getCraftScreenShow().isOurs(openScreen)) {
             _mouseMovingButScreenOpenTimeout.reset();
             return false;
         }

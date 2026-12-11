@@ -147,7 +147,7 @@ public class EquipArmorTask extends Task {
 
         // putting a better piece over one we already wear swaps them, and the old one comes up on the cursor. the slot click is
         // done the moment the new piece sits there, so park the old one in the bag before calling it a day
-        Optional<Slot> park = cursorArmorSpot(mod);
+        Optional<Slot> park = cursorParkSpot(mod);
         if (park.isPresent()) {
             setDebugState("Parking the swapped piece");
             mod.getSlotHandler().clickSlot(park.get(), 0, ContainerInput.PICKUP);
@@ -159,19 +159,24 @@ public class EquipArmorTask extends Task {
         return !cursor.isEmpty() && target.matches(cursor.getItem()) && cursor.getCount() >= target.getTargetCount();
     }
 
-    // where the armor piece riding the cursor can go, empty when the cursor holds nothing of the sort (or there is no room, in
-    // which case it stays put and we do not wait on it for ever)
-    private static Optional<Slot> cursorArmorSpot(AltoClef mod) {
+    // where the piece riding the cursor can go, empty when the cursor holds nothing of the sort (or there is no room, in
+    // which case it stays put and we do not wait on it for ever). a shield swaps out whatever the offhand held, a totem
+    // or a stack of torches, so with a shield on the list anything on the cursor gets parked, not just armor
+    private Optional<Slot> cursorParkSpot(AltoClef mod) {
         ItemStack cursor = StorageHelper.getItemStackInCursorSlot();
-        if (cursor.isEmpty() || !ItemHelper.isArmor(cursor.getItem())) {
+        if (cursor.isEmpty() || !(ItemHelper.isArmor(cursor.getItem()) || equipsShield())) {
             return Optional.empty();
         }
         return mod.getItemStorage().getSlotThatCanFitInPlayerInventory(cursor, false);
     }
 
+    private boolean equipsShield() {
+        return Arrays.stream(_toEquip).anyMatch(t -> t.matches(Items.SHIELD));
+    }
+
     @Override
     public boolean isFinished(AltoClef mod) {
-        return armorEquipped(mod) && cursorArmorSpot(mod).isEmpty();
+        return armorEquipped(mod) && cursorParkSpot(mod).isEmpty();
     }
 
     @Override

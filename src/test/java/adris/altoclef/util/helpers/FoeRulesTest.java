@@ -86,7 +86,8 @@ public class FoeRulesTest {
     public void aSizeOneSlimeIsABouncingPetAndABigOneIsAFoe() {
         for (Dimension d : Dimension.values()) {
             assertNull(d.name(), accept(d, slime("slime", 1, 2)));
-            assertNull(d.name(), accept(d, slime("magma_cube", 1, 2)));
+            // a size 1 magma cube still bites and knocks
+            assertNotNull(d.name(), accept(d, slime("magma_cube", 1, 2)));
             assertNotNull(d.name(), accept(d, slime("slime", 2, 2)));
             assertNotNull(d.name(), accept(d, slime("magma_cube", 4, 2)));
         }
@@ -221,7 +222,7 @@ public class FoeRulesTest {
 
     @Test
     public void theHeavyHittersAreHeavyInEveryDimension() {
-        for (String type : new String[]{"wither_skeleton", "hoglin", "zoglin", "piglin_brute", "vindicator", "ravager"}) {
+        for (String type : new String[]{"hoglin", "zoglin", "piglin_brute", "vindicator", "ravager"}) {
             for (Dimension d : Dimension.values()) {
                 Foe foe = accept(d, mob(type, 4));
                 assertNotNull(type, foe);
@@ -244,15 +245,16 @@ public class FoeRulesTest {
         // an ordinary skeleton stays a shooter
         Candidate skeleton = new Candidate("skeleton", 6, 2.5, () -> false, () -> true, () -> true, NEVER, 0, true, false);
         assertTrue(accept(Dimension.NETHER, skeleton).ranged());
-        // it hit us next to us: hurt enough that it is a run, and a fight above that
-        assertEquals(Event.RUN_START, new CombatCommit().step(tick(100, 10, null, foe)));
+        // a plain melee mob: not a heavy hitter, so it is a fight at 10 hp and a run only at the usual line
+        assertEquals(Kind.NORMAL, foe.kind());
+        assertEquals(Event.FIGHT_START, new CombatCommit().step(tick(100, 10, null, foe)));
         assertEquals(Event.FIGHT_START, new CombatCommit().step(tick(100, 14, null, foe)));
     }
 
     @Test
     public void theFightTargetLookedUpOnItsOwnShootsTheSameWayAsAFoe() {
         // CombatBrain builds the fight target outside the foe list and asks the same question
-        assertFalse(FoeRules.shoots("wither_skeleton", true, Kind.HEAVY));
+        assertFalse(FoeRules.shoots("wither_skeleton", true, Kind.NORMAL));
         assertTrue(FoeRules.shoots("skeleton", true, Kind.NORMAL));
         assertTrue(FoeRules.shoots("blaze", false, Kind.FLYER));
         assertFalse(FoeRules.shoots("zombie", false, Kind.NORMAL));
@@ -385,7 +387,7 @@ public class FoeRulesTest {
         Candidate loose = new Candidate("enderman", 5, 2, () -> false, () -> true, () -> true, 3, 0, false, false);
         Foe foe = accept(Dimension.END, loose);
         assertNotNull(foe);
-        assertEquals(Kind.NORMAL, foe.kind());
+        assertEquals(Kind.ENDERMAN, foe.kind());
     }
 
     @Test
@@ -436,8 +438,9 @@ public class FoeRulesTest {
         CombatCommit c = new CombatCommit();
         assertEquals(Event.FIGHT_START, c.step(tick(100, 20, null, man)));
         assertEquals(man.id(), c.targetId());
-        // dead: the fight is over and the user task (looting the pearl) has the wheel back
-        assertEquals(Event.FIGHT_DEAD, c.step(tick(130, 20, null)));
+        // gone: it may just have blinked away, the fight waits out ENDER_WAIT_TICKS before the user task (looting the pearl) gets the wheel back
+        assertEquals(Event.NONE, c.step(tick(130, 20, null)));
+        assertEquals(Event.FIGHT_DEAD, c.step(tick(131 + CombatCommit.ENDER_WAIT_TICKS, 20, null)));
         assertEquals(Mode.NONE, c.mode());
     }
 
@@ -448,5 +451,59 @@ public class FoeRulesTest {
         for (Dimension d : Dimension.values()) {
             assertNull(d.name(), accept(d, calm));
         }
+    }
+
+    @Test
+    public void theRunCrowdKeepsCalmBlazesInRangeOnly() {
+        java.util.Map<String, Double> at = java.util.Map.of("zombie", 5.0, "near", 12.0, "edge", 20.0, "far", 20.5, "dead", 4.0);
+        List<String> out = FoeRules.crowdWithBlazes(List.of("zombie"), List.of("near", "edge", "far", "dead"), at::get, b -> !b.equals("dead"), 20);
+        assertEquals(List.of("zombie", "near", "edge"), out);
+    }
+
+    @Test
+    public void aBlazeAlreadyAmongTheFoesIsNotCountedTwice() {
+        List<String> out = FoeRules.crowdWithBlazes(List.of("blaze"), List.of("blaze", "other"), b -> 3.0, b -> true, 20);
+        assertEquals(List.of("blaze", "other"), out);
+    }
+
+    // ---- a blaze the rods task kept for itself is a foe again while we are in a fight
+
+    @Test
+    public void aBlazeThatHitUsLatelyIsOurBusinessInAFight() {
+        assertTrue(FoeRules.liftsExclusion("blaze", true, 3));
+        assertTrue(FoeRules.liftsExclusion("blaze", true, CombatCommit.HIT_MEMORY));
+    }
+
+    @Test
+    public void theTaskKeepsItOutsideAFightOrWithNoRecentHit() {
+        assertFalse(FoeRules.liftsExclusion("blaze", false, 3));
+        assertFalse(FoeRules.liftsExclusion("blaze", true, CombatCommit.HIT_MEMORY + 1));
+        assertFalse(FoeRules.liftsExclusion("blaze", true, CombatCommit.NEVER));
+    }
+
+    @Test
+    public void onlyBlazesGetTheirExclusionLifted() {
+        assertFalse(FoeRules.liftsExclusion("iron_golem", true, 3));
+        assertFalse(FoeRules.liftsExclusion("enderman", true, 3));
+    }
+
+    @Test
+    public void aPatrolIsAPillagerWithArmorAndAWeapon() {
+        assertTrue(FoeRules.patrol("pillager", FoeRules.PATROL_ARMOR, () -> true));
+        assertFalse(FoeRules.patrol("pillager", FoeRules.PATROL_ARMOR - 1, () -> true));
+        assertFalse(FoeRules.patrol("pillager", 20, () -> false));
+        // its friends keep their old rules, the vindicator is a heavy hitter and the evoker is worse
+        assertFalse(FoeRules.patrol("vindicator", 20, () -> true));
+        assertFalse(FoeRules.patrol("evoker", 20, () -> true));
+        assertFalse(FoeRules.patrol("ravager", 20, () -> true));
+    }
+
+    @Test
+    public void thePatrolRuleOnlyWalksTheBagForAPillagerInArmor() {
+        java.util.function.BooleanSupplier never = () -> {
+            throw new AssertionError("asked the bag");
+        };
+        assertFalse(FoeRules.patrol("zombie", 20, never));
+        assertFalse(FoeRules.patrol("pillager", 0, never));
     }
 }

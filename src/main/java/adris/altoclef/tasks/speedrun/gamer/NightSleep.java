@@ -2,6 +2,8 @@ package adris.altoclef.tasks.speedrun.gamer;
 
 import adris.altoclef.util.helpers.CombatRules;
 import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 
 // sleeping through the night instead of fighting through it. every decision lives here and nothing here knows there is a game:
 // when the trip applies, where the bed has to be to be out of the monsters' reach, the budget of a night, when mob defense
@@ -85,11 +87,14 @@ public final class NightSleep {
         return in.bed() == BedSource.NONE ? Why.NO_BED : Why.GO;
     }
 
-    // the phases a night may cut into. the portal has lava being cast, the nether has no beds that work, the end prep sets the
-    // spawn bed by the portal and a night bed would move it, and the dragon is in the end
+    // the phases a night may cut into. the portal is let through and decides for itself (PhaseHandler.nightHold: lava being cast
+    // must not be stretched, but looking for a spot is just walking), the nether is let through too (the night branch only runs in
+    // the overworld, so only the home half of a food trip gets night handling, and the way back in clicks the bed by the portal again),
+    // the end prep is let through too (keepsSpawnBed guards the bed by the portal, and it holds the night itself once it only has the
+    // walk in left, the End has no night), and the dragon is in the end
     public static boolean phaseAllowed(GamerPhase phase) {
         return switch (phase) {
-            case GATHER, IRON, EYES, RETURN, LOCATE, ROOM, OPEN -> true;
+            case GATHER, IRON, PORTAL, NETHER, EYES, RETURN, LOCATE, ROOM, OPEN, END_PREP -> true;
             default -> false;
         };
     }
@@ -123,6 +128,19 @@ public final class NightSleep {
             return BedSource.BAG;
         }
         return bestWoolStack >= 3 && planks >= 3 ? BedSource.CRAFT : BedSource.NONE;
+    }
+
+    // a placed bed (bag or craft) sleeps wherever we stand, moves the respawn onto itself and the morning pickup leaves us with none.
+    // so while the spawn bed is standing these phases leave the night alone (EYES: same as the nether used to be. END_PREP: a night
+    // bed 200 blocks out must not move the respawn off the portal either. ROOM and OPEN: the beds made ahead of the dig are in the
+    // bag from here on, and the one by the start is what a death in the shaft comes back to).
+    // the nether's food trip sleeps like any night now: the way back in clicks the portal bed again (PortalBedStep in
+    // HomePortalWalk) before we step through, so the spawn is back by the portal before it can matter. the old rule made those nights
+    // a hole whenever we were more than 40 blocks from the portal bed.
+    // a bed that is already standing close (FOUND) is never claimed or picked up, that one stays fine
+    public static boolean keepsSpawnBed(GamerPhase phase, BedSource source, boolean spawnBedStands) {
+        return spawnBedStands && (phase == GamerPhase.EYES || phase == GamerPhase.ROOM || phase == GamerPhase.OPEN || phase == GamerPhase.END_PREP)
+                && (source == BedSource.BAG || source == BedSource.CRAFT);
     }
 
     // ---- a bed in the bag before dusk
@@ -200,6 +218,13 @@ public final class NightSleep {
         return in.sheepNear() ? Prep.WOOL : Prep.NO_SHEEP;
     }
 
+    // the wood prep asks for. a ready bed only ever wants its own three, and so does a hunt that is running: a sheep 100 blocks out
+    // walks us past the table's reach, then the four planks for a new table make it NO_WOOD halfway there, the phase walks home, the
+    // table is close again and the hunt is back on. same idea as SheepHold. the craft still asks the real number
+    public static int prepWoodNeeded(boolean bedReady, boolean hunting, IntSupplier withTable) {
+        return bedReady || hunting ? 3 : withTable.getAsInt();
+    }
+
     // which colour to hunt: the one we hold the most of that the sheep around could still make three of (a kill is one wool, a
     // shearing is one to three, so one a sheep is the safe count). held and near are indexed the same way, one slot a colour.
     // ties go to the colour with more sheep. -1 when no colour can get there
@@ -219,7 +244,7 @@ public final class NightSleep {
     // ---- what may not be interrupted
 
     public enum Busy {
-        NONE, PHASE, PICKUP, LOAD, EARLY_LOAD, SCREEN
+        NONE, PHASE, PHASE_HOLD, PICKUP, LOAD, EARLY_LOAD, EARLY_COLLECT, SCREEN
     }
 
     // the things a night trip waits for, in the order they are asked. each is a thing that is physically happening right now
@@ -228,8 +253,23 @@ public final class NightSleep {
     // recorded, a screen that is up. a smelt batch merely existing is not one of them: between loads the bot is only walking
     // or fetching fuel, and a load that gets interrupted is finished by a fresh task
     public static Busy busy(boolean phaseOk, boolean pickupInFlight, boolean smeltLoading, boolean earlyLoad, boolean screenUp) {
+        return busy(phaseOk, false, pickupInFlight, smeltLoading, earlyLoad, screenUp);
+    }
+
+    // `phaseHolds` is an allowed phase asking to finish what it is doing first. not PHASE on purpose: PHASE turns the evening's bed
+    // prep off, a hold only stops the trip and the prep keeps getting the bed ready
+    public static Busy busy(boolean phaseOk, boolean phaseHolds, boolean pickupInFlight, boolean smeltLoading, boolean earlyLoad, boolean screenUp) {
+        return busy(phaseOk, phaseHolds, pickupInFlight, smeltLoading, earlyLoad, false, screenUp);
+    }
+
+    // `earlyCollect`: the early iron is seconds from done and the furnace is right here, the bed waits for the pickup
+    public static Busy busy(boolean phaseOk, boolean phaseHolds, boolean pickupInFlight, boolean smeltLoading, boolean earlyLoad,
+                            boolean earlyCollect, boolean screenUp) {
         if (!phaseOk) {
             return Busy.PHASE;
+        }
+        if (phaseHolds) {
+            return Busy.PHASE_HOLD;
         }
         if (pickupInFlight) {
             return Busy.PICKUP;
@@ -239,6 +279,9 @@ public final class NightSleep {
         }
         if (earlyLoad) {
             return Busy.EARLY_LOAD;
+        }
+        if (earlyCollect) {
+            return Busy.EARLY_COLLECT;
         }
         return screenUp ? Busy.SCREEN : Busy.NONE;
     }
@@ -317,6 +360,34 @@ public final class NightSleep {
         }
     }
 
+    // "is there a sheep to hunt" with two memories, because the answer sits on the edge of the search radius and flips with every
+    // step of the sheep. a hunt that is running is not asked again (every flip cancelled the hunt and wiped its colour, so
+    // nothing ever got far enough to finish), and a no is kept for SHEEP_HOLD_TICKS game ticks before anybody looks again
+    public static final long SHEEP_HOLD_TICKS = 600;
+
+    public static final class SheepHold {
+        private long noUntil = Long.MIN_VALUE;
+
+        // raw is only asked when neither memory has the answer
+        public boolean see(boolean hunting, BooleanSupplier raw, long tick) {
+            if (hunting) {
+                return true;
+            }
+            if (tick < noUntil) {
+                return false;
+            }
+            boolean yes = raw.getAsBoolean();
+            if (!yes) {
+                noUntil = tick + SHEEP_HOLD_TICKS;
+            }
+            return yes;
+        }
+
+        public void reset() {
+            noUntil = Long.MIN_VALUE;
+        }
+    }
+
     // ---- when the branch says why it is not running
 
     // a line in the log when the answer changes and not before, and no faster than every `gap` ticks (a gate that flaps would
@@ -332,6 +403,65 @@ public final class NightSleep {
             last = key;
             lastTick = tick;
             return true;
+        }
+    }
+
+    // the bed pickup's throw floor: the night's for #gamer, -1 for a schematic build, whose spare blocks are the build's own
+    // material and three wool is not worth a hole in the house
+    public static int bedShedFloor(boolean shedForBed, int floor) {
+        return shedForBed ? floor : -1;
+    }
+
+    // ask for the build stack throw only when the stock pickup said no room, there is a floor at all, and the guard is still in
+    public static boolean asksShed(boolean stockNo, int floor, boolean gaveUp) {
+        return stockNo && floor >= 0 && !gaveUp;
+    }
+
+    // the night bed's pickup throwing a stack for a full bag (DropRoom.shedBlocks): a few different stacks at most, and one throw that's
+    // still the plan after PATIENCE_TICKS never went out (the slot task ends stuck and the same answer comes straight back). either
+    // way the pickup falls back to the stock no, and the PICKUP clock leaves the bed like it always did. keys are whatever tells
+    // one throw from the next, slot and stack
+    public static final class ShedGuard {
+        public static final int CAP = 3;
+        public static final int PATIENCE_TICKS = 100;
+        private Object last;
+        private long since;
+        private int asked;
+        private boolean done;
+
+        // true = go ahead with this throw. a new key is a new throw, the same key again is the one we are waiting on
+        public boolean allow(Object key, long tick) {
+            if (done) {
+                return false;
+            }
+            if (!key.equals(last)) {
+                if (asked >= CAP) {
+                    done = true;
+                    return false;
+                }
+                asked++;
+                last = key;
+                since = tick;
+                return true;
+            }
+            if (tick - since > PATIENCE_TICKS) {
+                done = true;
+                return false;
+            }
+            return true;
+        }
+
+        // only new keys, so the log hears each throw once
+        public boolean isNew(Object key) {
+            return !done && !key.equals(last);
+        }
+
+        public int throwsAsked() {
+            return asked;
+        }
+
+        public boolean gaveUp() {
+            return done;
         }
     }
 
@@ -558,6 +688,18 @@ public final class NightSleep {
     // real night it stays a failed try
     public static boolean nightIsOver(Refusal refusal, boolean bright, long nightThen, long nightNow) {
         return refusal == Refusal.NOT_NOW && (bright || nightNow > nightThen);
+    }
+
+    // build blocks the night pillar must leave alone. GATHER and IRON keep the stone kit's cobble. the portal pool build needs
+    // 8 plus its fills to pick a layout and the gate never re-gathers once it is done, so the pillar cannot spend those
+    public static final int PORTAL_BLOCK_RESERVE = 16;
+
+    public static int blockReserve(GamerPhase phase, int stoneFloor) {
+        return switch (phase) {
+            case GATHER, IRON -> stoneFloor;
+            case PORTAL -> PORTAL_BLOCK_RESERVE;
+            default -> 0;
+        };
     }
 
     // ---- clocks

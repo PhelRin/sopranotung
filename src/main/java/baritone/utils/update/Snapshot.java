@@ -43,7 +43,7 @@ public record Snapshot(
         boolean switching
 ) {
 
-    public static final String RELEASES_PAGE = "https://github.com/AverWasTaken/soprano/releases";
+    public static final String RELEASES_PAGE = "https://github.com/PhelRin/sopranotung/releases";
 
     // notesPlain has the markdown taken out already, see Markdown
     public record Release(String version, String title, String notesPlain, String htmlUrl, long sizeBytes) {

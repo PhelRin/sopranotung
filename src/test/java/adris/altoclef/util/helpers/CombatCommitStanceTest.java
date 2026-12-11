@@ -13,6 +13,38 @@ public class CombatCommitStanceTest {
 
     private static final double NOBODY = Double.POSITIVE_INFINITY;
 
+    // the run ended "clear" with the shooter 18 blocks off (no foe at all): the hit alone keeps the heal-up meal closed for
+    // SHOT_MEMORY ticks, then it opens
+    @Test
+    public void aHitFromBeyondFoeRangeBlocksTheRecoveryMealForAHundredTicks() {
+        long until = CombatCommit.hitLatch(Long.MIN_VALUE / 2, 1000);
+        for (long now = 1000; now <= 1000 + CombatCommit.SHOT_MEMORY; now += 10) {
+            CombatCommit.Bite bite = new CombatCommit.Bite(now <= until, NOBODY, false);
+            assertEquals("tick " + now, Stance.FLEE, CombatCommit.stance(Mode.NONE, 4, NOBODY, false, false, bite, true));
+        }
+        long late = 1000 + CombatCommit.SHOT_MEMORY + 1;
+        CombatCommit.Bite open = new CombatCommit.Bite(late <= until, NOBODY, false);
+        assertEquals(Stance.CALM, CombatCommit.stance(Mode.NONE, 4, NOBODY, false, false, open, true));
+        // a second hit pushes the latch out, never pulls it in
+        assertEquals(1150 + CombatCommit.SHOT_MEMORY, CombatCommit.hitLatch(until, 1150));
+        assertEquals(until, CombatCommit.hitLatch(until, 1000));
+    }
+
+    // no recovery hold either: a hurt bot with nothing in sight still does not start a calm meal inside the latch
+    @Test
+    public void aCalmMealIsBlockedInsideTheLatchWhenHurt() {
+        CombatCommit.Bite shot = new CombatCommit.Bite(true, NOBODY, false);
+        assertEquals(Stance.FLEE, CombatCommit.stance(Mode.NONE, 6, NOBODY, false, false, shot, false));
+        // healthy enough that nothing is on the line
+        assertEquals(Stance.CALM, CombatCommit.stance(Mode.NONE, 20, NOBODY, false, false, shot, false));
+    }
+
+    @Test
+    public void aGoldenAppleStaysAllowedWhileTheHitLatchIsOn() {
+        CombatCommit.Bite shot = new CombatCommit.Bite(true, NOBODY, false);
+        assertEquals(Stance.EAT_GAPPLE, CombatCommit.stance(Mode.NONE, 4, NOBODY, false, true, shot, true));
+    }
+
     @Test
     public void nobodyCommittedAndNothingWrongIsAMealtime() {
         assertEquals(Stance.CALM, CombatCommit.stance(Mode.NONE, 20, NOBODY, false, false));
@@ -240,5 +272,46 @@ public class CombatCommitStanceTest {
     public void aLitCreeperCloseKeepsUsOffTheMenu() {
         assertEquals(Stance.FIGHT, CombatCommit.stance(Mode.NONE, 20, NOBODY, true, false));
         assertFalse(CombatCommit.stance(Mode.NONE, 20, NOBODY, true, false).mayEat());
+    }
+
+    // a fight is no mealtime unless we are hungry and nothing that melees is within 4: the skeleton we are walking up to cannot
+    // stop a bite, and a bar under 18 with no saturation is no regen at all
+    @Test
+    public void aFightWithNoMeleeMobNearAndAnEmptyishBarMayTakeABite() {
+        CombatCommit.Bite far = new CombatCommit.Bite(true, NOBODY, false, 6, true);
+        assertEquals(Stance.CALM, CombatCommit.stance(Mode.FIGHT, 9, 12, false, false, far));
+        assertTrue(CombatCommit.stance(Mode.FIGHT, 9, 12, false, false, far).mayEat());
+        assertEquals(Stance.CALM, CombatCommit.stance(Mode.FIGHT, 20, 12, false, false, new CombatCommit.Bite(true, NOBODY, false, NOBODY, true)));
+        assertEquals("fighting, no melee mob within 4", CombatCommit.stanceWhy(Mode.FIGHT, 9, 12, false, far));
+    }
+
+    @Test
+    public void aFightKeepsTheFistsUpForAMeleeMobWithinFourOrAFullBar() {
+        assertEquals(Stance.FIGHT, CombatCommit.stance(Mode.FIGHT, 15, 4, false, false, new CombatCommit.Bite(false, NOBODY, false, 4, true)));
+        assertEquals(Stance.FIGHT, CombatCommit.stance(Mode.FIGHT, 15, 12, false, false, new CombatCommit.Bite(true, NOBODY, false, 6, false)));
+        // and a bite already under way gives way to the same line when the zombie walks up
+        assertEquals(Stance.FIGHT, CombatCommit.stance(Mode.FIGHT, 15, 3, false, false, new CombatCommit.Bite(false, NOBODY, true, 3, true)));
+    }
+
+    @Test
+    public void aFightAtGappleHpStillWantsTheGappleBite() {
+        CombatCommit.Bite far = new CombatCommit.Bite(true, NOBODY, false, 6, true);
+        assertEquals(Stance.EAT_GAPPLE, CombatCommit.stance(Mode.FIGHT, 8, 12, false, true, far));
+    }
+
+    // a wither skeleton out of sight is still walking at us: it keeps a run's bite from starting inside RUN_BITE_START, but
+    // a bite already going is only dropped at the abort line, same as before
+    @Test
+    public void anUnseenWitherSkeletonKeepsARunBiteFromStarting() {
+        double inf = Double.POSITIVE_INFINITY;
+        CombatCommit.Bite close = new CombatCommit.Bite(false, inf, false, inf, false, CombatRules.RUN_BITE_START - 1);
+        CombatCommit.Bite far = new CombatCommit.Bite(false, inf, false, inf, false, CombatRules.RUN_BITE_START + 1);
+        CombatCommit.Bite chewing = new CombatCommit.Bite(false, inf, true, inf, false, CombatRules.RUN_BITE_ABORT + 1);
+        assertFalse(CombatCommit.stance(Mode.RUN, 10, inf, false, false, close) == Stance.CALM);
+        // (no hp exception: at 2 hp it is still no bite)
+        assertFalse(CombatCommit.stance(Mode.RUN, 2, inf, false, false, close) == Stance.CALM);
+        assertEquals(Stance.CALM, CombatCommit.stance(Mode.RUN, 10, inf, false, false, far));
+        assertEquals(Stance.CALM, CombatCommit.stance(Mode.RUN, 10, inf, false, false, chewing));
+        assertTrue(CombatCommit.stanceWhy(Mode.RUN, 10, inf, false, close).contains("wither skeleton"));
     }
 }

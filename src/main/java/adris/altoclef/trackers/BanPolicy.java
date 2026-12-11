@@ -2,6 +2,7 @@ package adris.altoclef.trackers;
 
 import adris.altoclef.trackers.Bans.Key;
 import adris.altoclef.trackers.Bans.Until;
+import adris.altoclef.util.helpers.UnloadedTrust;
 import baritone.api.utils.Dimension;
 
 import java.util.function.Predicate;
@@ -30,10 +31,17 @@ public final class BanPolicy {
     public static final long NO_ROOM = 1200;
     // two path searches for a mob came back empty (CalcFailureWatch). it ends early when the mob hits us
     public static final long NO_PATH = 2400;
+    // a foe we stopped waiting on because of lava by it (LavaShore). a minute: it wanders off the shore, the pool does not move
+    public static final long LAVA_SHORE = 1200;
     // the neighbours of a block a search proved unreachable (MineAndCollectTask)
     public static final long NO_PATH_VEIN = 600;
     // a coal detour that ran out of time or wandered off. 5 minutes, then the cluster gets one more 30 s try
     public static final long COAL = 6000;
+
+    // a block picked while its chunk was unloaded that is there once it loads and canBreak says no (UnloadedTrust). no
+    // CHUNK_RELOAD on purpose: stepping out of range and back is the very loop this ends. 20 minutes, a better pick ends
+    // the too slow kind, and the ocean kind lasts the run, the surface never gets any closer to a block under the sea
+    public static final long UNLOADED_TRUST = 24000;
 
     public static final String COAL_REASON = "coal detour gave up on it";
     // the coal bans are the detour's business only (Bans.banFor): the fuel task, or coal as the head need, still mines them
@@ -53,7 +61,7 @@ public final class BanPolicy {
     public static final String GOLD_REASON = "gold detour gave up on it";
     public static final String GOLD_SCOPE = "the gold detour";
     public static final String OUTPOST_REASON = "near a pillager outpost";
-    public static final String DEEP_DARK_REASON = "in the deep dark (ancient city / warden)";
+    public static final String DEEP_DARK_REASON = "down low or in the deep dark (ancient city / warden)";
 
     private BanPolicy() {
     }
@@ -67,6 +75,11 @@ public final class BanPolicy {
     // it costs nothing either
     public static boolean entityStrike(Bans bans, int id, int allowed, double distSq, String reason) {
         return bans.strike(Key.entity(id), reason, allowed, distSq, ENTITY_STRIKES, Until.BETTER_TOOL, Until.HIT_US);
+    }
+
+    // a mob by the lava we will not walk at: banned outright, not a strike (a stall never adds one while we wait)
+    public static boolean lavaShore(Bans bans, int id, String what) {
+        return bans.ban(Key.entity(id), "lava by it: " + what, LAVA_SHORE, Until.HIT_US);
     }
 
     // ---- entities. `what` is EntityTracker.describe, it goes in the line
@@ -101,6 +114,11 @@ public final class BanPolicy {
         return bans.ban(Key.entity(id), "pickup got nowhere: " + what, TASK_GAVE_UP);
     }
 
+    // GetToEntityTask: a chase that never left a two block circle (ChaseStallWatch). a minute, then the hunter may try again
+    public static boolean chaseStalled(Bans bans, int id, String what) {
+        return bans.ban(Key.entity(id), "chase got nowhere: " + what, TASK_GAVE_UP);
+    }
+
     // CalcFailureWatch: the second empty search. a hit from it proves there is a way
     public static boolean noPath(Bans bans, int id, String what) {
         return bans.ban(Key.entity(id), "no path to " + what, NO_PATH, Until.HIT_US);
@@ -111,6 +129,20 @@ public final class BanPolicy {
     // MineAndCollectTask's progress checker ran out mid-break or on the way
     public static boolean miningStalled(Bans bans, Dimension dim, int x, int y, int z) {
         return bans.ban(Key.block(dim, x, y, z), "mining got nowhere", TASK_GAVE_UP);
+    }
+
+    public static long unloadedTrustTicks(UnloadedTrust.Part part) {
+        return part == UnloadedTrust.Part.OCEAN ? Bans.RUN : UNLOADED_TRUST;
+    }
+
+    // see UNLOADED_TRUST
+    public static boolean unloadedTrust(Bans bans, Dimension dim, int x, int y, int z, UnloadedTrust.Part part) {
+        Key key = Key.block(dim, x, y, z);
+        String reason = "fine while unloaded, fails " + part.label + " once loaded";
+        if (part == UnloadedTrust.Part.TOO_SLOW) {
+            return bans.ban(key, reason, unloadedTrustTicks(part), Until.BETTER_TOOL);
+        }
+        return bans.ban(key, reason, unloadedTrustTicks(part));
     }
 
     // MineAndCollectTask: baritone's search for the block came back empty (a minute, same as stalling on it)
@@ -139,6 +171,12 @@ public final class BanPolicy {
     // CollectBucketLiquidTask could not break the block over a source
     public static boolean bucketLidStuck(Bans bans, Dimension dim, int x, int y, int z) {
         return bans.ban(Key.block(dim, x, y, z), "couldn't break the block over this source", TASK_GAVE_UP);
+    }
+
+    // CollectBucketLiquidTask stood right by a source and the bucket never got at it (ScoopStall). one cell, not the pool:
+    // the rest of a pond is usually fine, it's the one under the farmland that isn't
+    public static boolean bucketNoScoop(Bans bans, Dimension dim, int x, int y, int z) {
+        return bans.ban(Key.block(dim, x, y, z), "stood by this source and couldn't scoop it", TASK_GAVE_UP);
     }
 
     public static boolean coal(Bans bans, int x, int y, int z) {
@@ -187,9 +225,9 @@ public final class BanPolicy {
         return bans.banAll(blocks, OUTPOST_REASON, Bans.RUN, "logs/wool near the pillager outpost at " + (int) x + " " + (int) z);
     }
 
-    // DeepDarkRules: wool in the deep dark, one pass, one line. never lifted, the warden is not going anywhere
+    // DeepDarkRules: wool down low or in the deep dark, one pass, one line. never lifted, the warden is not going anywhere
     public static int deepDarkWool(Bans bans, Iterable<Key> blocks, long x, long z) {
-        return bans.banAll(blocks, DEEP_DARK_REASON, Bans.RUN, "wool in the deep dark near " + x + " " + z);
+        return bans.banAll(blocks, DEEP_DARK_REASON, Bans.RUN, "wool down low or in the deep dark near " + x + " " + z);
     }
 
     // an outpost at (x, z) went quiet. its bans go unless `stillCovered` says another live outpost reaches the block.

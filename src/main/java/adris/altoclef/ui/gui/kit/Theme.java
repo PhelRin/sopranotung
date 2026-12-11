@@ -30,11 +30,19 @@ public final class Theme {
     public static final int ACCENT_PRESSED = 0xFF0A64CC;
     public static final int ACCENT_SOFT = 0xFF22354D;
     public static final int ACCENT_TEXT = 0xFF5AA9FF;
+    // the node editor's flow cards. the one colour that isn't blue or red, so it only ever gets mixed in faint
+    public static final int FLOW = 0xFFBF5AF2;
+    public static final int FLOW_INK = 0xFFD49BF7;
     public static final int ON_ACCENT = 0xFFFFFFFF;
     public static final int DANGER = 0xFFFF8080;
     public static final int DANGER_FILL = 0xFF3A2A2C;
     public static final int DANGER_PRESSED = 0xFF4A3134;
     public static final int SHADOW = 0x80000000;
+    // the hud's see-through bits: a progress track and a key chip sit on glass, not on a surface, so they're tints of
+    // whatever is behind. white in the dark, black in the light. the chip on a blue button is white either way
+    public static final int TRACK = 0x1FFFFFFF;
+    public static final int KEY_CHIP = 0x1AFFFFFF;
+    public static final int KEY_CHIP_ON_ACCENT = 0x38FFFFFF;
     public static final int PATH_START = 0xFF30D158;
     public static final int PATH_END = 0xFFFF453A;
 
@@ -42,6 +50,8 @@ public final class Theme {
     public static final int SIDEBAR_W = 176;
     public static final int HEADER_H = 56;
     public static final int STATUS_H = 36;
+    // the command bar over the status strip, a 28 field with room around it like the stop button gets
+    public static final int CMD_H = 40;
     public static final int PANEL_RADIUS = 16;
     public static final int CARD_RADIUS = 12;
     public static final int ROW_RADIUS = 8;
@@ -139,11 +149,15 @@ public final class Theme {
             case ACCENT_PRESSED -> 0xFF0053AD;
             case ACCENT_SOFT -> 0xFFDCEBFC;
             case ACCENT_TEXT -> 0xFF0066CC;
+            case FLOW -> 0xFFAF52DE;
+            case FLOW_INK -> 0xFF8E3DB8;
             case ON_ACCENT -> 0xFFFFFFFF;
             case DANGER -> 0xFFC20012;
             case DANGER_FILL -> 0xFFFBE5E7;
             case DANGER_PRESSED -> 0xFFF5CDD1;
             case SHADOW -> 0x2E000000;
+            case TRACK -> 0x14000000;
+            case KEY_CHIP -> 0x12000000;
             case PATH_START -> 0xFF248A3D;
             case PATH_END -> 0xFFD70015;
             default -> token;

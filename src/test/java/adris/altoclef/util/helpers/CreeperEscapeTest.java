@@ -10,6 +10,7 @@ import adris.altoclef.util.helpers.CreeperEscape.Cells;
 import adris.altoclef.util.helpers.CreeperEscape.Heading;
 import adris.altoclef.util.helpers.CreeperEscape.Kind;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.Test;
 
@@ -61,6 +62,37 @@ public class CreeperEscapeTest {
         assertEquals(1, h.dx(), 1e-9);
         assertEquals(0, h.dz(), 1e-9);
         assertFalse(h.jump());
+    }
+
+    private static final List<CreeperEscape.At> CREEPER = List.of(new CreeperEscape.At(-2.5, 0.5));
+
+    @Test
+    public void aZombieStraightAwayTurnsTheHeadingToASide() {
+        List<CreeperEscape.At> zombie = List.of(new CreeperEscape.At(4.5, 0.5));
+        Heading h = CreeperEscape.choose(0.5, 64, 0.5, CREEPER, zombie, new FakeWorld());
+        assertNotNull(h);
+        // 0 and both 45s are within 45 degrees of the zombie, so it is a 90
+        assertEquals(90, Math.abs(h.degrees()));
+        // far off it is nobody's business
+        Heading far = CreeperEscape.choose(0.5, 64, 0.5, CREEPER, List.of(new CreeperEscape.At(30.5, 0.5)), new FakeWorld());
+        assertEquals(0, far.degrees());
+    }
+
+    @Test
+    public void mobsOnEveryHeadingKeepTheCreeperOnlyAnswer() {
+        List<CreeperEscape.At> ring = List.of(new CreeperEscape.At(4.5, 0.5), new CreeperEscape.At(0.5 + 4 * Math.cos(Math.PI / 4), 0.5 + 4 * Math.sin(Math.PI / 4)),
+                new CreeperEscape.At(0.5 + 4 * Math.cos(Math.PI / 4), 0.5 - 4 * Math.sin(Math.PI / 4)), new CreeperEscape.At(0.5, 4.5), new CreeperEscape.At(0.5, -3.5));
+        Heading h = CreeperEscape.choose(0.5, 64, 0.5, CREEPER, ring, new FakeWorld());
+        Heading old = CreeperEscape.choose(0.5, 64, 0.5, CREEPER, new FakeWorld());
+        assertNotNull(h);
+        assertEquals(old, h);
+    }
+
+    @Test
+    public void noOtherMobsIsTheOldAnswer() {
+        Cells lava = new FakeWorld().set(1, 63, 0, Kind.DANGER);
+        assertEquals(CreeperEscape.choose(0.5, 64, 0.5, CREEPER, lava), CreeperEscape.choose(0.5, 64, 0.5, CREEPER, List.of(), lava));
+        assertEquals(run(new FakeWorld()), CreeperEscape.choose(0.5, 64, 0.5, CREEPER, List.of(), new FakeWorld()));
     }
 
     @Test
@@ -251,5 +283,76 @@ public class CreeperEscapeTest {
         Heading h = run(world);
         assertNotNull(h);
         assertEquals(-45, h.degrees());
+    }
+
+    // the hand sprint, ticked the way CreeperStepTask does it: lit one at 3 behind us, a standing start, a fresh heading every tick.
+    // open ground and a 1x2 tunnel both have to get us past 5 inside the 30 tick fuse
+    private static double sprintAwayFrom3(FakeWorld world) {
+        double px = 0.5;
+        double cx = -2.5;
+        double v = 0;
+        for (long t = 0; CreeperStep.rawGoing(t, Math.abs(px - cx), Math.abs(px - cx)); t++) {
+            Heading h = CreeperEscape.choose(px, 64, 0.5, cx, 0.5, world);
+            if (h == null) break;
+            v = v * 0.546 + 0.28 * (1 - 0.546);
+            px += h.dx() * v;
+        }
+        return Math.abs(px - cx);
+    }
+
+    @Test
+    public void sprintOutOfALitOneOnOpenGroundClearsTheBlast() {
+        assertTrue(sprintAwayFrom3(new FakeWorld()) > 5);
+    }
+
+    @Test
+    public void sprintOutOfALitOneDownATunnelClearsTheBlast() {
+        FakeWorld tunnel = new FakeWorld();
+        for (int x = -4; x <= 14; x++) {
+            for (int z : new int[]{-1, 1}) tunnel.column(x, z, 64, 66, Kind.WALL);
+            tunnel.column(x, 0, 66, 66, Kind.SOLID);
+        }
+        assertTrue(sprintAwayFrom3(tunnel) > 5);
+    }
+
+    // ---- more than one creeper
+
+    // one on each side: running along the line between them goes at one of them, so the heading is off to the side
+    @Test
+    public void twoCreepersOnOppositeSidesPushSideways() {
+        List<CreeperEscape.At> both = List.of(new CreeperEscape.At(-2.5, 0.5), new CreeperEscape.At(3.5, 0.5));
+        Heading h = CreeperEscape.choose(0.5, 64, 0.5, both, new FakeWorld());
+        assertNotNull(h);
+        assertEquals(90, Math.abs(h.degrees()));
+        assertEquals(0, h.dx(), 1e-9);
+        assertEquals(1, Math.abs(h.dz()), 1e-9);
+    }
+
+    // the one behind the nearest is still a creeper: straight away is blocked off by it, so the heading bends around it
+    @Test
+    public void aSecondCreeperAheadBendsTheHeading() {
+        List<CreeperEscape.At> two = List.of(new CreeperEscape.At(-2.5, 0.5), new CreeperEscape.At(3.5, 0.5));
+        // (the same two, but the east one is a little north: the heading goes south of the line, away from both)
+        List<CreeperEscape.At> skew = List.of(new CreeperEscape.At(-2.5, 0.5), new CreeperEscape.At(3.5, 2.5));
+        Heading h = CreeperEscape.choose(0.5, 64, 0.5, skew, new FakeWorld());
+        assertNotNull(h);
+        assertTrue(h.dz() < 0);
+        assertNotNull(CreeperEscape.choose(0.5, 64, 0.5, two, new FakeWorld()));
+    }
+
+    @Test
+    public void oneCreeperIsTheSameAsBefore() {
+        Heading h = CreeperEscape.choose(0.5, 64, 0.5, List.of(new CreeperEscape.At(-2.5, 0.5)), new FakeWorld());
+        assertEquals(0, h.degrees());
+    }
+
+    @Test
+    public void walledSideMeansNoHeadingWithTwoCreepers() {
+        FakeWorld world = new FakeWorld();
+        for (int x = -2; x <= 2; x++) {
+            world.column(x, 2, 64, 66, Kind.WALL).column(x, -2, 64, 66, Kind.WALL);
+        }
+        List<CreeperEscape.At> both = List.of(new CreeperEscape.At(-2.5, 0.5), new CreeperEscape.At(3.5, 0.5));
+        assertNull(CreeperEscape.choose(0.5, 64, 0.5, both, world));
     }
 }

@@ -4,17 +4,17 @@ import baritone.Baritone;
 import adris.altoclef.AltoClef;
 import adris.altoclef.util.helpers.AnnoyingBlocks;
 import adris.altoclef.Debug;
+import adris.altoclef.util.time.TimerReal;
 import adris.altoclef.tasks.AbstractDoToClosestObjectTask;
 import adris.altoclef.tasks.resources.SatisfyMiningRequirementTask;
 import adris.altoclef.tasks.slot.EnsureFreeInventorySlotTask;
-import adris.altoclef.tasks.slot.FreeSlotPlan;
 import adris.altoclef.tasksystem.ITaskRequiresGrounded;
 import adris.altoclef.tasksystem.Task;
 import adris.altoclef.trackers.BanPolicy;
 import adris.altoclef.trackers.EntityTracker;
 import adris.altoclef.util.ItemTarget;
 import adris.altoclef.util.MiningRequirement;
-import adris.altoclef.util.helpers.ItemHelper;
+import adris.altoclef.util.helpers.DropRoom;
 import adris.altoclef.util.helpers.ItemPickupRules;
 import adris.altoclef.util.helpers.StorageHelper;
 import adris.altoclef.util.helpers.WorldHelper;
@@ -22,7 +22,6 @@ import adris.altoclef.util.progresscheck.MovementProgressChecker;
 import adris.altoclef.util.progresscheck.WaterPickupWatchdog;
 import adris.altoclef.ui.HudText;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.NonNullList;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -35,9 +34,11 @@ import net.minecraft.world.level.block.FlowerBlock;
 import net.minecraft.world.phys.Vec3;
 import java.util.Arrays;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 public class PickupDroppedItemTask extends AbstractDoToClosestObjectTask<ItemEntity> implements ITaskRequiresGrounded {
     private static final Task getPickaxeFirstTask = new SatisfyMiningRequirementTask(MiningRequirement.STONE);
+    private static final TimerReal NO_ROOM_DUMP = new TimerReal(60);
     // Not clean practice, but it helps keep things self contained I think.
     private static boolean isGettingPickaxeFirstFlag = false;
     private final TimeoutWanderTask _wanderTask = new TimeoutWanderTask(5, true);
@@ -52,8 +53,12 @@ public class PickupDroppedItemTask extends AbstractDoToClosestObjectTask<ItemEnt
     private AltoClef _mod;
     private boolean _collectingPickaxeForThisResource = false;
     private ItemEntity _currentDrop = null;
+    // set once we ban/skip a drop, so a parent on a clock can stop waiting instead of wandering until its timer runs out
+    private String _gaveUpReason = null;
+    // which drops are ours to go for at all, everything by default. a caller with spots it will not walk into says so here
+    private Predicate<ItemEntity> _accept = drop -> true;
 
-    public PickupDroppedItemTask(ItemTarget[] itemTargets, boolean freeInventoryIfFull) {
+    public PickupDroppedItemTask(ItemTarget[]itemTargets, boolean freeInventoryIfFull) {
         _itemTargets = itemTargets;
         _freeInventoryIfFull = freeInventoryIfFull;
     }
@@ -68,6 +73,11 @@ public class PickupDroppedItemTask extends AbstractDoToClosestObjectTask<ItemEnt
 
     public PickupDroppedItemTask(Item item, int targetCount) {
         this(item, targetCount, true);
+    }
+
+    public PickupDroppedItemTask accepting(Predicate<ItemEntity> accept) {
+        _accept = accept;
+        return this;
     }
 
     private static BlockPos[] generateSides(BlockPos pos) {
@@ -114,6 +124,11 @@ public class PickupDroppedItemTask extends AbstractDoToClosestObjectTask<ItemEnt
         return new SafeRandomShimmyTask();
     }
 
+    // null until a drop got banned or skipped ("water" / "unreachable")
+    public String gaveUpReason() {
+        return _gaveUpReason;
+    }
+
     public boolean isCollectingPickaxeForThis() {
         return _collectingPickaxeForThisResource;
     }
@@ -126,6 +141,7 @@ public class PickupDroppedItemTask extends AbstractDoToClosestObjectTask<ItemEnt
 
     // virtual. the search to the drop came back empty twice. the stock answer is the global no path ban
     protected void noPathToDrop(AltoClef mod, ItemEntity drop) {
+        _gaveUpReason = "no path";
         BanPolicy.noPath(mod.getBans(), drop.getId(), EntityTracker.describe(drop));
     }
 
@@ -135,12 +151,19 @@ public class PickupDroppedItemTask extends AbstractDoToClosestObjectTask<ItemEnt
         return true;
     }
 
+    // virtual. a full bag touching the drop: what goes to make room, if anything. the stock answer is the garbage pick
+    // (GarbageView.room). the night bed's pickup throws a spare build stack when that's a no (GarbageView.shedBlocks)
+    protected StorageHelper.Room roomFor(StorageHelper.GarbageView view, ItemStack drop) {
+        return view.room(drop);
+    }
+
     @Override
     protected void onStart(AltoClef mod) {
         _wanderTask.reset();
         _progressChecker.reset();
         stuckCheck.reset();
         _waterWatchdog.reset();
+        _gaveUpReason = null;
     }
 
     @Override
@@ -181,6 +204,7 @@ public class PickupDroppedItemTask extends AbstractDoToClosestObjectTask<ItemEnt
                 && _waterWatchdog.update(_currentDrop, mod.getPlayer().isInWater(), mod.getPlayer().distanceTo(_currentDrop), WorldHelper.getTicks())) {
             Debug.logInternal("Giving up on " + _currentDrop.getItem().getItem().getDescriptionId() + ", in water and not getting closer");
             BanPolicy.wetDrop(mod.getBans(), _currentDrop.getId(), EntityTracker.describe(_currentDrop));
+            _gaveUpReason = "water";
             mod.getClientBaritone().getPathingBehavior().forceCancel();
             _currentDrop = null;
             _waterWatchdog.reset();
@@ -214,6 +238,7 @@ public class PickupDroppedItemTask extends AbstractDoToClosestObjectTask<ItemEnt
                 Debug.logMessage("Failed to pick up drop, suggesting it's unreachable.");
                 // the strike stays too, the fourth one is the longer ban
                 gaveUpOnDrop(mod, _currentDrop);
+                _gaveUpReason = "unreachable";
                 mod.getEntityTracker().requestEntityUnreachable(_currentDrop);
                 _progressChecker.reset();
                 return _wanderTask;
@@ -285,6 +310,7 @@ public class PickupDroppedItemTask extends AbstractDoToClosestObjectTask<ItemEnt
     protected Optional<ItemEntity> getClosestTo(AltoClef mod, Vec3 pos) {
         return mod.getEntityTracker().getClosestItemDrop(
                 pos,
+                _accept,
                 _itemTargets);
     }
 
@@ -308,13 +334,22 @@ public class PickupDroppedItemTask extends AbstractDoToClosestObjectTask<ItemEnt
         boolean touching = _mod.getEntityTracker().isCollidingWithPlayer(itemEntity);
         if (touching) {
             if (_freeInventoryIfFull) {
-                boolean fits = hasRoomFor(_mod, itemEntity.getItem());
-                ItemPickupRules.Room room = ItemPickupRules.room(fits, canMakeRoom(_mod));
-                if (room == ItemPickupRules.Room.MAKE_ROOM) {
-                    return new EnsureFreeInventorySlotTask();
+                // same answer the death pile filters by, so a drop it walked us to is never one we refuse here
+                StorageHelper.GarbageView view = StorageHelper.garbageView(_mod);
+                StorageHelper.Room room = roomFor(view, itemEntity.getItem());
+                if (room.kind() == DropRoom.Kind.EVICT) {
+                    return new EnsureFreeInventorySlotTask(room.slot().get(), room.victim());
                 }
-                if (room == ItemPickupRules.Room.GIVE_UP) {
-                    Debug.logMessage("Giving up on " + itemEntity.getItem().getItem().getDescriptionId() + ", the bag is full of things we keep.");
+                if (room.kind() == DropRoom.Kind.NONE) {
+                    Debug.logInternal("no room for " + itemEntity.getItem().getItem().getDescriptionId() + ", nothing in the bag may go");
+                    // this line can fire a few times a second for as long as it likes, so chat hears it now and then and the
+                    // bag dump is for the log only
+                    if (NO_ROOM_DUMP.elapsed()) {
+                        NO_ROOM_DUMP.reset();
+                        Debug.logMessage("No room for " + HudText.item(itemEntity.getItem()) + ", and nothing in the inventory can go.");
+                        Debug.logInternal("no room: bag is " + view.dump());
+                    }
+                    _gaveUpReason = "no room";
                     BanPolicy.noRoom(_mod.getBans(), itemEntity.getId(), EntityTracker.describe(itemEntity));
                     _currentDrop = null;
                     _progressChecker.reset();
@@ -327,22 +362,7 @@ public class PickupDroppedItemTask extends AbstractDoToClosestObjectTask<ItemEnt
 
     // public for RecoverItemsTask, which skips a drop that would only be thrown again
     public static boolean hasRoomFor(AltoClef mod, ItemStack drop) {
-        NonNullList<ItemStack> slots = mod.getPlayer().getInventory().getNonEquipmentItems();
-        int[] counts = new int[slots.size()];
-        boolean[] sameKind = new boolean[slots.size()];
-        for (int i = 0; i < counts.length; i++) {
-            ItemStack there = slots.get(i);
-            counts[i] = there.isEmpty() ? 0 : there.getCount();
-            sameKind[i] = ItemStack.isSameItemSameComponents(there, drop);
-        }
-        return ItemPickupRules.hasRoom(counts, sameKind, drop.getMaxStackSize());
-    }
-
-    // same question EnsureFreeInventorySlotTask asks, no container because we are standing in the open
-    private static boolean canMakeRoom(AltoClef mod) {
-        ItemStack cursor = StorageHelper.getItemStackInCursorSlot();
-        return FreeSlotPlan.plan(cursor.isEmpty(), ItemHelper.canDropStack(mod, cursor),
-                StorageHelper.getGarbageSlot(mod).isPresent(), false) != FreeSlotPlan.Action.STUCK;
+        return StorageHelper.hasRoomFor(mod, drop);
     }
 
     @Override
@@ -353,7 +373,7 @@ public class PickupDroppedItemTask extends AbstractDoToClosestObjectTask<ItemEnt
         if (ItemPickupRules.lavaBlocksPickup(obj)) return false;
         // it can end up in the water after we picked it as the target (broke the block over a lake), the tracker has
         // already forgotten it by then so we have to drop it ourselves
-        return Baritone.settings().altoPickupItemsInWater.value || ItemPickupRules.isPickupSafe(obj);
+        return Baritone.settings().altoPickupItemsInWater.value || ItemPickupRules.worthSwimming(obj) || ItemPickupRules.isPickupSafe(obj);
     }
 
 }

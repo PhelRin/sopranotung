@@ -7,11 +7,13 @@ import adris.altoclef.util.baritone.GoalRunAwayFromEntities;
 import adris.altoclef.util.helpers.CombatLog;
 import adris.altoclef.util.helpers.CreeperEscape;
 import adris.altoclef.util.helpers.CreeperStep;
-import adris.altoclef.util.helpers.LookHelper;
+import adris.altoclef.util.helpers.EntityHelper;
 import adris.altoclef.util.helpers.WorldHelper;
 import baritone.api.pathing.goals.Goal;
-import baritone.api.pathing.movement.ActionCosts;
 import baritone.api.utils.input.Input;
+import java.util.ArrayList;
+import java.util.ConcurrentModificationException;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import net.minecraft.client.player.LocalPlayer;
@@ -20,15 +22,15 @@ import net.minecraft.core.Direction;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
-// out of one lit creeper's blast, then stand there. two flavours (see CreeperStep): the bait backs off to just past the
-// blast and waits for the pop, the defuse goes eight blocks through baritone's own planner (so no walking off ledges or into
-// lava) so it stops swelling. never finishes by itself: CreeperStep says when the fuse is over and the chain lets go.
+// out of a creeper's blast: the hand sprint first, then eight blocks through baritone's own planner (so no walking off ledges
+// or into lava) so it stops swelling. never finishes by itself: CreeperStep says when the step is over and the chain lets go.
 // the fuse is 30 ticks and the first path can take a third of that to show up, so we sprint away ourselves first
 public class CreeperStepTask extends CustomBaritoneGoalTask {
 
@@ -36,50 +38,30 @@ public class CreeperStepTask extends CustomBaritoneGoalTask {
     // for nothing. same idea as CommittedRunTask.REISSUE_GAP_TICKS, just shorter, the whole step is 2.5 s
     static final long REISSUE_GAP_TICKS = 10;
 
-    // how long we steer ourselves before giving up on the path showing up. 10 ticks of sprinting from a standstill is two
-    // and a bit blocks. baritone searches from the block we were in, and walking out of that block can cancel the search
-    // or orphan its result (PathingBehavior), so every extra tick of sprint is a tick the path may have to restart. it
-    // restarts from the new block and short searches finish in a tick or two, but it is why this is not 50
-    static final long RAW_TICKS = 10;
-    // the bait steers itself the whole way out unless the ground says no. 3 to 6.2 is a dozen and a bit ticks of sprinting from
-    // a standstill (RAW_TICKS gets about 5.5 with the slide, short of the line), and baritone is only asked once this runs out,
-    // so the orphaned search from RAW_TICKS is not a thing here. still well inside the fuse
-    static final long BAIT_RAW_TICKS = 25;
-
     // blocks that hurt to stand on or in, or hold you there, and that have no collision to tell us so
     private static final Set<Block> DANGEROUS = Set.of(
             Blocks.FIRE, Blocks.SOUL_FIRE, Blocks.CACTUS, Blocks.SWEET_BERRY_BUSH, Blocks.POWDER_SNOW,
             Blocks.MAGMA_BLOCK, Blocks.CAMPFIRE, Blocks.SOUL_CAMPFIRE, Blocks.COBWEB, Blocks.WITHER_ROSE);
 
     private final int _creeperId;
-    private final boolean _bait;
-    // the bait is past the line and has let go of everything
-    private boolean _standing;
     private long _lastIssue = Long.MIN_VALUE / 2;
     private long _startTick;
-    // the raw phase is over for good once the path runs or the ticks are up, it never comes back mid step
+    // the raw phase is over for good once we are clear or the ticks are up, it never comes back mid step
     private boolean _raw;
     private boolean _rawLogged;
     private boolean _issued;
     private boolean _failLogged;
 
     public CreeperStepTask(int creeperId) {
-        this(creeperId, false);
-    }
-
-    public CreeperStepTask(int creeperId, boolean bait) {
         // no wander: standing at the goal is the point
         super(false);
         _creeperId = creeperId;
-        _bait = bait;
     }
 
     @Override
     protected Goal newGoal(AltoClef mod) {
         // step NOW, not after the user's path finishes its segment
         cancelPath(mod);
-        Entity creeper = mod.getWorld().getEntity(_creeperId);
-        if (_bait && creeper instanceof Creeper) return new GoalBaitRing(creeper.getX(), creeper.getY(), creeper.getZ());
         return new GoalAwayFromCreeper(mod, _creeperId);
     }
 
@@ -103,78 +85,47 @@ public class CreeperStepTask extends CustomBaritoneGoalTask {
         _rawLogged = false;
         _issued = false;
         _failLogged = false;
-        _standing = false;
     }
 
     @Override
     protected Task onTick(AltoClef mod) {
         // before the baritone bit, so the first tick already moves us
-        if (_bait) {
-            if (bait(mod)) return null;
-        } else {
-            sprintAway(mod);
+        if (sprintAway(mod)) {
+            // the hand sprint owns the tick. no goal goes out meanwhile: a path starting from a standstill let go of the
+            // forward key while it thought, and that is where the distance went
+            return null;
         }
         return super.onTick(mod);
     }
 
-    // true = this tick is ours (sprinting out, or standing still for the pop), false = baritone walks us to the ring.
-    // live distance every tick and not a block goal: the line is a fraction of a block wide and the slide is part of the plan
-    private boolean bait(AltoClef mod) {
+    // the keys are ours until the ticks run out or we are clear. every tick looks at the ground again, so a ledge or a wall
+    // that shows up mid sprint turns us or stops us. true = this tick was ours
+    private boolean sprintAway(AltoClef mod) {
+        if (!_raw) return false;
         Entity creeper = mod.getWorld().getEntity(_creeperId);
         if (creeper == null) {
-            // popped or gone, the chain lets go next tick
-            releaseRaw(mod);
-            return true;
+            sprintOver(mod, "creeper gone", -1);
+            endRaw(mod);
+            return false;
         }
-        long now = mod.getWorld().getGameTime();
-        if (CreeperStep.baitStands(mod.getPlayer().distanceTo(creeper), _standing)) {
-            if (!_standing) {
-                _standing = true;
-                _raw = false;
-                releaseRaw(mod);
-            }
-            // any path (ours to the ring, or the user's that was not safe to drop at the start) walks us on, so it goes.
-            // past 7 counts too: walking back at a lit creeper is not the move, it deflates and the step ends
-            if (mod.getClientBaritone().getPathingBehavior().isPathing() || mod.getClientBaritone().getCustomGoalProcess().isActive()) {
-                cancelPath(mod);
-            }
-            LookHelper.lookAt(mod, creeper.getEyePosition());
-            return true;
+        double litDistance = nearestLit(mod, mod.getPlayer());
+        if (!CreeperStep.rawGoing(mod.getWorld().getGameTime() - _startTick, mod.getPlayer().distanceTo(creeper), litDistance)) {
+            sprintOver(mod, "clear or out of time", mod.getPlayer().distanceTo(creeper));
+            endRaw(mod);
+            return false;
         }
-        if (_standing) {
-            // it deflated, walked in and lit again inside the same step: out again, sprint first like at the start, and the
-            // ring gets drawn around where it stands now
-            _standing = false;
-            _raw = true;
-            _startTick = now;
-            _cachedGoal = null;
-            cancelPath(mod);
-        }
-        if (_raw && now - _startTick >= BAIT_RAW_TICKS) endRaw(mod);
-        if (!_raw) return false;
+        // no safe heading: let go, standing still and waiting on the path is better than the wrong way
         if (steer(mod, creeper)) return true;
-        // nowhere safe to sprint: the ring path has it from here
+        sprintOver(mod, "lost the heading", mod.getPlayer().distanceTo(creeper));
         endRaw(mod);
         return false;
     }
 
-    // the keys are ours until the path takes over (it brings its own inputs) or the ticks run out. every tick looks at the
-    // ground again, so a ledge or a wall that shows up mid sprint turns us or stops us
-    private void sprintAway(AltoClef mod) {
-        if (!_raw) return;
-        // a path running before the goal went out is the user's old one that was not safe to cancel, not ours to wait for
-        if ((_issued && mod.getClientBaritone().getPathingBehavior().isPathing())
-                || mod.getWorld().getGameTime() - _startTick >= RAW_TICKS) {
-            endRaw(mod);
-            return;
-        }
-        Entity creeper = mod.getWorld().getEntity(_creeperId);
-        if (creeper == null) {
-            endRaw(mod);
-            return;
-        }
-        // no safe heading: let go, standing still and waiting on the path is better than the wrong way
-        steer(mod, creeper);
+    // why the hand sprint stopped. a step that hands over to the path while still inside the blast is the one we want to read
+    // about later, food in there because under 7 hunger the sprint key does nothing
+    private void sprintOver(AltoClef mod, String why, double distance) {
+        Debug.logInternal(String.format(java.util.Locale.ROOT, "[combat] creeper sprint over: %s, %.1f from it, %d ticks in, hunger %d",
+                why, distance, mod.getWorld().getGameTime() - _startTick, mod.getPlayer().getFoodData().getFoodLevel()));
     }
 
     // one tick of sprinting away by hand. false = no heading is safe (the keys are let go)
@@ -185,8 +136,8 @@ public class CreeperStepTask extends CustomBaritoneGoalTask {
             mod.getInputControls().release(Input.JUMP);
             return true;
         }
-        CreeperEscape.Heading heading = CreeperEscape.choose(player.getX(), player.getY(), player.getZ(),
-                creeper.getX(), creeper.getZ(), cells(mod.getWorld()));
+        CreeperEscape.Heading heading = CreeperEscape.choose(player.getX(), player.getY(), player.getZ(), threats(mod, creeper),
+                others(mod), cells(mod.getWorld()));
         if (!_rawLogged) {
             _rawLogged = true;
             Debug.logInternal(heading == null
@@ -206,6 +157,57 @@ public class CreeperStepTask extends CustomBaritoneGoalTask {
             mod.getInputControls().release(Input.JUMP);
         }
         return true;
+    }
+
+    private static boolean lit(Creeper creeper) {
+        return creeper.getSwellDir() > 0 || creeper.isIgnited();
+    }
+
+    // distance to the nearest lit creeper, infinity when none
+    static double nearestLit(AltoClef mod, LocalPlayer player) {
+        double best = Double.POSITIVE_INFINITY;
+        try {
+            for (Creeper creeper : mod.getEntityTracker().getTrackedEntities(Creeper.class)) {
+                if (creeper.isAlive() && lit(creeper)) best = Math.min(best, creeper.distanceTo(player));
+            }
+        } catch (ConcurrentModificationException | ArrayIndexOutOfBoundsException | NullPointerException e) {
+            // same weirdness as the chain's scan, a tick of not knowing just falls back to the held one
+        }
+        return best;
+    }
+
+    // every creeper the heading has to stay away from: the held one, the lit ones and the ones inside the step's trigger
+    public static List<CreeperEscape.At> threats(AltoClef mod, Entity held) {
+        LocalPlayer player = mod.getPlayer();
+        List<CreeperEscape.At> out = new ArrayList<>();
+        out.add(new CreeperEscape.At(held.getX(), held.getZ()));
+        try {
+            for (Creeper creeper : mod.getEntityTracker().getTrackedEntities(Creeper.class)) {
+                if (!creeper.isAlive() || creeper == held) continue;
+                if (lit(creeper) || creeper.distanceTo(player) <= CreeperStep.TRIGGER) {
+                    out.add(new CreeperEscape.At(creeper.getX(), creeper.getZ()));
+                }
+            }
+        } catch (ConcurrentModificationException | ArrayIndexOutOfBoundsException | NullPointerException e) {
+            // see nearestLit
+        }
+        return out;
+    }
+
+    // everything else hostile the sprint should not run at: the zombie standing right where "away" points. creepers are threats()
+    // business, an enderman only counts once it is angry (running at a calm one is how they get angry)
+    public static List<CreeperEscape.At> others(AltoClef mod) {
+        List<CreeperEscape.At> out = new ArrayList<>();
+        try {
+            for (Entity e : mod.getEntityTracker().getHostiles()) {
+                if (e == null || !e.isAlive() || e instanceof Creeper) continue;
+                if (e instanceof Enderman && !EntityHelper.isAngryAtPlayer(mod, e)) continue;
+                out.add(new CreeperEscape.At(e.getX(), e.getZ()));
+            }
+        } catch (ConcurrentModificationException | ArrayIndexOutOfBoundsException | NullPointerException ex) {
+            // see nearestLit
+        }
+        return out;
     }
 
     private void endRaw(AltoClef mod) {
@@ -268,55 +270,17 @@ public class CreeperStepTask extends CustomBaritoneGoalTask {
 
     @Override
     protected boolean isEqual(Task other) {
-        return other instanceof CreeperStepTask task && task._creeperId == _creeperId && task._bait == _bait;
+        return other instanceof CreeperStepTask task && task._creeperId == _creeperId;
     }
 
     @Override
     protected String toHudString() {
-        return _bait ? "Letting a creeper pop out of reach" : "Stepping out of a creeper blast";
+        return "Stepping out of a creeper blast";
     }
 
     @Override
     protected String toDebugString() {
-        return _bait ? "Wait just past the blast of creeper " + _creeperId
-                : "Step " + (int) CreeperStep.SAFE + " blocks from creeper " + _creeperId;
-    }
-
-    // a cell whose middle is in CreeperStep's bait ring around the creeper. it stands still while it swells, so where it stood
-    // when the goal was drawn is where it is
-    private static final class GoalBaitRing implements Goal {
-        private final double _x;
-        private final double _y;
-        private final double _z;
-
-        GoalBaitRing(double x, double y, double z) {
-            _x = x;
-            _y = y;
-            _z = z;
-        }
-
-        private double distance(int x, int y, int z) {
-            double dx = x + 0.5 - _x, dy = y - _y, dz = z + 0.5 - _z;
-            return Math.sqrt(dx * dx + dy * dy + dz * dz);
-        }
-
-        @Override
-        public boolean isInGoal(int x, int y, int z) {
-            return CreeperStep.inBaitRing(distance(x, y, z));
-        }
-
-        @Override
-        public double heuristic(int x, int y, int z) {
-            double d = distance(x, y, z);
-            if (CreeperStep.inBaitRing(d)) return 0;
-            double gap = d < CreeperStep.BAIT_RING_MIN ? CreeperStep.BAIT_RING_MIN - d : d - CreeperStep.BAIT_RING_MAX;
-            return gap * ActionCosts.WALK_ONE_BLOCK_COST;
-        }
-
-        @Override
-        public String toString() {
-            return String.format("GoalBaitRing{x=%.1f,y=%.1f,z=%.1f}", _x, _y, _z);
-        }
+        return "Step " + (int) CreeperStep.SAFE + " blocks from creeper " + _creeperId;
     }
 
     private static class GoalAwayFromCreeper extends GoalRunAwayFromEntities {

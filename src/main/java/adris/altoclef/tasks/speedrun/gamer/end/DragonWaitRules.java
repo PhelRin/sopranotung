@@ -9,6 +9,12 @@ public final class DragonWaitRules {
     public static final double GROUND_MIN = 8;
     public static final double GROUND_MAX = 12;
     public static final double GROUND_AIM = 10;
+    // the bed strategy waits outside the wings: a sitting dragon's wing push box (wing grown 4 and dropped 2) reaches ~13.3
+    // from the pillar on the diagonals, and the old 4 to 6 ring was right inside it. under 20 so the sit still turns to us
+    // and roars. aimed at 15 because the dragon settles up to a block off the pillar middle
+    public static final double BED_MIN = 13.5;
+    public static final double BED_MAX = 16;
+    public static final double BED_AIM = 15;
     // a cloud is stood in inside its radius (it grows from 3 to 7 over its life), so we leave a bit before the edge and go
     // well past it, or the walk back to the ring turns around at the rim
     public static final double CLOUD_TRIGGER_MARGIN = 1.5;
@@ -16,6 +22,10 @@ public final class DragonWaitRules {
     // a fireball is dodged sideways when we are ahead of it and this close to its line
     public static final double FIREBALL_LINE_RANGE = 4;
     public static final double FIREBALL_SIDESTEP = 6;
+    // the sword fight: under this the crystals and the punk are how we get the respawn screen. the gap is so one heart of regen
+    // doesn't send us right back in
+    public static final double STAY_AWAY_BELOW = 10;
+    public static final double STAY_AWAY_UNTIL = 14;
 
     private DragonWaitRules() {
     }
@@ -33,6 +43,11 @@ public final class DragonWaitRules {
     }
 
     public record Spot(double x, double z) {
+    }
+
+    // canHeal: no food and a bar too low to regen means the wait never ends, and this fight has no clock to save us from that
+    public static boolean stayAway(boolean staying, double hp, boolean canHeal) {
+        return canHeal && hp < (staying ? STAY_AWAY_UNTIL : STAY_AWAY_BELOW);
     }
 
     public static boolean inGroundRing(double px, double pz, double fx, double fz) {
@@ -53,6 +68,31 @@ public final class DragonWaitRules {
             len = 1;
         }
         return new Spot(fx + dx / len * GROUND_AIM, fz + dz / len * GROUND_AIM);
+    }
+
+    public static boolean inBedRing(double px, double pz, double fx, double fz) {
+        double d = Math.hypot(px - fx, pz - fz);
+        return d >= BED_MIN && d <= BED_MAX;
+    }
+
+    // where the bed strategy waits: here if already in its ring, else BED_AIM out on the side we are on
+    public static Spot bedSpot(double px, double pz, double fx, double fz) {
+        if (inBedRing(px, pz, fx, fz)) return new Spot(px, pz);
+        return awayFrom(px, pz, fx, fz, BED_AIM);
+    }
+
+    // this far out from (cx, cz) on our side of it. out of a wing or a bite that is straight away from the body
+    public static Spot awayFrom(double px, double pz, double cx, double cz, double distance) {
+        double dx = px - cx;
+        double dz = pz - cz;
+        double len = Math.hypot(dx, dz);
+        // dead center: any side will do, east is where the arrival platform is
+        if (len < 1e-3) {
+            dx = 1;
+            dz = 0;
+            len = 1;
+        }
+        return new Spot(cx + dx / len * distance, cz + dz / len * distance);
     }
 
     // a spot to stand clear of a breath cloud of this radius, null when we are not near its edge. straight away from the

@@ -12,6 +12,7 @@ public final class CombatLog {
     private CombatLog() {
     }
 
+    // the run and chase lines end in [WHY] (the enum name), because "hp 12" alone doesn't say which rule fired
     // null for no transition. target is who the fight is about (the new one for a chain), fighting the name remembered from the
     // fight that just ended (the mob is already gone from the world by then), crowd the "2 zombies, 1 skeleton" list
     public static String line(Dimension dimension, Event event, Why why, boolean cornered, String target, String fighting,
@@ -22,16 +23,23 @@ public final class CombatLog {
     // noRoom: the corner fight came from a run that went nowhere with the foe in reach, not from the three second window
     public static String line(Dimension dimension, Event event, Why why, boolean cornered, boolean noRoom, String target, String fighting,
                               String crowd, int hp, int blocks) {
+        return line(dimension, event, why, cornered, noRoom, null, target, fighting, crowd, hp, blocks);
+    }
+
+    // corner: which corner it is (CombatCommit.cornerKind), on the end in [] like the run lines' why. null says nothing
+    public static String line(Dimension dimension, Event event, Why why, boolean cornered, boolean noRoom, String corner, String target, String fighting,
+                              String crowd, int hp, int blocks) {
+        String kind = corner == null ? "" : " [" + corner + "]";
         String tag = "combat: [" + dimension.name().toLowerCase(Locale.ROOT) + "] ";
         return switch (event) {
             case NONE -> null;
             case FIGHT_START -> tag + "FIGHT " + target + " (" + fightWhy(why) + ", hp " + hp + ")";
-            case FIGHT_NEXT -> cornered ? tag + (why == Why.CHASED ? "still chased, next " : "cornered, next ") + target
+            case FIGHT_NEXT -> cornered ? tag + (why == Why.CHASED ? "still chased, next " : "cornered, next ") + target + kind
                     : tag + "target dead, next " + target + " (hit us, hp " + hp + ")";
-            case RUN_START -> why == Why.LOBBER ? tag + "RUN from witch (can't reach it)"
-                    : tag + "RUN from " + crowd + " (" + runWhy(why, hp) + ")";
-            case FIGHT_TO_RUN -> tag + "FIGHT -> RUN from " + crowd + " (" + runWhy(why, hp) + ")";
-            case RUN_TO_FIGHT -> tag + (noRoom ? "cornered, no room, fighting " : "cornered, fighting ") + target;
+            case RUN_START -> why == Why.LOBBER ? tag + "RUN from witch (can't reach it) [" + why + "]"
+                    : tag + "RUN from " + crowd + " (" + runWhy(why, hp) + ") [" + why + "]";
+            case FIGHT_TO_RUN -> tag + "FIGHT -> RUN from " + crowd + " (" + runWhy(why, hp) + ") [" + why + "]";
+            case RUN_TO_FIGHT -> tag + (noRoom ? "cornered, no room, fighting " : "cornered, fighting ") + target + kind;
             case FIGHT_DEAD -> tag + "fight over, " + fighting + " dead";
             case FIGHT_LOST -> tag + "fight over, lost track of " + fighting;
             case FIGHT_CLEARED -> tag + "fight over, " + fighting + " is out of the way";
@@ -39,8 +47,10 @@ public final class CombatLog {
             case RUN_CLEAR -> tag + "run over, " + blocks + " blocks, clear";
             case RUN_CAP -> tag + "run over, " + CombatCommit.RUN_CAP / 20 + " s cap, " + blocks + " blocks";
             case RUN_STUCK -> tag + "run over, stuck " + blocks + " blocks from where it started";
-            case RUN_EXTENDED -> tag + "run extended, still chased (hp " + hp + ")";
-            case RUN_CHASED_FIGHT -> tag + "chased too long, turning to fight " + target;
+            case RUN_CHASED_FIGHT -> tag + "chased too long, turning to fight " + target + " [" + why + "]";
+            // (the why, the height and the chasers are in the perch note that goes out right after)
+            case PERCH_START -> tag + "PERCH, stacking up out of reach (hp " + hp + ")";
+            case PERCH_END -> tag + "perch over";
         };
     }
 
@@ -48,6 +58,22 @@ public final class CombatLog {
     public static String creeperStep(Dimension dimension, double distance) {
         return "combat: [" + dimension.name().toLowerCase(Locale.ROOT) + "] lit creeper at " + Math.round(distance)
                 + " blocks, stepping out of the blast";
+    }
+
+    public static String creeperParked(Dimension dimension, CreeperStep.Park park) {
+        return "combat: [" + dimension.name().toLowerCase(Locale.ROOT) + "] creeper #" + park.id() + " parked at "
+                + Math.round(park.x()) + "," + Math.round(park.y()) + "," + Math.round(park.z())
+                + " (moved " + String.format(Locale.ROOT, "%.1f", park.moved()) + " between steps), not stepping from it unless it lights or moves";
+    }
+
+    public static String creeperUnparked(Dimension dimension, CreeperStep.Unpark unpark) {
+        return "combat: [" + dimension.name().toLowerCase(Locale.ROOT) + "] creeper #" + unpark.id() + " unparked (" + unpark.why()
+                + "), stepping from it again";
+    }
+
+    public static String creeperParkForgot(Dimension dimension, int count, String why) {
+        return "combat: [" + dimension.name().toLowerCase(Locale.ROOT) + "] forgot " + count + " parked creeper" + (count == 1 ? "" : "s")
+                + " (" + why + ")";
     }
 
     // what the step does before baritone has a path: sprints (degrees off straight away, 0 = straight) or has nowhere safe to
@@ -80,17 +106,23 @@ public final class CombatLog {
         return tag + " by " + who + (how == null ? "" : " (" + how + ")");
     }
 
+    // what a magma hit gets on the end of its hurt line. magma only spares a held shift, so this says if it was, and whose input
+    // object said so
+    public static String hotFloor(boolean shift, boolean onGround, double y, String input) {
+        return String.format(Locale.ROOT, " shift=%b onGround=%b y=%.2f input=%s", shift, onGround, y, input);
+    }
+
     private static String fightWhy(Why why) {
         return switch (why) {
             case IN_WAY -> "in our way";
-            case PINNED -> "shot us twice while we stood still";
+            case PINNED -> "shooting us";
+            case RIM -> "on a rim";
             default -> "hit us";
         };
     }
 
     public static String runWhy(Why why, int hp) {
         return switch (why) {
-            case UNREACHABLE -> "can't reach it, hp " + hp;
             case SHOT -> "hp " + hp + ", it is shooting";
             case HEAVY -> "something nasty close, hp " + hp;
             case CROWD -> "a crowd on us, hp " + hp;

@@ -14,10 +14,12 @@ import adris.altoclef.tasks.speedrun.gamer.NightSleep;
 import adris.altoclef.tasks.speedrun.gamer.NightSleep.BedSource;
 import adris.altoclef.tasks.speedrun.gamer.NightSleep.Refusal;
 import adris.altoclef.tasks.speedrun.gamer.NightSleep.Stage;
+import adris.altoclef.tasks.speedrun.gamer.Respawn;
 import adris.altoclef.tasks.speedrun.gamer.RunState;
 import adris.altoclef.tasks.speedrun.gamer.config.OverworldConfig;
 import adris.altoclef.tasksystem.Task;
 import adris.altoclef.util.ItemTarget;
+import adris.altoclef.util.helpers.DropRoom;
 import adris.altoclef.util.helpers.EntityHelper;
 import adris.altoclef.util.helpers.ItemHelper;
 import adris.altoclef.util.helpers.LookHelper;
@@ -34,8 +36,12 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LiquidBlock;
@@ -88,6 +94,8 @@ public class NightSleepTask extends Task {
     private final BlockPos found;
     // an old bed of ours is standing: this trip only takes it back
     private final boolean cleanup;
+    // the beds the End wants in the bag, a night bed only stays up as the spawn bed when the bag has them without it
+    private final int endBeds;
 
     private Stage stage;
     private long stageSince;
@@ -134,6 +142,15 @@ public class NightSleepTask extends Task {
     private boolean liftAfterPickup;
     private int bedsBeforePickup;
     private boolean pickupArmed;
+    // one pickup per arming, held so its gaveUpReason means something when the clock runs out (a new one each tick never gave up)
+    private BedPickup bedPickup;
+    // a full bag with no garbage may throw a spare build stack for the bed. off for schematic builds, the spare blocks there are
+    // the build's own material
+    private final boolean shedForBed;
+    // the far bed hand-over (GamerTask.farBedAtBed) only: the FOUND walk is over once the bed is in click reach
+    // (NightBeds.inReach) instead of 2.5 blocks from it, and walks to such a spot instead of onto the bed. everybody else
+    // keeps the old walk
+    private final boolean clickReach;
     private final BedCraft bedCraft = new BedCraft();
     private long shortSince = -1;
 
@@ -142,7 +159,14 @@ public class NightSleepTask extends Task {
     private Subscription<GameOverlayEvent> overlayWatch;
 
     public NightSleepTask(RunState state, Supplier<OverworldConfig> cfg, NightSleep.Budget budget, IntSupplier buildBlocks,
-                          Consumer<String> say, Runnable save, BedSource source, BlockPos found) {
+                          Consumer<String> say, Runnable save, BedSource source, BlockPos found, int endBeds, boolean shedForBed) {
+        this(state, cfg, budget, buildBlocks, say, save, source, found, endBeds, shedForBed, false);
+    }
+
+    // the far bed's trip: same as above, plus clickReach
+    public NightSleepTask(RunState state, Supplier<OverworldConfig> cfg, NightSleep.Budget budget, IntSupplier buildBlocks,
+                          Consumer<String> say, Runnable save, BedSource source, BlockPos found, int endBeds, boolean shedForBed,
+                          boolean clickReach) {
         this.state = state;
         this.cfg = cfg;
         this.budget = budget;
@@ -152,6 +176,9 @@ public class NightSleepTask extends Task {
         this.source = source;
         this.found = found;
         this.cleanup = state.nightBed != null;
+        this.endBeds = endBeds;
+        this.shedForBed = shedForBed;
+        this.clickReach = clickReach;
     }
 
     // null once the trip is over. GamerTask hands this to mob defense every tick
@@ -321,6 +348,16 @@ public class NightSleepTask extends Task {
         // goes nowhere)
         StorageHelper.closeScreen();
         if (cleanup) {
+            if (Respawn.adoptNightBed(state, bedsInBag(mod), endBeds)) {
+                // the old bed is where we respawn and the stronghold is next: nothing to take back
+                save.run();
+                finish(now);
+                return;
+            }
+            if (leaveAsSpawn(mod)) {
+                finish(now);
+                return;
+            }
             enter(Stage.PICKUP, now, "an old bed of ours is still standing");
             return;
         }
@@ -396,12 +433,13 @@ public class NightSleepTask extends Task {
             fail("monsters by the bed", now);
             return null;
         }
-        if (bed.closerToCenterThan(mod.getPlayer().position(), 2.5)) {
+        boolean there = clickReach ? NightBeds.inReach(mod, bed) : bed.closerToCenterThan(mod.getPlayer().position(), 2.5);
+        if (there) {
             enter(Stage.SLEEP, now, "at the bed");
             return null;
         }
         setDebugState("Walking to the bed.");
-        return new GetToBlockTask(bed);
+        return clickReach ? new NightBeds.ReachTask(bed) : new GetToBlockTask(bed);
     }
 
     // a bed in hand: pillar first if something is in the way, otherwise put it down here
@@ -978,10 +1016,13 @@ public class NightSleepTask extends Task {
         if (!pickupArmed) {
             pickupArmed = true;
             bedsBeforePickup = bedsInBag(mod);
+            bedPickup = new BedPickup(bedsBeforePickup + 1, NightSleep.bedShedFloor(shedForBed, cfg.get().nightBedShedFloor));
         }
-        if (NightSleep.timedOut(Stage.PICKUP, 0, retrievalSeconds(now))) {
+        // a pickup that said no room has banned the drop and would only wander about until the clock runs out
+        boolean noRoom = !standing && bedPickup != null && BedPickup.NO_ROOM.equals(bedPickup.gaveUpReason());
+        if (noRoom || NightSleep.timedOut(Stage.PICKUP, 0, retrievalSeconds(now))) {
             // our own try gets one more go on a later trip (nightBed stays set), a second time round it is not worth chasing
-            Debug.logInternal("night: could not take the bed back, leaving it at " + bed.toShortString());
+            Debug.logInternal("night: could not take the bed back, leaving it at " + bed.toShortString() + " (" + whyNoBed(mod, standing) + ")");
             if (cleanup) {
                 state.nightBed = null;
                 save.run();
@@ -1006,7 +1047,79 @@ public class NightSleepTask extends Task {
         }
         // broken, the item is lying where it stood
         setDebugState("Picking the bed up.");
-        return new PickupDroppedItemTask(new ItemTarget(ItemHelper.BED, bedsBeforePickup + 1), false);
+        return bedPickup;
+    }
+
+    // the leave-it line's why: room in the bag, what the pickup said, and how far off the bed is. a full bag with the drop under
+    // our feet and a drop we never got to are two very different bugs
+    private String whyNoBed(AltoClef mod, boolean standing) {
+        String drop = standing ? "still standing" : bedDropDistance(mod);
+        String gaveUp = bedPickup == null || bedPickup.gaveUpReason() == null ? "none" : bedPickup.gaveUpReason();
+        String shed = bedPickup == null ? "" : ", shed " + bedPickup.shedSummary();
+        return StorageHelper.freeBagSlots(mod) + " free, pickup gave up: " + gaveUp + shed + ", " + drop;
+    }
+
+    // straight off the world and not the tracker: the tracker hides a banned drop, and the no room ban is exactly the case this
+    // line is for
+    private static String bedDropDistance(AltoClef mod) {
+        LocalPlayer player = mod.getPlayer();
+        double best = -1;
+        for (ItemEntity e : mod.getWorld().getEntitiesOfClass(ItemEntity.class, player.getBoundingBox().inflate(32),
+                it -> DropRoom.isBed(it.getItem().getItem()))) {
+            double d = player.distanceTo(e);
+            if (best < 0 || d < best) best = d;
+        }
+        return best < 0 ? "no drop in sight" : String.format("drop %.1f away", best);
+    }
+
+    // the night bed's pickup. bedsBeforePickup + 1 beds, room made when the bag is full, and no stone pickaxe trip halfway (same
+    // as RecoverItemsTask's, the static flag it leaves up is everybody's problem). clearing the bed spot leaves stone and the like
+    // lying round, and those grab the slot placing the bed freed. the garbage pick goes first like any pickup; a bag with no
+    // garbage in it throws the biggest build stack the night's floor can spare (DropRoom.shedBlocks) and nothing else, three wool
+    // is cheaper than any kit. the guard keeps it bounded, past it this is the stock no and the bed stays
+    private static final class BedPickup extends PickupDroppedItemTask {
+        // what the stock pickup calls a full bag it gave up on
+        static final String NO_ROOM = "no room";
+        // -1 = no throw past the garbage pick at all (schematic builds)
+        private final int floor;
+        private final NightSleep.ShedGuard guard = new NightSleep.ShedGuard();
+
+        BedPickup(int beds, int floor) {
+            super(new ItemTarget(ItemHelper.BED, beds), true);
+            this.floor = floor;
+        }
+
+        @Override
+        protected boolean mayGetPickaxeFirst() {
+            return false;
+        }
+
+        @Override
+        protected StorageHelper.Room roomFor(StorageHelper.GarbageView view, ItemStack drop) {
+            StorageHelper.Room stock = super.roomFor(view, drop);
+            if (!NightSleep.asksShed(stock.kind() == DropRoom.Kind.NONE, floor, guard.gaveUp())) {
+                return stock;
+            }
+            StorageHelper.Room shed = view.shedBlocks(floor);
+            if (shed.kind() != DropRoom.Kind.EVICT) {
+                return stock;
+            }
+            List<Object> key = List.of(shed.slot().get(), shed.victim().getItem(), shed.victim().getCount());
+            boolean fresh = guard.isNew(key);
+            if (!guard.allow(key, WorldHelper.getTicks())) {
+                Debug.logInternal("night: gave up throwing for the bed after " + guard.throwsAsked() + " throws, bag: " + view.dump());
+                return stock;
+            }
+            if (fresh) {
+                Debug.logInternal("night: no garbage for the bed, throwing " + ItemHelper.stripItemName(shed.victim().getItem()) + " x"
+                        + shed.victim().getCount() + ", bag: " + view.dump());
+            }
+            return shed;
+        }
+
+        String shedSummary() {
+            return guard.throwsAsked() + (guard.gaveUp() ? " (gave up)" : "");
+        }
     }
 
     private Task returnToBed(AltoClef mod, long now) {
@@ -1036,6 +1149,7 @@ public class NightSleepTask extends Task {
 
     private void afterPickup(AltoClef mod, long now) {
         pickupArmed = false;
+        bedPickup = null;
         foot = null;
         if (liftAfterPickup) {
             liftAfterPickup = false;
@@ -1052,6 +1166,13 @@ public class NightSleepTask extends Task {
 
     // the sleep is over or the try is: the bed comes back first, then the way down
     private void wrapUp(AltoClef mod, long now) {
+        // the bed that holds our respawn on the way to the stronghold stays up: a death down there respawns at it and not at the
+        // world spawn a thousand blocks away. it is the spawn bed from here on, so there is no pickup (Respawn has the rule)
+        if (Respawn.adoptNightBed(state, bedsInBag(mod), endBeds)) {
+            save.run();
+        }
+        // and anywhere else, the bed that holds our respawn far from the world spawn: a death tomorrow comes back here
+        leaveAsSpawn(mod);
         if (state.nightBed != null && stage != Stage.PICKUP) {
             enter(Stage.PICKUP, now, "taking the bed back");
             return;
@@ -1062,6 +1183,30 @@ public class NightSleepTask extends Task {
             return;
         }
         finish(now);
+    }
+
+    // the night bed stays up as the spawn bed (Respawn.leaveNightBed). true when it did, the claim is gone then
+    private boolean leaveAsSpawn(AltoClef mod) {
+        RunState.Pos bed = state.nightBed;
+        double blocks = Respawn.keepNightBedAsSpawn(state, worldSpawn(mod.getWorld()), cfg.get().nightBedKeepDistance);
+        if (blocks < 0) {
+            return false;
+        }
+        save.run();
+        Debug.logInternal("night bed: left standing as the spawn at " + bed.x + ", " + bed.y + ", " + bed.z + " (" + Math.round(blocks)
+                + " blocks from world spawn)");
+        return true;
+    }
+
+    // where a death with no bed lands, as the server told us (it sends the world's spawn on join, on every respawn and on every
+    // dimension change). null before that packet, or when the world spawn is not in the overworld
+    public static RunState.Pos worldSpawn(ClientLevel world) {
+        LevelData.RespawnData spawn = world == null ? null : world.getRespawnData();
+        if (spawn == null || !Level.OVERWORLD.equals(spawn.dimension())) {
+            return null;
+        }
+        BlockPos at = spawn.pos();
+        return new RunState.Pos(at.getX(), at.getY(), at.getZ());
     }
 
     private Task descend(AltoClef mod, long now) {

@@ -33,6 +33,8 @@ public class FoodPlanTest {
     @Before
     public void setUp() {
         cfg = new OverworldConfig();
+        cfg.netherSpareShields = 0;
+        cfg.netherSpareSwords = 0;
         end = new EndConfig();
     }
 
@@ -244,7 +246,7 @@ public class FoodPlanTest {
         assertTrue(p.held() - p.pending() < end.minFoodUnits);
         // and the End gate says so: 9 of 24, the batch and the 24 on paper do not get it through
         assertTrue(p.shortOfEndFloor());
-        assertTrue(EndGear.missing(f, new RunState(), end, 0, p).food());
+        assertTrue(EndGear.missing(f, new RunState(), end, p).food());
         // the hunt asks for the batch on top (the food task counts it as food on the way, the gate does not), and for the raw gap,
         // which the task counts cooked but will not cook while the batch is out
         assertEquals(end.minFoodUnits + FoodPlan.END_MARGIN + 32 + 15, p.endCollect());
@@ -333,6 +335,44 @@ public class FoodPlanTest {
         assertFalse(p.shortOfEndFloor());
         end.minFoodUnits = 50;
         assertTrue(plan(f).shortOfEndFloor());
+    }
+
+    @Test
+    public void theEndLineCountsLikeTheFloorForAnyNumber() {
+        FakeFacts f = new FakeFacts();
+        f.foodUnits = 40;
+        FoodPlan p = plan(f);
+        assertFalse(p.shortOfEndFloor());
+        assertFalse(p.shortOfEnd(40));
+        assertTrue(p.shortOfEnd(41));
+        assertEquals(p.shortOfEndFloor(), p.shortOfEnd(end.minFoodUnits));
+    }
+
+    @Test
+    public void aBatchInTheSmokerDoesNotCountTowardTheTopUpEither() {
+        FakeFacts f = new FakeFacts();
+        f.foodUnits = 40;
+        f.cookingFood("cooked_porkchop", 4, 8, 20);
+        FoodPlan p = planIn(f, GamerPhase.END_PREP);
+        assertEquals(32, p.pending());
+        assertTrue(p.shortOfEnd(41));
+        assertFalse(p.shortOfEndFloor());
+    }
+
+    @Test
+    public void theHuntToAnyLineIsTheSameSum() {
+        FakeFacts f = new FakeFacts();
+        f.foodUnits = 10;
+        f.junkFoodUnits = 12;
+        FoodPlan p = plan(f);
+        assertEquals(p.endCollect(), p.endCollect(end.minFoodUnits));
+        assertEquals(56 + FoodPlan.END_MARGIN + 12, p.endCollect(56));
+        // a batch out goes on top, same as the floor's hunt
+        FakeFacts cooking = new FakeFacts();
+        cooking.foodUnits = 10;
+        cooking.cookingFood("cooked_porkchop", 4, 8, 20);
+        FoodPlan c = planIn(cooking, GamerPhase.END_PREP);
+        assertEquals(56 + FoodPlan.END_MARGIN + 32, c.endCollect(56));
     }
 
     @Test
@@ -450,6 +490,27 @@ public class FoodPlanTest {
         assertFalse(lead);
         assertFalse(topUp);
         assertFalse(held(60, 0).leads(false, topUp, false));
+    }
+
+    @Test
+    public void aHuntKeepsTheWheelUntilTheFloorIsMetWithoutTheRawMeat() {
+        // 14 cooked and 10 of raw that only counts while we are hunting: reads 24, on the floor, and must not let go
+        FoodPlan smokerCounts = new FoodPlan(24, 0, 0, 0, 0, 0, cfg, end, false);
+        assertFalse(smokerCounts.leads(false, false, false));
+        assertTrue(smokerCounts.keepsLead(true, 10));
+        // nobody was hunting, so nothing to keep
+        assertFalse(smokerCounts.keepsLead(false, 10));
+        // met without the raw meat, it can go. the count can't dip back under the floor when the smoker stops counting
+        assertFalse(new FoodPlan(34, 0, 0, 0, 0, 0, cfg, end, false).keepsLead(true, 10));
+        // a batch in the smoker is food we will get
+        assertFalse(new FoodPlan(14, 20, 0, 0, 0, 0, cfg, end, false).keepsLead(true, 10));
+    }
+
+    @Test
+    public void aKeptLeadDoesNotStartTheSoftTopUp() {
+        FoodPlan smokerCounts = new FoodPlan(24, 0, 0, 0, 0, 0, cfg, end, true);
+        // what IronPhase hands nextTopUp is leads(), the keep stays out of it
+        assertFalse(smokerCounts.nextTopUp(false, smokerCounts.leads(false, false, false)));
     }
 
     @Test
@@ -866,9 +927,10 @@ public class FoodPlanTest {
         assertEquals(bag + " (kit)", shortOfMinimum, FoodGate.index(KitPlanner.plan(f, cfg, end.beds, p), p) >= 0);
         assertEquals(bag + " (gather)", shortOfMinimum, KitPlanner.gather(f, cfg, end.beds, p).stream()
                 .anyMatch(n -> KitNeed.FOOD.equals(n.catalogueName())));
-        assertEquals(bag + " (portal)", shortOfMinimum, PortalPlanner.gate(f, cfg, end.beds, p).stream()
+        // (the portal is the last stop before the nether: it fills to the entry line, so it is short of more than the minimum)
+        assertEquals(bag + " (portal)", p.shortOf(p.entryEnd(cfg.netherEntryFoodUnits)), PortalPlanner.gate(f, cfg, end.beds, p).stream()
                 .anyMatch(n -> KitNeed.FOOD.equals(n.catalogueName())));
-        assertEquals(bag + " (end)", shortOfEnd, EndGear.missing(f, new RunState(), end, 0, planIn(f, GamerPhase.END_PREP)).food());
+        assertEquals(bag + " (end)", shortOfEnd, EndGear.missing(f, new RunState(), end, planIn(f, GamerPhase.END_PREP)).food());
     }
 
     @Test
@@ -914,14 +976,14 @@ public class FoodPlanTest {
         assertFalse("the old read", f.foodUnits() < end.minFoodUnits);
         FoodPlan atTheEnd = planIn(f, GamerPhase.END_PREP);
         assertEquals(9, atTheEnd.held());
-        assertTrue(EndGear.missing(f, new RunState(), end, 0, atTheEnd).food());
+        assertTrue(EndGear.missing(f, new RunState(), end, atTheEnd).food());
         // with a smoker standing and fuel the kit's phases can cook them, and it is the kit's phases that count them at 24. the
         // End gate is read in END_PREP, which never does, so a smoker that only stands there does not turn 9 into 24
         f.smokerPlaced = true;
         f.give(Items.COAL, 1);
         assertEquals(24, planIn(f, GamerPhase.IRON).held());
         assertEquals(9, planIn(f, GamerPhase.END_PREP).held());
-        assertTrue(EndGear.missing(f, new RunState(), end, 0, planIn(f, GamerPhase.END_PREP)).food());
+        assertTrue(EndGear.missing(f, new RunState(), end, planIn(f, GamerPhase.END_PREP)).food());
     }
 
     @Test
@@ -935,7 +997,7 @@ public class FoodPlanTest {
         assertEquals(32, p.held());
         assertEquals(32, p.pending());
         assertTrue(p.shortOfEndFloor());
-        assertTrue(EndGear.missing(f, new RunState(), end, 0, p).food());
+        assertTrue(EndGear.missing(f, new RunState(), end, p).food());
         // the kit and the portal gate still count it, they do go back for it: 32 is under their 70 and over the End's 24
         assertEquals(32, plan(f).held());
         assertTrue(plan(f).shortOfMinimum());
@@ -1022,6 +1084,11 @@ public class FoodPlanTest {
         return FoodGate.index(KitPlanner.plan(f, cfg, 8, p), p) >= 0;
     }
 
+    // the portal gate asks for the nether entry line, not the trip stop
+    private boolean hasEntryFood(List<KitNeed> needs) {
+        return needs.stream().anyMatch(n -> KitNeed.FOOD.equals(n.catalogueName()) && n.count() == cfg.netherEntryFoodUnits);
+    }
+
     // the refill need, not the kit's target of 100 at the end of the plan
     private boolean hasFood(List<KitNeed> needs) {
         return needs.stream().anyMatch(n -> KitNeed.FOOD.equals(n.catalogueName()) && n.count() == cfg.refillStopFoodUnits);
@@ -1035,7 +1102,8 @@ public class FoodPlanTest {
         assertFalse(p.wantsRefill());
         assertFalse(planHasMinimum(f, p));
         assertFalse(hasFood(KitPlanner.gather(f, cfg, 8, p)));
-        assertFalse(hasFood(PortalPlanner.gate(f, cfg, 8, p)));
+        // (the portal is the exception: the last stop before the nether fills to the entry line)
+        assertTrue(hasEntryFood(PortalPlanner.gate(f, cfg, 8, p)));
         // and the soft top-up does not start on the surface either, it only lives inside a refill
         assertFalse(p.leads(true, false, false));
         assertFalse(p.nextTopUp(false, true));
@@ -1053,7 +1121,7 @@ public class FoodPlanTest {
         assertTrue(p.nextRefilling());
         assertTrue(planHasMinimum(f, p));
         assertTrue(hasFood(KitPlanner.gather(f, cfg, 8, p)));
-        assertTrue(hasFood(PortalPlanner.gate(f, cfg, 8, p)));
+        assertTrue(hasEntryFood(PortalPlanner.gate(f, cfg, 8, p)));
         assertTrue(p.leads(true, false, false));
         // still the soft rule down the mine: it waits for the surface
         assertFalse(p.leads(false, false, false));
@@ -1416,5 +1484,22 @@ public class FoodPlanTest {
         f.foodUnits = 60;
         assertFalse(latch(f, s, log).wantsRefill());
         assertFalse(s.foodRefilling);
+    }
+
+    @Test
+    public void rawMeatInAColdStationWithNoFuelIsNotFood() {
+        assertEquals(0, FoodPlan.stationUnits(170, 0, false, false));
+    }
+
+    @Test
+    public void rawMeatCountsOnceItIsLitOrFueled() {
+        assertEquals(170, FoodPlan.stationUnits(170, 0, true, false));
+        assertEquals(170, FoodPlan.stationUnits(170, 0, false, true));
+    }
+
+    @Test
+    public void cookedOutputAlwaysCounts() {
+        assertEquals(40, FoodPlan.stationUnits(170, 40, false, false));
+        assertEquals(210, FoodPlan.stationUnits(170, 40, true, true));
     }
 }

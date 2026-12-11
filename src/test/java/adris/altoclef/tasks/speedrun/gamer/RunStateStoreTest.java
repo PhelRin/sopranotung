@@ -40,6 +40,7 @@ public class RunStateStoreTest {
         s.deathsThisPhase = 2;
         s.regressCounts.put("LOCATE>NETHER", 2);
         s.regressCounts.put("DRAGON>END_PREP", 1);
+        s.restartedThisPhase = true;
 
         RunState.Death d = new RunState.Death();
         d.dimension = "NETHER";
@@ -49,6 +50,7 @@ public class RunStateStoreTest {
         d.gameTime = 777;
         d.phase = "NETHER";
         d.cause = "other";
+        d.killer = "piglin_brute";
         s.deaths.add(d);
         s.deaths.add(d);
 
@@ -84,7 +86,8 @@ public class RunStateStoreTest {
         s.framesFilled = 11;
         s.endPortalOpened = true;
         s.spawnBed = new RunState.Pos(1, 1, 1);
-        s.spawnBedSet = true;
+        s.respawnPos = new RunState.Pos(2, 3, 4);
+        s.respawnDim = "OVERWORLD";
         s.endDrops.put("minecraft:diamond_sword", 1);
         s.endDrops.put("minecraft:white_bed", 7);
         s.placedTables.add(new RunState.Pos(245, 63, 40));
@@ -103,6 +106,7 @@ public class RunStateStoreTest {
         s.netherTrip = new RunState.NetherTrip(new RunState.Pos(-12, 34, 56), "WALK", 4000);
         s.netherTrip.stageTick = 4800;
         s.lastTripPile = new RunState.Pos(-12, 34, 56);
+        s.deferredPile = new RunState.Pos(-300, 40, 210);
         s.dragonDead = true;
         return s;
     }
@@ -152,18 +156,31 @@ public class RunStateStoreTest {
         assertEquals(6200L, job.doneTick);
         assertEquals("NETHER", out.deaths.get(0).dimension);
         assertEquals("other", out.deaths.get(0).cause);
+        assertEquals("piglin_brute", out.deaths.get(0).killer);
         assertEquals(new RunState.Pos(-12, 34, 56), out.netherTrip.pile);
         assertEquals("WALK", out.netherTrip.stage);
         assertEquals(4000L, out.netherTrip.startTick);
         assertEquals(4800L, out.netherTrip.stageTick);
         assertEquals(new RunState.Pos(-12, 34, 56), out.lastTripPile);
+        assertEquals(new RunState.Pos(-300, 40, 210), out.deferredPile);
         assertEquals(987654321L, out.runTicks);
         assertEquals(Integer.valueOf(2), out.regressCounts.get("LOCATE>NETHER"));
         assertEquals(2, out.deathsThisPhase);
+        assertTrue(out.restartedThisPhase);
         assertEquals(1_700_000_000_123L, out.startedEpochMs);
         assertEquals(424_242L, out.startedGameTime);
         assertTrue(out.stuck);
         assertTrue(out.dragonDead);
+    }
+
+    @Test
+    public void aDeathFromBeforeTheKillerWasWrittenDownHasNoKiller() {
+        // null is "unknown": DeathZones gives it no lasting zone and the hot portal rule does not fire on it
+        RunState old = RunStateStore.parse("{\"phase\":\"NETHER\",\"deaths\":[{\"dimension\":\"NETHER\",\"x\":1,\"z\":2,\"cause\":\"other\"}]}");
+        assertNotNull(old);
+        assertEquals(1, old.deaths.size());
+        assertNull(old.deaths.get(0).killer);
+        assertEquals("other", old.deaths.get(0).cause);
     }
 
     @Test
@@ -222,6 +239,8 @@ public class RunStateStoreTest {
         assertEquals(GamerPhase.IRON, loaded.state().phase);
         assertEquals(3, loaded.state().eyeThrows);
         assertEquals("CAST", loaded.state().portalMethod);
+        // a save from before the restart was a thing hasn't used one
+        assertFalse(loaded.state().restartedThisPhase);
         assertNotNull(loaded.state().visitedCells);
         assertTrue(loaded.state().deaths.isEmpty());
     }

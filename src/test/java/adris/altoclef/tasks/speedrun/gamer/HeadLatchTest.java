@@ -30,6 +30,8 @@ public class HeadLatchTest {
     public void setUp() {
         f = new FakeFacts().give(Items.STONE_PICKAXE, 1);
         cfg = new OverworldConfig();
+        cfg.netherSpareShields = 0;
+        cfg.netherSpareSwords = 0;
     }
 
     // the running need is in the plan (or only just left it), the clock KitRunner keeps is not running
@@ -79,8 +81,10 @@ public class HeadLatchTest {
         FakeFacts bag = new FakeFacts().give(Items.OAK_LOG, 3);
         assertEquals(LOG, HeadLatch.pick(LOG, 0, 40, 40 + HeadLatch.DWELL_TICKS - 1, List.of(COBBLE), bag));
         assertEquals(COBBLE, HeadLatch.pick(LOG, 0, 40, 40 + HeadLatch.DWELL_TICKS, List.of(COBBLE), bag));
-        // a clock that went backwards does not hold for ever
-        assertEquals(COBBLE, HeadLatch.pick(LOG, 0, 500, 40, List.of(COBBLE), bag));
+        // a clock that went way backwards does not hold for ever
+        assertEquals(COBBLE, HeadLatch.pick(LOG, 0, 5000, 40, List.of(COBBLE), bag));
+        // a tick or two back is lag, the hold stays
+        assertEquals(LOG, HeadLatch.pick(LOG, 0, 500, 498, List.of(COBBLE), bag));
     }
 
     @Test
@@ -97,8 +101,9 @@ public class HeadLatchTest {
 
     @Test
     public void onlyThePlainGathersAreHeldWhileGone() {
-        // food, cook, armor and blocks have no item count to check, gone is done
-        assertEquals(LOG, HeadLatch.pick(FOOD, 0, 40, 41, List.of(LOG), new FakeFacts()));
+        // cook, armor and blocks have no item count to check, gone is done. food is a bag count and is held like the gathers
+        assertEquals(FOOD, HeadLatch.pick(FOOD, 0, 40, 41, List.of(LOG), new FakeFacts()));
+        assertEquals(LOG, HeadLatch.pick(FOOD, 0, 40, 40 + HeadLatch.DWELL_TICKS + 1, List.of(LOG), new FakeFacts()));
         assertEquals(LOG, HeadLatch.pick(new KitNeed(KitNeed.BUILD_BLOCKS, 32), 0, 40, 41, List.of(LOG), new FakeFacts()));
         // iron drops out once the batch in the furnace covers it, and the bag can't see that: holding it would go mining for more
         FakeFacts cooking = new FakeFacts().give(Items.STONE_PICKAXE, 1).cooking("iron_ingot", 39, 60);
@@ -135,6 +140,11 @@ public class HeadLatchTest {
     }
 
     @Test
+    public void aClockAFewTicksBackIsLagAndKeepsTheDwell() {
+        assertEquals(IRON, pick(IRON, 5000, 4998, List.of(FOOD, IRON), f));
+    }
+
+    @Test
     public void aMissingPickaxeCutsInAtOnceButAWornOneDoesNot() {
         FakeFacts none = new FakeFacts();
         assertEquals(PICK, pick(IRON, 0, 10, List.of(PICK, IRON), none));
@@ -145,7 +155,7 @@ public class HeadLatchTest {
         // a pick of any tier is a pick
         assertEquals(IRON, pick(IRON, 0, 10, List.of(PICK, IRON), new FakeFacts().give(Items.DIAMOND_PICKAXE, 1)));
         // and only a pickaxe need is that urgent, a missing sword waits like anything else
-        assertEquals(IRON, pick(IRON, 0, 10, List.of(new KitNeed("stone_axe", 1), IRON), none));
+        assertEquals(IRON, pick(IRON, 0, 10, List.of(new KitNeed("stone_sword", 1), IRON), none));
     }
 
     // ---- what the planner puts first in IRON ----
@@ -156,7 +166,7 @@ public class HeadLatchTest {
 
     // down the mine with one raw ore in the bag, everything of the starter kit but the pick, food in hand
     private FakeFacts mine() {
-        FakeFacts m = new FakeFacts().give(Items.STONE_AXE, 1).give(Items.FURNACE, 1).give(Items.LADDER, 3).give(Items.RAW_IRON, 1);
+        FakeFacts m = new FakeFacts().give(Items.STONE_SWORD, 1).give(Items.FURNACE, 1).give(Items.LADDER, 3).give(Items.RAW_IRON, 1);
         m.foodUnits = 70;
         return m;
     }
@@ -202,13 +212,13 @@ public class HeadLatchTest {
         assertFalse(names(KitPlanner.plan(m, cfg, 8)).contains("log"));
     }
 
-    // the 16:08 flip: three raw iron going into a furnace one at a time, the planner's early need dropped out of the list
+    // the flip: three raw iron going into a furnace one at a time, the planner's early need dropped out of the list
     // mid move and the latch let go of it (it is not owed any more), so the head was the 39 need
     @Test
     public void theEarlyBatchStaysTheHeadWhileItsOreIsMidMove() {
-        // the default kit owes all four early items: pick 3, chestplate 8, shield 1, shears 2
-        KitNeed early = new KitNeed("iron_ingot", 14);
-        FakeFacts moving = new FakeFacts().give(Items.STONE_PICKAXE, 1).give(Items.STONE_AXE, 1).give(Items.FURNACE, 1)
+        // the default kit owes all four early items, the first stage is the chestplate 8 and the shield 1
+        KitNeed early = new KitNeed("iron_ingot", 9);
+        FakeFacts moving = new FakeFacts().give(Items.STONE_PICKAXE, 1).give(Items.STONE_SWORD, 1).give(Items.FURNACE, 1)
                 .give(Items.LADDER, 3).give(Items.RAW_IRON, 1);
         moving.foodUnits = 70;
         moving.earlyLoad = true;
@@ -216,11 +226,11 @@ public class HeadLatchTest {
         assertEquals(early, plan.get(0));
         assertEquals(early, pick(early, 0, 20, plan, moving));
         // without the flight the plan has no early need and the latch can only hand over, which is what used to happen
-        FakeFacts plain = new FakeFacts().give(Items.STONE_PICKAXE, 1).give(Items.STONE_AXE, 1).give(Items.FURNACE, 1)
+        FakeFacts plain = new FakeFacts().give(Items.STONE_PICKAXE, 1).give(Items.STONE_SWORD, 1).give(Items.FURNACE, 1)
                 .give(Items.LADDER, 3).give(Items.RAW_IRON, 1);
         plain.foodUnits = 70;
         List<KitNeed> old = KitPlanner.plan(plain, cfg, 8);
-        assertEquals(new KitNeed("iron_ingot", 40), pick(early, 0, 20, old, plain));
+        assertEquals(new KitNeed("iron_ingot", 39), pick(early, 0, 20, old, plain));
     }
 
     @Test
@@ -275,5 +285,42 @@ public class HeadLatchTest {
         // and a cook the plan dropped is let go whatever the pin says
         running.cookStation = "smoker";
         assertEquals(IRON, pick(cook, 0, 6000, List.of(IRON), running));
+    }
+
+    @Test
+    public void aNeedThatJustLeftTheHeadDoesNotTakeItBackInsideTheDwellOrAfterIt() {
+        HeadLatch.Flips flips = new HeadLatch.Flips();
+        flips.left(KitNeed.FOOD, 1000);
+        // iron has been running 10 s, food wants back in 15 s after it left: past the dwell, still held
+        assertEquals(IRON, HeadLatch.pick(IRON, 1000, HeadLatch.NEVER, 1300, List.of(FOOD, IRON), f, flips));
+        // 30 s on the same job and it is a plain change of plan
+        assertEquals(FOOD, HeadLatch.pick(IRON, 1000, HeadLatch.NEVER, 1000 + HeadLatch.FLIP_TICKS, List.of(FOOD, IRON), f, flips));
+    }
+
+    @Test
+    public void aNeedThatLeftLongAgoGetsTheOrdinaryDwell() {
+        HeadLatch.Flips flips = new HeadLatch.Flips();
+        flips.left(KitNeed.FOOD, 0);
+        long now = HeadLatch.FLIP_TICKS + 500;
+        assertEquals(FOOD, HeadLatch.pick(IRON, now - 300, HeadLatch.NEVER, now, List.of(FOOD, IRON), f, flips));
+    }
+
+    @Test
+    public void aResizedHeadOfTheSameJobIsNotAFlip() {
+        HeadLatch.Flips flips = new HeadLatch.Flips();
+        flips.left(KitNeed.FOOD, 1000);
+        KitNeed more = new KitNeed(KitNeed.FOOD, 90);
+        assertEquals(more, HeadLatch.pick(FOOD, 1000, HeadLatch.NEVER, 1300, List.of(more), f, flips));
+        // same name in the plan behind another head: the resize hands over to the head, it is not read as that head's return
+        assertEquals(IRON, HeadLatch.pick(FOOD, 1000, HeadLatch.NEVER, 1300, List.of(IRON, more), f, flips));
+    }
+
+    @Test
+    public void foodGoneFromThePlanIsHeldForTheDwellWhileTheBagIsShort() {
+        assertTrue(HeadLatch.keepWhileGone(FOOD, HeadLatch.NEVER, 500, f));
+        // enough in the bag (or cooking for us) and the planner dropping it is believed straight away
+        f.foodUnits = 80;
+        assertFalse(HeadLatch.keepWhileGone(FOOD, HeadLatch.NEVER, 500, f));
+        assertEquals(IRON, pick(FOOD, 0, 41, List.of(IRON), f));
     }
 }

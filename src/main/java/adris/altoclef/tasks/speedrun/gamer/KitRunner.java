@@ -7,6 +7,7 @@ import adris.altoclef.tasks.resources.CollectFoodTask;
 import adris.altoclef.tasks.resources.CookRawFoodTask;
 import adris.altoclef.tasks.resources.GetBuildingMaterialsTask;
 import adris.altoclef.tasks.resources.MineAndCollectTask;
+import adris.altoclef.tasks.speedrun.gamer.config.OverworldConfig;
 import adris.altoclef.tasksystem.Task;
 import adris.altoclef.util.ItemTarget;
 import adris.altoclef.util.MiningRequirement;
@@ -35,6 +36,8 @@ public final class KitRunner {
     private KitNeed key;
     // game tick the current key started at, for the dwell
     private long keySince;
+    // which needs just gave up the head, so a swap back is held longer (HeadLatch.Flips)
+    private final HeadLatch.Flips flips = new HeadLatch.Flips();
     // game tick the key dropped out of the plan, HeadLatch.NEVER while it is in it
     private long missingSince = HeadLatch.NEVER;
     private List<Item> equipKey = List.of();
@@ -90,6 +93,7 @@ public final class KitRunner {
         armorLastTick = HeadLatch.NEVER;
         armorGaveUp = null;
         key = null;
+        flips.clear();
         keySince = 0;
         missingSince = HeadLatch.NEVER;
         equipKey = List.of();
@@ -112,6 +116,11 @@ public final class KitRunner {
     // the need the task is for, null when there was nothing to do
     public KitNeed current() {
         return current;
+    }
+
+    // the task the last run() handed out, null when there was nothing to do
+    public Task task() {
+        return task;
     }
 
     // CollectFoodTask counts anything edible (rotten flesh, spider eyes...) but our facts only count what we would eat,
@@ -152,7 +161,7 @@ public final class KitRunner {
         }
         if (!planLogged) {
             planLogged = true;
-            Debug.logMessage("Kit plan: " + describe(needs));
+            Debug.logInternal("Kit plan: " + describe(needs));
         }
         GamerFacts f = ctx.facts();
         watchGone(f, needs);
@@ -164,7 +173,7 @@ public final class KitRunner {
         }
         List<KitNeed> picks = armorGaveUp == null ? HeadLatch.armorFirst(needs) : HeadLatch.armorLast(needs);
         // the need we are running keeps the head for a few seconds, see HeadLatch
-        KitNeed need = HeadLatch.pick(key, keySince, missingSince, f.gameTime(), picks, f);
+        KitNeed need = HeadLatch.pick(key, keySince, missingSince, f.gameTime(), picks, f, flips);
         watchArmor(need, wantOn, f.gameTime());
         if (missingSince != HeadLatch.NEVER && !need.equals(key)) {
             Debug.logInternal("kit: " + key.catalogueName() + " x" + key.count() + " handed over to " + need.catalogueName() + " x" + need.count()
@@ -177,10 +186,15 @@ public final class KitRunner {
         watchProgress(ctx, need);
         if (KitNeed.BUILD_BLOCKS.equals(need.catalogueName())) {
             // the first tick of a fresh refill is one for the cap, the rest of it is the same refill (BuildBlocks)
-            BuildBlocks.started(ctx.state(), need.count(), need.count() > ctx.cfg().overworld.portalBuildBlocks);
+            // the entry stack is the portal gate's base need, not the smelt stock-up on top of a full base
+            OverworldConfig oc = ctx.cfg().overworld;
+            BuildBlocks.started(ctx.state(), need.count(), need.count() > oc.portalBuildBlocks && need.count() != oc.netherEntryBlocks);
         }
         if (!need.equals(key) || !equip.equals(equipKey) || food != foodKey) {
             if (!need.equals(key)) {
+                if (key != null && !key.catalogueName().equals(need.catalogueName())) {
+                    flips.left(key.catalogueName(), f.gameTime());
+                }
                 keySince = f.gameTime();
                 logHead(key, need, needs);
             }
@@ -289,8 +303,18 @@ public final class KitRunner {
             case KitNeed.BUILD_BLOCKS -> new GetBuildingMaterialsTask(need.count());
             case KitNeed.EQUIP_ARMOR -> equip.isEmpty() ? null : new EquipArmorTask(equip.toArray(new Item[0]));
             case KitPlanner.DIAMOND -> diamondDig(need.count());
+            case GoldHunt.NEED -> goldDig(need.count());
             default -> TaskCatalogue.taskExists(need.catalogueName()) ? TaskCatalogue.getItemTask(need.catalogueName(), need.count()) : null;
         };
+    }
+
+    // same lava rule for the gold: deep veins hug lava pockets just like the diamonds do
+    private static Task goldDig(int count) {
+        return new MineAndCollectTask(new ItemTarget(Items.RAW_GOLD, count), new Block[]{Blocks.GOLD_ORE, Blocks.DEEPSLATE_GOLD_ORE},
+                MiningRequirement.IRON).ore().onlyWhere(pos -> {
+                    ClientLevel level = Minecraft.getInstance().level;
+                    return level != null && !ResourceDetour.lavaBeside(level, pos);
+                });
     }
 
     // the catalogue's diamond with the detour's lava rule on top: the dig goes deep, where every other vein hugs a lava pocket, and
@@ -318,6 +342,7 @@ public final class KitRunner {
             case "furnace" -> "Making a furnace";
             case "flint" -> "Looking for flint";
             case KitPlanner.DIAMOND -> "Digging for diamonds";
+            case GoldHunt.NEED -> "Digging for gold";
             case "planks" -> "Making planks";
             case "log" -> "Chopping logs";
             case "cobblestone" -> "Mining stone";
