@@ -216,7 +216,7 @@ public final class JumpPilot {
             if (!flew) {
                 groundY = live.y;
             }
-        } else if (!flew && !overTakeoff(live)) {
+        } else if (!flew && !overTakeoff(live) && !steppingDown(live)) {
             // off the ground and not over the floor it left: a hop along the runway (head hitter, ice) isn't the jump yet
             flew = true;
         }
@@ -305,6 +305,32 @@ public final class JumpPilot {
     }
 
     // in the air over the floor we took off from, at its height: one of the hops along a runway, and it comes down on it
+    // off the ground going down, not up (no jump in it), and over a floor a little under the one we left: walked off the
+    // sliver of a higher block we'd been put down on (a wall next to the head on it) onto the takeoff. the touchdown is the
+    // new runway, not a landing
+    private boolean steppingDown(PlayerSim live) {
+        if (Double.isNaN(groundY) || live.vy > 0 || live.y < groundY - JumpPolicy.STEP_DOWN) {
+            return false;
+        }
+        BoxList boxes = BoxList.temp();
+        for (double ox : new double[]{-0.3, 0.3}) {
+            for (double oz : new double[]{-0.3, 0.3}) {
+                int bx = Mth.floor(live.x + ox), bz = Mth.floor(live.z + oz);
+                for (int fy = Mth.floor(groundY - JumpPolicy.STEP_DOWN - 0.5); fy <= Mth.floor(groundY - 0.5); fy++) {
+                    boxes.clear();
+                    live.world().boxes(bx, fy, bz, boxes);
+                    for (int i = 0; i < boxes.size(); i++) {
+                        double top = boxes.get(i, 4);
+                        if (top <= live.y + 1.0E-3 && top > groundY - JumpPolicy.STEP_DOWN && top < groundY - 1.0E-3) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     private boolean overTakeoff(PlayerSim live) {
         if (Double.isNaN(groundY) || live.y < groundY - 1.0E-3) {
             return false;
@@ -400,14 +426,14 @@ public final class JumpPilot {
             // a searched plan wants the exact spot, and one tick of W is a fifth of a block by the time it's coasted out:
             // walking at it overshoots back and forth for ever. look two ticks ahead instead (any push this tick, any push
             // the next, then coast) and take whichever comes to rest nearest the spot
-            return Decision.press(fineStage(live));
+            return Decision.press(onFoot(live, fineStage(live)));
         }
         if (off > stageOff) {
             // close and still moving: let go and coast. ground friction eats 45% a tick, holding W the whole way overshoots
-            return Decision.press(off < 0.3 && speed > 0.05 ? Keys.release(in) : Keys.push(in, false));
+            return Decision.press(onFoot(live, off < 0.3 && speed > 0.05 ? Keys.release(in) : Keys.push(in, false)));
         }
         if (speed > STAGE_STILL) {
-            return Decision.press(Keys.release(in)); // coast to a stop
+            return Decision.press(onFoot(live, Keys.release(in))); // coast to a stop
         }
         if (fallback != null) {
             follow(fallback);
@@ -416,6 +442,29 @@ public final class JumpPilot {
             return Decision.press(track(live, plan, planAt++));
         }
         return new Decision(Status.STUCK, null, "the rule has nothing from here");
+    }
+
+    // staging is walking about on the takeoff, never meant to leave it: if these keys take us off its edge next tick (the run
+    // that came off a plan was still going at it, Lab 4's ledge: turning round to walk back was a tick too late, 39 falls in a
+    // row), brake against the way we're going instead, or failing that let go
+    private static PlayerSim.Controls onFoot(PlayerSim live, PlayerSim.Controls keys) {
+        if (!live.onGround || staysOn(live, keys)) {
+            return keys;
+        }
+        double sp = Math.sqrt(live.vx * live.vx + live.vz * live.vz);
+        if (sp > 1.0E-3) {
+            PlayerSim.Controls brake = Keys.push(Keys.yaw(-live.vx, -live.vz), false);
+            if (staysOn(live, brake)) {
+                return brake;
+            }
+        }
+        PlayerSim.Controls let = Keys.release(keys.moveYaw());
+        return staysOn(live, let) ? let : keys;
+    }
+
+    private static boolean staysOn(PlayerSim live, PlayerSim.Controls keys) {
+        PlayerSim probe = live.copy();
+        return Keys.step(probe, keys) && probe.onGround;
     }
 
     private static final boolean FINE_DEBUG = System.getenv("FINE_DEBUG") != null;

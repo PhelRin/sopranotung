@@ -1138,6 +1138,26 @@ public final class TungstenJumps {
 
     // a ladder or vine cell to catch in mid air: climbable, nothing to stand on in it (that'd be a landing), and room for
     // the head over it (more ladder, or air)
+    // a ladder to catch: aimed at the open part of its cell, off its strip. aimed at the middle, a jump coming in from the side
+    // with the box over the strip's edge hits the side of the strip before it's in the cell, and slides down it out of reach
+    // (Lab 23, the 1717 ladder: half the falls there)
+    public static Landing grabLanding(BlockState state, int x, int y, int z) {
+        Landing land = Landing.grab(x, y, z);
+        if (!(state.getBlock() instanceof net.minecraft.world.level.block.LadderBlock)) {
+            return land;
+        }
+        switch (state.getValue(net.minecraft.world.level.block.LadderBlock.FACING)) {
+            case SOUTH: return land.aimed(0.5, GRAB_OFF);       // the strip along the north side
+            case NORTH: return land.aimed(0.5, 1 - GRAB_OFF);
+            case EAST: return land.aimed(GRAB_OFF, 0.5);        // along the west side
+            case WEST: return land.aimed(1 - GRAB_OFF, 0.5);
+            default: return land;
+        }
+    }
+
+    // the strip is 3/16 thick and the box 0.3 either side of its middle: from here in, the box clears it
+    static final double GRAB_OFF = 0.62;
+
     static boolean grabCell(CalculationContext context, int x, int y, int z) {
         BlockState state = context.get(x, y, z);
         if (!MovementHelper.isClimbable(state.getBlock()) || !state.getFluidState().isEmpty()) {
@@ -1173,7 +1193,7 @@ public final class TungstenJumps {
     // the landing a node is: a ladder to grab, or a block to stand on
     public static Landing landing(CalculationContext context, BetterBlockPos dest) {
         if (grabCell(context, dest.x, dest.y, dest.z)) {
-            return Landing.grab(dest.x, dest.y, dest.z);
+            return grabLanding(context.get(dest.x, dest.y, dest.z), dest.x, dest.y, dest.z);
         }
         if (waterCell(context, dest.x, dest.y, dest.z)) {
             return Landing.swim(dest.x, dest.y, dest.z, water(context.get(dest.x, dest.y - 1, dest.z)));

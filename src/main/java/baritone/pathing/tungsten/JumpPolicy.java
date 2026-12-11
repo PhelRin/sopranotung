@@ -105,6 +105,10 @@ public final class JumpPolicy {
     // of it. coming down there is fine, settling walks us in the rest of the way
     static final double OVERHANG = 0.5 + 0.3 - 0.08;
 
+    // the furthest down a step on the runway can be before leaving the ground without jumping is running off the edge: a
+    // slab's half and then some
+    static final double STEP_DOWN = 0.6;
+
     // GRIP: on the ladder (a grab landing), climbing or sliding to its cell
     public enum Phase { BACK, RUN, AIR, SETTLE, GRIP, DONE, FAILED }
 
@@ -134,6 +138,8 @@ public final class JumpPolicy {
         int swimTicks;
         // the middle of the water's column we're swimming up
         double columnX, columnZ;
+        // space has been pressed on the run (a hop counts): off the ground after that is the jump
+        boolean jumped;
 
         public Memo copy() {
             Memo m = new Memo();
@@ -159,6 +165,7 @@ public final class JumpPolicy {
             m.swimTicks = swimTicks;
             m.columnX = columnX;
             m.columnZ = columnZ;
+            m.jumped = jumped;
             return m;
         }
 
@@ -309,6 +316,13 @@ public final class JumpPolicy {
         if (memo.phase == Phase.RUN && !now.onGround && variant.hop() && overRunway(now, memo, sim)) {
             return; // one of the hops along the runway, not the jump
         }
+        if (memo.phase == Phase.RUN && !now.onGround && !memo.jumped && !variant.hop() && variant.jumpAt() != Variant.NEVER
+                && Double.isFinite(memo.peakY) && now.y > memo.peakY - STEP_DOWN) {
+            // off the ground without having jumped, only a little way down: walked off a step on the runway (off the sliver
+            // of the higher block we'd been put down on onto the one we're jumping from, a wall's head next to its wall),
+            // not the jump. still running
+            return;
+        }
         if (memo.phase == Phase.RUN && !now.onGround) {
             memo.phase = Phase.AIR; // jumped, or ran off something on the way, it's flying either way now
         }
@@ -411,6 +425,14 @@ public final class JumpPolicy {
     }
 
     private static PlayerSim.Controls runTick(SimState now, PlayerSim probe, float yaw, Variant variant, Memo memo) {
+        if (!now.onGround && !memo.jumped && !variant.hop() && Double.isFinite(memo.peakY)) {
+            // stepping down onto the runway (see advance): keep going, space does nothing in the air
+            if (memo.runTicks++ >= (memo.slip ? ICE_RUN : MAX_RUN)) {
+                memo.fail("never got to jump");
+                return Keys.release(yaw);
+            }
+            return Keys.run(yaw, false);
+        }
         if (variant.hop()) {
             if (Double.isNaN(memo.runFloorY) && now.onGround) {
                 memo.runFloorY = now.y;
@@ -447,6 +469,7 @@ public final class JumpPolicy {
             }
         }
         memo.peakY = now.y; // from the floor, so a run off counts its whole drop
+        memo.jumped |= jump;
         return Keys.run(yaw, jump);
     }
 
@@ -593,6 +616,9 @@ public final class JumpPolicy {
     private static final double LEAD = 4.0;
 
     // on the ladder: hold jump to climb up to the landing's cell, let go to slide down to it
+    // how many ticks of the speed we have are still to come, sideways on a ladder: 0.91 / (1 - 0.91)
+    static final double GRIP_COAST = 10;
+
     private static PlayerSim.Controls gripTick(SimState now, Landing land, float toward, Memo memo) {
         if (++memo.gripTicks > MAX_GRIP) {
             memo.fail("never got to the ladder's cell");
@@ -600,10 +626,14 @@ public final class JumpPolicy {
         }
         // hold the column: a vine has no box and a ladder only has one on one side, so whatever sideways speed we caught it
         // with carries us straight out the other side unless something pushes back. W at the middle while we're off it
-        double off = land.horizontalDistance(now.x, now.z);
-        int forward = off > 0.12 ? 1 : 0;
+        // and by where the speed we caught it with is taking us, not where we are: nothing on a ladder slows us sideways but
+        // the air's drag (0.91 a tick, so about ten ticks' worth of the speed still to go). W at where we are carried us on
+        // out of the far side of a lone ladder (Lab 23's 1717: caught at its west edge going east, pushed on east)
+        double restX = now.x + now.vx * GRIP_COAST, restZ = now.z + now.vz * GRIP_COAST;
+        double ex = land.centerX() - restX, ez = land.centerZ() - restZ;
+        int forward = ex * ex + ez * ez > 0.12 * 0.12 ? 1 : 0;
         boolean up = Landing.feetY(now.y) < land.y();
-        return new PlayerSim.Controls(forward, 0, up, false, toward);
+        return new PlayerSim.Controls(forward, 0, up, false, forward == 1 ? Keys.yaw(ex, ez) : toward);
     }
 
     // does a box going in a straight line from a to b (feet), at body height over the higher of the two, run into anything.

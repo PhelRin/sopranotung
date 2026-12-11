@@ -89,8 +89,15 @@ public class MovementTungsten extends Movement implements CurvedMovement {
     private int waitTicks, stuckTicks;
     // ticks spent holding on to a ladder we've just caught (see DONE)
     private int gripTicks;
+    // stopping on the top of the ladder we went for (see updateState)
+    private int topTicks;
     // stood on the ground at some point since this movement started (see the climb up onto src in updateState)
     private boolean stoodOn;
+    // the last ticks of this jump, for the log when it goes wrong: where we were, how fast, on the ground, and what was pressed
+    private static final int REC = 48;
+    private final double[][] rec = new double[REC][];
+    private final String[] recKeys = new String[REC];
+    private int recAt;
 
     // the sector the jump into src comes from, for a jump that carries its speed on (TungstenJumps.Jump.carry), -1 otherwise
     private final int carry;
@@ -175,7 +182,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         }
         searching = null;
         searched = false;
-        waitTicks = stuckTicks = gripTicks = 0;
+        waitTicks = stuckTicks = gripTicks = topTicks = 0;
         stoodOn = false;
     }
 
@@ -240,6 +247,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         if (feet.y < lowestPlanned - 1) {
             RouteMemory.jumped(src, dest, false);
             logDebug("tungsten jump: fell");
+            dumpTrace("fell");
             return state.setStatus(MovementStatus.UNREACHABLE);
         }
         if (pilot == null) {
@@ -282,11 +290,28 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         }
         if (gripTicks > 0) {
             // holding on to the ladder we caught (see DONE): until it's stopped us, a few ticks at most
-            if (player.onClimbable() && player.getDeltaMovement().y < -0.01 && gripTicks++ < 5) {
+            net.minecraft.world.phys.Vec3 gv = player.getDeltaMovement();
+            if (player.onClimbable() && (gv.y < -0.01 || gv.horizontalDistance() > 0.04) && gripTicks++ < 10) {
+                // and still sliding along the wall: the ladder hardly slows that (a jump that caught a lone ladder going
+                // sideways slid on out of its far side, Lab 23's 1717). back towards the middle of the cell against the slide
+                double wx = land.centerX() - gv.x * 8 - player.getX(), wz = land.centerZ() - gv.z * 8 - player.getZ();
+                if (wx * wx + wz * wz > 0.01) {
+                    state.setTarget(new MovementState.MovementTarget(new Rotation(Keys.yaw(wx, wz), ctx.playerRotations().getPitch()), false));
+                    state.setInput(Input.MOVE_FORWARD, true);
+                }
                 return state.setInput(Input.SNEAK, true);
             }
             RouteMemory.jumped(src, dest, true);
             return state.setStatus(MovementStatus.SUCCESS);
+        }
+        if (land.grab() && pilot.flew() && player.onGround() && onTopOfDest(player)) {
+            // went for the ladder and came down on top of it instead (the top of a ladder is a strip along its wall): that's
+            // where the climb was going anyway. sneak so the slide can't take us off the strip, and hand over once stopped
+            if (player.getDeltaMovement().horizontalDistance() < 0.02 || ++topTicks > 20) {
+                RouteMemory.jumped(src, dest, true);
+                return state.setStatus(MovementStatus.SUCCESS);
+            }
+            return state.setInput(Input.SNEAK, true);
         }
         PlayerSim sim = bsi == null ? null : LiveSim.of(player, liveWorld);
         if (sim == null) {
@@ -306,6 +331,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         long t0 = System.nanoTime();
         JumpPilot.Decision d = pilot.tick(sim);
         long took = (System.nanoTime() - t0) / 1_000_000;
+        record(player, d);
         if (took >= SLOW_TICK_MS && Baritone.settings().chatDebug.value) {
             logDebug("tungsten jump: a slow tick, " + took + " ms:" + pilot.lastWork);
         }
@@ -316,7 +342,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             case PRESS:
                 return press(state, d.keys());
             case DONE:
-                if (land.grab() && player.onClimbable() && player.getDeltaMovement().y < -0.05) {
+                if (land.grab() && player.onClimbable() && (player.getDeltaMovement().y < -0.05 || player.getDeltaMovement().horizontalDistance() > 0.08)) {
                     // caught the ladder still coming down fast: the ladder only slows a fall, and a one block ladder is gone
                     // out of the bottom of in a tick or two (Hell's, over the lava: three falls in a row there). sneak holds us
                     // on it, then the next movement climbs
@@ -338,8 +364,37 @@ public class MovementTungsten extends Movement implements CurvedMovement {
                     RouteMemory.jumped(src, dest, false); // (came down off the landing, and the like)
                 }
                 logDebug("tungsten jump: " + d.why());
+                dumpTrace(d.why());
                 return state.setStatus(MovementStatus.UNREACHABLE);
         }
+    }
+
+    // standing on the top of the ladder column dest is in (dest's own cell or one of the ladders above it)
+    private boolean onTopOfDest(LocalPlayer player) {
+        net.minecraft.core.BlockPos on = player.getOnPos();
+        return on.getX() == dest.x && on.getZ() == dest.z && on.getY() >= dest.y && on.getY() <= dest.y + 2
+                && MovementHelper.isClimbable(BlockStateInterface.get(ctx, on).getBlock());
+    }
+
+    private void record(LocalPlayer player, JumpPilot.Decision d) {
+        net.minecraft.world.phys.Vec3 v = player.getDeltaMovement();
+        rec[recAt % REC] = new double[]{player.getX(), player.getY(), player.getZ(), v.x, v.y, v.z, player.onGround() ? 1 : 0, player.onClimbable() ? 1 : 0};
+        PlayerSim.Controls k = d.keys();
+        recKeys[recAt % REC] = d.status() + (k == null ? "" : " f" + k.forward() + (k.jump() ? " jump" : "") + (k.sprint() ? " sprint" : "")
+                + String.format(java.util.Locale.ROOT, " yaw %.1f", k.moveYaw())) + (pilot.flew() ? " flew" : "") + (pilot.following() ? " plan" : "");
+        recAt++;
+    }
+
+    // the last ticks into the log (not chat): what the jump did on its way to going wrong
+    private void dumpTrace(String why) {
+        StringBuilder sb = new StringBuilder("[jump trace] ").append(src).append(" -> ").append(dest).append(" (").append(planned)
+                .append(plannedSearch != null ? ", searched plan" : "").append("): ").append(why).append('\n');
+        for (int i = Math.max(0, recAt - REC); i < recAt; i++) {
+            double[] r = rec[i % REC];
+            sb.append(String.format(java.util.Locale.ROOT, "  %3d (%.3f %.3f %.3f) v(%.3f %.3f %.3f)%s%s %s%n", i, r[0], r[1], r[2], r[3], r[4], r[5],
+                    r[6] > 0 ? " ground" : "", r[7] > 0 ? " climbing" : "", recKeys[i % REC]));
+        }
+        System.out.print(sb);
     }
 
     // the movement after this one in the path, told by the executor every tick (null at the end of the path)
@@ -351,7 +406,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
 
     private Landing landing() {
         if (MovementHelper.isClimbable(BlockStateInterface.get(ctx, dest).getBlock())) {
-            return Landing.grab(dest.x, dest.y, dest.z);
+            return TungstenJumps.grabLanding(BlockStateInterface.get(ctx, dest), dest.x, dest.y, dest.z);
         }
         if (WorldCollision.isWaterState(BlockStateInterface.get(ctx, dest))) {
             // into a water block (TungstenJumps.waterCell), the top of a column or a lone one

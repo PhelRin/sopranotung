@@ -170,7 +170,7 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
         }
 
         long lm0 = LagMeter.start();
-        FallFloor.tick(ctx.player());
+        FallFloor.tick(ctx.player(), goal);
         noteForFallLog();
         LagMeter.stop("pb.fallFloor", lm0);
         long lm1 = LagMeter.start();

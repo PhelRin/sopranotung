@@ -58,6 +58,9 @@ public final class FallFloor {
     private static int standFeet;
     private static long standCell = Long.MIN_VALUE;
     private static int standTicks;
+    // whether the cell we stepped onto was where the path was going: arriving at the goal and being sent back (a level
+    // finished, a course walked again from its start) isn't the block putting us back
+    private static boolean standGoal;
     // a block that puts you back does it the moment you're on it, or near enough (a server can take a second): within this many ticks
     static final int JUST_STEPPED = 40;
     // the cells we've stood in lately: being put back is going somewhere we've already been (the start, the last checkpoint),
@@ -203,6 +206,10 @@ public final class FallFloor {
     }
 
     public static void tick(LocalPlayer p) {
+        tick(p, null);
+    }
+
+    public static void tick(LocalPlayer p, baritone.api.pathing.goals.Goal goal) {
         if (p == null) {
             return;
         }
@@ -230,7 +237,7 @@ public final class FallFloor {
             boolean fell = !Double.isNaN(topY) && topY - lowY >= 0.5 && (y > lowY + 2.5 || across);
             // (and not far: going from one course to another, a level's start that we've stood on before, is a teleport too)
             // (and only just stepped onto it: stood there a while, it's someone starting the level over, not the block)
-            if (teleported && !settling && !fell && standBlock != null && standTicks <= JUST_STEPPED && across && dx * dx + dz * dz < PUT_BACK_RANGE * PUT_BACK_RANGE
+            if (teleported && !settling && !fell && standBlock != null && !standGoal && standTicks <= JUST_STEPPED && across && dx * dx + dz * dz < PUT_BACK_RANGE * PUT_BACK_RANGE
                     && beenNear(x, y, z)) {
                 // walked onto it and got put back straight away, back to where we'd been
                 if (!deadly(standBlock, (int) Math.floor(lastX), standFeet, (int) Math.floor(lastZ)) && !RouteMemory.trailFloor(standBlock, lastX, lastZ)) {
@@ -279,6 +286,7 @@ public final class FallFloor {
             if (onCell != standCell) {
                 standCell = onCell;
                 standTicks = 0;
+                standGoal = goal != null && goal.isInGoal((int) Math.floor(x), (int) Math.floor(y + 0.1251), (int) Math.floor(z));
             }
             standTicks++;
             standBlock = on;
