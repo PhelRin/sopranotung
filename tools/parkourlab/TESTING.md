@@ -1,10 +1,37 @@
-# Parkour Lab v8 (bot v19)
+# Parkour Lab v8 (bot v20)
 
 A test course for Soprano's parkour: 26 sections, each aimed at one kind of jump, ending in a finale that strings a bit of every section together. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
 
 The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs east (+x) for about 890 blocks. Gold pads are checkpoints. Fall below y 140, or into lava, and you're put back on your last one.
 
-## What's new in bot v19 (same course, v8)
+## What's new in bot v20 (same course, v8)
+
+Everything below was run in a real 26.3 client (the harness in `harness/`, see the end of this section), against v18 in the same world with the same learned routes, not just in the sim.
+
+- **Ladder tops (23).** A ladder to catch is aimed at the open part of its cell, off the ladder's strip. Aimed at the middle, a jump coming in from the side clipped the strip's edge before it was in the cell and slid down it. And coming down on top of the ladder it was going for counts: it sneaks so it can't slide off the strip, and goes on from there.
+- **The wall's head (Decorations, 21).** Walking off the sliver of a higher block onto the block it's jumping from (the wall next to the head) isn't the jump any more. It was taken for a jump that came down in the wrong place. In the sim that jump goes from 3/12 to 11/12 runs landed. In game it was already fine.
+- **Reaching the goal and being sent back** (finishing a level, or a checkpoint teleport) isn't learned as "this block puts you back". It had made the paths keep off the goal's own gold pad, standing still for 100 s.
+- **No "may I collect some blocks?" on a parkour course.** Hell asked for 22 blocks after checkpoint 4.
+- **The jump trace.** When a jump goes wrong, the last 48 ticks of it (where, how fast, what was pressed) go to the game's output log, as `[jump trace]`.
+
+**How v20 did, in game:**
+
+| | v18 | v20 |
+|---|---|---|
+| Ladder tops (23), from its checkpoint | 2 of 6 runs clean; the others 1, 18, 8 and 7 falls (46 to 147 s) | 4 of 6 clean (about 9 s); the others 1 and 2 falls. Earlier builds of the same fix: 5 of 6 and 7 of 8 |
+| The whole Lab, each section once from its checkpoint | 643 s, 3 falls | 676 s, 5 falls |
+| Water blocks (25), 4 runs | 60 s / 9 falls, 19 / 2, 10 / 0, 60 / 9 | (in the whole-Lab run: 43 s, 4 falls) |
+| Neos (4), 4 runs | all clean, 8 to 12 s | all clean, 8 to 10 s |
+
+The whole-Lab runs are one go each and the same few sections swing a lot from go to go on both builds: Neo chains (16) took 142 s on v18 and 239 s on v20 with no falls (it walks a learned trail as far as it goes, finds nothing nearer, wanders off and comes back, over and over until a background jump is ready), Water blocks (25) and the CubeCraft section (20) fall a few times on both. Sections 15 and 17 went better on v20 (23 s and 12 s, no falls, against 60 s and 50 s with a fall each), but one go each isn't enough to call that.
+
+The recorded levels, `#goto` the finish, 10 minutes a go (on the build that still had the backed-out changes below in, and not run on v18 for comparison): Aqua done in 36 s, 0 falls. Endurance done, all 43 checkpoints, 422 s, 1 fall. Hell gets to checkpoint 4 of 8, Desert 3 of 8, Chess (harder) doesn't get past the start: no change there. Desert's next bit is getting out of a water block onto a block one up and one across (it doesn't come up high enough), Hell's is the jump round the post at 1443 37 1165.
+
+Tried and backed out, because the whole-Lab runs were worse with them in: braking against the slide while holding a ladder, never letting the walk to the take-off spot step off an edge, and ending the swimming pose in water by dropping the sprint.
+
+**The harness** (`harness/`): `client.sh` starts the dev client on a virtual display (Xvfb, with Mesa's GL and lavapipe's Vulkan) and goes straight into a world, and `drive.py` plays it through chat the way a player would: `section N` from checkpoint N to the next, `course 0 25` all of them, `level hell` one of the recorded levels. It reads the results from the Lab's own chat lines. `REPO=<another checkout> client.sh` runs an older build in the same game folder, which is how v18 was run here.
+
+## What was new in bot v19 (same course, v8)
 
 **Soprano 1.1.7 underneath.** Main Soprano's 1.1.7 and 1.1.8 nightlies are merged in: the new settings page (Parkour sits next to Movement), the command bar, the food offer, the walk back onto a ledge when sneak is left hanging off it, upstream Baritone's fixes and the faster search. Plain chat no longer runs commands, start them with `#`. The jar is `soprano-standalone-fabric-1.1.7.jar` now, so take the 1.1.6 one out of mods.
 
