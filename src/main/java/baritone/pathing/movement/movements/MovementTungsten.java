@@ -314,6 +314,17 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             return state.setInput(Input.SNEAK, true);
         }
         PlayerSim sim = bsi == null ? null : LiveSim.of(player, liveWorld);
+        if (sim == null && player.isSwimming()) {
+            // swimming (still sprinting from the run up when we came into the water, with our head under): the sim doesn't
+            // do that pose, and letting go of everything for three ticks then giving up sank us out of the bottom of the
+            // block (Desert's water, 18 times a go). drop the sprint, which ends the swim, and tread water meanwhile
+            player.setSprinting(false);
+            if (++stuckTicks > STUCK) {
+                logDebug("tungsten jump: can't stop swimming");
+                return state.setStatus(MovementStatus.UNREACHABLE);
+            }
+            return state.setInput(Input.JUMP, true);
+        }
         if (sim == null) {
             // somewhere the sim doesn't model: a potion, sneaking, using an item, water. nothing to steer with
             if (player.onGround() && feet.equals(dest) && player.getDeltaMovement().horizontalDistance() < 0.05) {

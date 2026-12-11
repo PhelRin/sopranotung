@@ -28,6 +28,7 @@ import baritone.behavior.Behavior;
 import baritone.pathing.movement.CalculationContext;
 import net.minecraft.world.item.Item;
 
+import baritone.behavior.FallFloor;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
@@ -158,7 +159,9 @@ public final class TripBehavior extends Behavior {
             return;
         }
         tickGather(trip);
-        if (!Baritone.settings().askToGatherForPath.value) {
+        // (and not on a parkour course: there's nothing to gather and nowhere to put it, the way on is the jumps. Hell's
+        // pillars over the lava asked for 22 blocks)
+        if (!Baritone.settings().askToGatherForPath.value || FallFloor.parkourHere(ctx.player().getX(), ctx.player().getZ())) {
             stuck = null;
             pathOut = false;
             return;
