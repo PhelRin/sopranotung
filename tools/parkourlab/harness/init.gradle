@@ -1,0 +1,10 @@
+// local only: the dev client for the parkour harness. world name from -PhWorld
+allprojects {
+    tasks.matching { it.name == "runClient" }.configureEach { t ->
+        t.doFirst {
+            if (project.hasProperty("hWorld")) {
+                t.args("--quickPlaySingleplayer", project.property("hWorld"))
+            }
+        }
+    }
+}

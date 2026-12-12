@@ -284,8 +284,14 @@ public class ParkourLabScorecard {
                     }
                 }
                 boolean done = false, searched = false;
+                // SCORECARD_TRACE=1: every tick of a jump that fails, printed
+                StringBuilder trace = System.getenv("SCORECARD_TRACE") != null ? new StringBuilder() : null;
                 for (int t = 0; t < 300 && !done; t++, total++) {
                     JumpPilot.Decision d = pilot.tick(real);
+                    if (trace != null) {
+                        trace.append("  ").append(t).append(' ').append(baritone.pathing.tungsten.SimState.of(real)).append(' ')
+                                .append(d.status()).append(' ').append(d.keys()).append(" following=").append(pilot.following()).append('\n');
+                    }
                     if (d.status() == JumpPilot.Status.DONE) {
                         done = true;
                     } else if (d.status() == JumpPilot.Status.STUCK && !searched) {
@@ -319,6 +325,9 @@ public class ParkourLabScorecard {
                 if (!done && why == null) {
                     why = src + " -> " + dest + ": timed out at " + baritone.pathing.tungsten.SimState.of(real) + " following " + pilot.following()
                             + " seed " + seed;
+                }
+                if (!done && trace != null) {
+                    System.out.println("TRACE " + src + " -> " + dest + " (" + move + ") seed " + seed + ": " + why + "\n" + trace);
                 }
                 all = done;
             }

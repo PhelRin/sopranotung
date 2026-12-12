@@ -105,6 +105,10 @@ public final class JumpPolicy {
     // of it. coming down there is fine, settling walks us in the rest of the way
     static final double OVERHANG = 0.5 + 0.3 - 0.08;
 
+    // the furthest down a step on the runway can be before leaving the ground without jumping is running off the edge: a
+    // slab's half and then some
+    static final double STEP_DOWN = 0.6;
+
     // GRIP: on the ladder (a grab landing), climbing or sliding to its cell
     public enum Phase { BACK, RUN, AIR, SETTLE, GRIP, DONE, FAILED }
 
@@ -134,6 +138,8 @@ public final class JumpPolicy {
         int swimTicks;
         // the middle of the water's column we're swimming up
         double columnX, columnZ;
+        // space has been pressed on the run (a hop counts): off the ground after that is the jump
+        boolean jumped;
 
         public Memo copy() {
             Memo m = new Memo();
@@ -159,6 +165,7 @@ public final class JumpPolicy {
             m.swimTicks = swimTicks;
             m.columnX = columnX;
             m.columnZ = columnZ;
+            m.jumped = jumped;
             return m;
         }
 
@@ -309,6 +316,13 @@ public final class JumpPolicy {
         if (memo.phase == Phase.RUN && !now.onGround && variant.hop() && overRunway(now, memo, sim)) {
             return; // one of the hops along the runway, not the jump
         }
+        if (memo.phase == Phase.RUN && !now.onGround && !memo.jumped && !variant.hop() && variant.jumpAt() != Variant.NEVER
+                && Double.isFinite(memo.peakY) && now.y > memo.peakY - STEP_DOWN) {
+            // off the ground without having jumped, only a little way down: walked off a step on the runway (off the sliver
+            // of the higher block we'd been put down on onto the one we're jumping from, a wall's head next to its wall),
+            // not the jump. still running
+            return;
+        }
         if (memo.phase == Phase.RUN && !now.onGround) {
             memo.phase = Phase.AIR; // jumped, or ran off something on the way, it's flying either way now
         }
@@ -411,6 +425,14 @@ public final class JumpPolicy {
     }
 
     private static PlayerSim.Controls runTick(SimState now, PlayerSim probe, float yaw, Variant variant, Memo memo) {
+        if (!now.onGround && !memo.jumped && !variant.hop() && Double.isFinite(memo.peakY)) {
+            // stepping down onto the runway (see advance): keep going, space does nothing in the air
+            if (memo.runTicks++ >= (memo.slip ? ICE_RUN : MAX_RUN)) {
+                memo.fail("never got to jump");
+                return Keys.release(yaw);
+            }
+            return Keys.run(yaw, false);
+        }
         if (variant.hop()) {
             if (Double.isNaN(memo.runFloorY) && now.onGround) {
                 memo.runFloorY = now.y;
@@ -447,6 +469,7 @@ public final class JumpPolicy {
             }
         }
         memo.peakY = now.y; // from the floor, so a run off counts its whole drop
+        memo.jumped |= jump;
         return Keys.run(yaw, jump);
     }
 

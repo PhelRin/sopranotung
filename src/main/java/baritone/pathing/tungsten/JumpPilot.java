@@ -67,6 +67,9 @@ public final class JumpPilot {
     private JumpPolicy.Memo memo;
     private double groundY = Double.NaN;
     private boolean flew;
+    // ticks spent treading water before a jump out of it, waiting for a start it lands from (see tick)
+    private int waterHeld;
+    static final int WATER_HOLD = 60;
     // done backing up for a run up (or never had one), running at it now
     private boolean ranUp;
     private double backX = Double.NaN, backZ = Double.NaN;
@@ -216,7 +219,7 @@ public final class JumpPilot {
             if (!flew) {
                 groundY = live.y;
             }
-        } else if (!flew && !overTakeoff(live)) {
+        } else if (!flew && !overTakeoff(live) && !steppingDown(live)) {
             // off the ground and not over the floor it left: a hop along the runway (head hitter, ice) isn't the jump yet
             flew = true;
         }
@@ -270,6 +273,23 @@ public final class JumpPilot {
         if (!flew) {
             return fromTheGround(live, -1);
         }
+        if (memo == null && waterHeld >= 0 && (live.copy().waterNow() || waterUnder(live) && live.vy > -0.3)) {
+            // (and still treading: the top of the bob lifts us just out of the water for a tick or two, that's not the jump)
+            if (waterHeld >= WATER_HOLD) {
+                // a whole bob or three and it never lands from here: this one isn't on from this water, the planner can find
+                // another way (the course's own, up through the next block)
+                return new Decision(Status.FAILED, null, "can't get there out of this water");
+            }
+            // a jump out of the water we've come into: the planner worked it out from the middle of the cell, still, and we
+            // came in moving and high or low. the rule swims out the way it would from there and can come up well short
+            // (Lab 25, out of 1765 163 996 for the block at 1770: 3 of 5 across). see that it lands from here first, and
+            // tread water in the cell until it does: the bob settles us where the planner had us
+            if (JumpPolicy.bestFrom(live.copy(), land, live.y) == null) {
+                waterHeld++;
+                return Decision.press(new PlayerSim.Controls(0, 0, true, false, Keys.yaw(land.centerX() - live.x, land.centerZ() - live.z)));
+            }
+            waterHeld = -1; // it lands from here: go, and don't ask again mid swim
+        }
         if (memo == null) {
             memo = new JumpPolicy.Memo();
             memo.phase = JumpPolicy.Phase.AIR;
@@ -305,6 +325,38 @@ public final class JumpPilot {
     }
 
     // in the air over the floor we took off from, at its height: one of the hops along a runway, and it comes down on it
+    // off the ground going down, not up (no jump in it), and over a floor a little under the one we left: walked off the
+    // sliver of a higher block we'd been put down on (a wall next to the head on it) onto the takeoff. the touchdown is the
+    // new runway, not a landing
+    private boolean steppingDown(PlayerSim live) {
+        if (Double.isNaN(groundY) || live.vy > 0 || live.y < groundY - JumpPolicy.STEP_DOWN) {
+            return false;
+        }
+        BoxList boxes = BoxList.temp();
+        for (double ox : new double[]{-0.3, 0.3}) {
+            for (double oz : new double[]{-0.3, 0.3}) {
+                int bx = Mth.floor(live.x + ox), bz = Mth.floor(live.z + oz);
+                for (int fy = Mth.floor(groundY - JumpPolicy.STEP_DOWN - 0.5); fy <= Mth.floor(groundY - 0.5); fy++) {
+                    boxes.clear();
+                    live.world().boxes(bx, fy, bz, boxes);
+                    for (int i = 0; i < boxes.size(); i++) {
+                        double top = boxes.get(i, 4);
+                        if (top <= live.y + 1.0E-3 && top > groundY - JumpPolicy.STEP_DOWN && top < groundY - 1.0E-3) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    // just over the water we're treading (the top of the bob lifts us out of it for a tick or two)
+    private static boolean waterUnder(PlayerSim live) {
+        int x = Mth.floor(live.x), z = Mth.floor(live.z), y = Mth.floor(live.y);
+        return !live.onGround && (live.world().water(x, y, z) > 0 || live.world().water(x, y - 1, z) > 0);
+    }
+
     private boolean overTakeoff(PlayerSim live) {
         if (Double.isNaN(groundY) || live.y < groundY - 1.0E-3) {
             return false;

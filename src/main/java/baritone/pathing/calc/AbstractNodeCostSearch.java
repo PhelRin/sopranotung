@@ -500,7 +500,9 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
         if (numNodes > 0 && context.routeGuide != null) {
             // a remembered way from here: as far along it as the search got, rather than as near the goal (RouteMemory)
             PathNode along = furthestAlong(context.routeGuide);
-            if (along != null) {
+            // (not if that's where we already are: a path nowhere, and next it's the stuck handling's wander off somewhere new
+            // and the trail straight back here, round and round until the jump on from here is worked out. Lab 16, minutes)
+            if (along != null && along != startNode) {
                 if (logInfo) {
                     logDebug("Going along the way we went before (" + context.routeGuide.along(along.x, along.y, along.z) + " of " + context.routeGuide.length() + ")");
                 }
