@@ -431,7 +431,9 @@ public final class RouteMemory {
         synchronized (RouteMemory.class) {
             v = JUMPS.get(jumpKey(x, y, z, tx, ty, tz));
         }
-        if (v == null || v[1] < 2) {
+        // (from the first miss: a miss on a parkour course is a fall and a trip back, one is enough to try the other way when
+        // there's one about as good. a jump that's landed plenty and missed once costs next to nothing)
+        if (v == null || v[1] < 1) {
             return 0;
         }
         if (v[0] == 0 && v[1] >= NEVER_LANDS) {

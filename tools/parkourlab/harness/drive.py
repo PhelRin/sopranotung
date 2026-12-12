@@ -51,6 +51,8 @@ def log_size():
 
 def log_since(off):
     with open(LOG, "rb") as f:
+        if os.path.getsize(LOG) < off:
+            off = 0  # the game started a new log (it does at midnight): everything in it is new
         f.seek(off)
         return f.read().decode("utf-8", "replace")
 
