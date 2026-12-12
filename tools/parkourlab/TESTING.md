@@ -14,6 +14,16 @@ Everything below was run in a real 26.3 client (the harness in `harness/`, see t
 - **No "may I collect some blocks?" on a parkour course.** Hell asked for 22 blocks after checkpoint 4.
 - **The jump trace.** When a jump goes wrong, the last 48 ticks of it (where, how fast, what was pressed) go to the game's output log, as `[jump trace]`.
 
+**Later in v20: water, and learning from a miss.**
+- **Jumps out of water stay in the normal pose.** In water the bot sprinted, which put it in the swimming pose; the jump out can't be worked out in that pose, so it was given up and the bot sank out of the bottom of the hanging block. Water blocks (25), 8 runs: 8 with no falls (before: 4 of 6, v18 1 of 4).
+- **Before jumping out of water it checks the jump lands from where it really is**, and treads water until it does. A jump that never lands from there is dropped and the course's own way taken instead.
+- **A missed jump counts against it from the first miss** (it took two), so after one fall it takes another way about as good.
+- Tried and taken out again, because more runs showed them making things worse: holding a caught ladder against the sideways slide (up to 44 falls a run on Ladder tops), braking in the grip itself, and waiting for jumps still being worked out instead of wandering (Neos took 96 s).
+
+**Where it stands (in game, a fresh copy of your routes each go):** the whole Lab once, 2 falls in all (one in Triple neos, one in the CubeCraft section). Ladder tops 5 of 6 runs clean, Combo 3 of 4, the finale clean in the course run and in 2 of 3 on its own (the other had 5 falls). The first run of a section is the one most likely to fall: after a miss the bot avoids that jump, and your game keeps what it learns.
+
+The recorded levels can't all be done without falls. Desert's next jump, off a log post past a taller post, is one you made with a hop on the post first and then cleared the tall post by about 1/100 of a block (the bot's physics replays your recording to the thousandth). That's beyond what the bot's aim can do reliably. Hell's and Chess (harder)'s sticking points haven't been looked into this way yet.
+
 **How v20 did, in game:**
 
 | | v18 | v20 |
