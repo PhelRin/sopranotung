@@ -299,20 +299,8 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         }
         if (gripTicks > 0) {
             // holding on to the ladder we caught (see DONE): until it's stopped us, a few ticks at most
-            net.minecraft.world.phys.Vec3 gv = player.getDeltaMovement();
-            if (player.onClimbable() && (gv.y < -0.01 || gv.horizontalDistance() > 0.04) && gripTicks++ < 10) {
-                // and still going sideways: nothing on a ladder slows that but the air, and the speed we caught it with carried
-                // us on out of the side of the column and down (Lab 17 and the finale's ladders). push back against it
-                double wx = land.centerX() - gv.x * 10 - player.getX(), wz = land.centerZ() - gv.z * 10 - player.getZ();
-                if (wx * wx + wz * wz > 0.01) {
-                    state.setTarget(new MovementState.MovementTarget(new Rotation(Keys.yaw(wx, wz), ctx.playerRotations().getPitch()), false));
-                    state.setInput(Input.MOVE_FORWARD, true);
-                }
-                // (sneak cuts the push to a third: while it's the slide sideways that's taking us off, push at full strength and
-                // let the ladder's own grip slow the fall. not on the last ladder of a column though, a lone one is gone out of
-                // the bottom in a tick or two without it: Lab 23's)
-                boolean more = MovementHelper.isClimbable(BlockStateInterface.get(ctx, ctx.playerFeet().below()).getBlock());
-                return more && gv.horizontalDistance() > 0.04 ? state : state.setInput(Input.SNEAK, true);
+            if (player.onClimbable() && player.getDeltaMovement().y < -0.01 && gripTicks++ < 5) {
+                return state.setInput(Input.SNEAK, true);
             }
             RouteMemory.jumped(src, dest, true);
             return state.setStatus(MovementStatus.SUCCESS);
@@ -359,7 +347,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
                     System.out.println("[jump done] " + src + " -> " + dest + " grab " + land.grab() + " climbing " + player.onClimbable()
                             + " v " + player.getDeltaMovement() + " at " + player.position());
                 }
-                if (land.grab() && player.onClimbable() && (player.getDeltaMovement().y < -0.05 || player.getDeltaMovement().horizontalDistance() > 0.04)) {
+                if (land.grab() && player.onClimbable() && player.getDeltaMovement().y < -0.05) {
                     // caught the ladder still coming down fast: the ladder only slows a fall, and a one block ladder is gone
                     // out of the bottom of in a tick or two (Hell's, over the lava: three falls in a row there). sneak holds us
                     // on it, then the next movement climbs

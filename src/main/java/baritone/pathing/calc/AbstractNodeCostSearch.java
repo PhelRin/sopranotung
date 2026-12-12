@@ -551,10 +551,7 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
                 }
             }
         }
-        // (wandering off is for when nothing is coming: with jumps round here still being worked out, the way on may be one
-        // of them, and the wander and the trail back took minutes on Lab 16. a few goes of waiting first)
-        if (partialFloorY != Integer.MIN_VALUE && stuckHereBefore && numNodes > 0
-                && (!baritone.pathing.movement.movements.PendingTables.waiting() || timesStuck >= STUCK_TIMES_TO_GO_LOWER)) {
+        if (partialFloorY != Integer.MIN_VALUE && stuckHereBefore && numNodes > 0) {
             PathNode somewhereNew = explore();
             if (somewhereNew != null) {
                 if (logInfo) {
