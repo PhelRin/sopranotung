@@ -65,6 +65,8 @@ public final class RouteMemory {
     static final int FAR_ENOUGH = 5;
     // how many times a guide is given from the same spot, for one goal
     static final int GUIDE_TRIES = 3;
+    // SOPRANO_GUIDE_LOG: which remembered ways were looked at for a guide, into the log
+    private static final boolean GUIDE_LOG = System.getenv("SOPRANO_GUIDE_LOG") != null;
     private static final Long2IntOpenHashMap ASKED_FROM = new Long2IntOpenHashMap();
 
     // somewhere new to go: every spot gets its tries again
@@ -717,6 +719,13 @@ public final class RouteMemory {
                 end++;
             }
             boolean reaches = end >= 0;
+            if (GUIDE_LOG) {
+                System.out.println("[guide] from " + start + " to " + goal + (learnedOnly ? " (learned only)" : "") + ": trail " + TRAILS.indexOf(t)
+                        + (t.learned ? " learned" : "") + " of " + cells.size() + ", at " + s + ", " + (reaches ? "gets there at " + end : "stops short")
+                        + (t == live.current ? ", the one being laid down" : "")
+                        + (!reaches && dist2(cells.getLong(cells.size() - 1), start) < FAR_ENOUGH * FAR_ENOUGH ? ", ends round the corner" : "")
+                        + (throughDeadEnd(cells, s, reaches ? end : cells.size() - 1) ? ", through a dead end" : ""));
+            }
             if (!reaches) {
                 // one that stops short is only any use if it went further than here: not the one being laid down now (it
                 // ends where we are), and not one that ends round the corner
@@ -754,6 +763,11 @@ public final class RouteMemory {
                 bestEnd = end;
                 bestReaches = reaches;
             }
+        }
+        if (GUIDE_LOG) {
+            System.out.println("[guide]   picked " + (bestCells == null ? "none" : "one of " + bestCells.size() + " from " + bestS + " to " + bestEnd
+                    + (bestReaches ? " (gets there)" : " (stops short)")) + (joinedBest != null ? ", joined on to the goal: " + joinedBest.length + " cells" : "")
+                    + ", asked from here " + asked + " times");
         }
         if (bestCells == null) {
             return null;
