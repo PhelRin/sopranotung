@@ -499,6 +499,8 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
         return lowest == Integer.MAX_VALUE ? Integer.MIN_VALUE : lowest;
     }
 
+    private static final boolean WAIT_LOG = System.getenv("SOPRANO_NEO_LOG") != null;
+
     protected Optional<IPath> bestSoFar(boolean logInfo, int numNodes) {
         if (startNode == null) {
             return Optional.empty();
@@ -535,6 +537,12 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
         boolean justAsked = numNodes > 0 && baritone.pathing.movement.movements.PendingTables.misses() != missesAtStart
                 && baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) < ASKED_WAIT_MS;
         boolean waitOnTheWay = (waitHere || justAsked) && context.routeGuide != null && context.routeGuide.alongNear(startX, startY, startZ) >= 0;
+        if (WAIT_LOG) {
+            System.out.println("[wait] from " + startX + " " + startY + " " + startZ + ": nodes " + numNodes + " stuck for "
+                    + baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) + " ms, pending near " + waitHere + ", just asked " + justAsked
+                    + " (misses " + missesAtStart + " -> " + baritone.pathing.movement.movements.PendingTables.misses() + "), guide "
+                    + (context.routeGuide == null ? "none" : "along " + context.routeGuide.alongNear(startX, startY, startZ)) + ", waiting " + waitOnTheWay);
+        }
         double bestDist = 0;
         for (int i = 0; i < COEFFICIENTS.length; i++) {
             if (bestSoFar[i] == null) {
