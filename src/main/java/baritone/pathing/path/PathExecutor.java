@@ -302,7 +302,9 @@ public class PathExecutor implements IPathExecutor, Helper {
                     movement.getClass().getSimpleName(), p.x, p.y, p.z, v.x, v.y, v.z, ctx.player().onGround() ? " ground" : "",
                     ctx.player().onClimbable() ? " climbable" : "", ctx.player().horizontalCollision ? " hit" : "",
                     java.util.Arrays.stream(Input.values()).filter(in -> behavior.baritone.getInputOverrideHandler().isInputForcedDown(in))
-                            .map(Enum::name).collect(java.util.stream.Collectors.joining(",")));
+                            .map(Enum::name).collect(java.util.stream.Collectors.joining(",")))
+                    + " moved by yaw " + ((baritone.behavior.LookBehavior) behavior.baritone.getLookBehavior()).lastMoveYaw()
+                    + " " + ((baritone.behavior.LookBehavior) behavior.baritone.getLookBehavior()).lookTrace();
         }
         if (!movement.getValidPositions().contains(whereAmI)) {
             // (the nearest one back first: a jump's valid positions are a box round its whole flight, and a ladder climbed

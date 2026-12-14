@@ -172,7 +172,10 @@ public final class NeoSearches {
         if (!roomFor(src, land, kind)) {
             // the queue's full of jobs nearer the player than this one: not now (no copy of the blocks for it, no place in
             // the queue to be thrown out of a moment later). whoever asks again when it's nearer gets it queued
-            return null;
+            // ("not yet", not "no": a no is kept by whoever asked (TungstenJumps' pairs) and never asked again, and with
+            // the queue full of ledge chains that was the jump off the pad we stood on, Lab 16. nobody's told to wait for
+            // it either, PendingTables hears nothing)
+            return WAIT;
         }
         if (RESULTS.putIfAbsent(key, PENDING) == null) {
             PendingTables.missed(key, () -> RESULTS.get(key) != PENDING);
