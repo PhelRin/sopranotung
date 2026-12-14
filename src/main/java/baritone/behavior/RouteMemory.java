@@ -798,7 +798,8 @@ public final class RouteMemory {
     }
 
     // how many more trails a guide that stops short may go on along
-    static final int JOINS = 2;
+    // (three: Chess (harder) is four recordings end to end, the start, the tower, the long one and the finish)
+    static final int JOINS = 3;
 
     // way (from where we are) on along trails that cross it, as far as the goal: the shortest, or null. a trail crossing
     // it is one with a cell next to one of its own (a block either way, one up or down), after which it goes on

@@ -569,7 +569,12 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
         // ahead from the end of a path leads back along it, and got spliced into early: off the pad before the one the
         // path was going to, back to the start of the section, the searches round the far end waiting behind the ones
         // round wherever we'd wandered to. Lab 16, a minute and a half of hopping between the same three pads)
-        if (partialFloorY != Integer.MIN_VALUE && stuckHereBefore && numNodes > 0 && !waitHere) {
+        // (and never for the path after this one, planned ahead from where this one ends: a wander from there starts back
+        // along the path we're on, the executor splices into it early because it passes right where we stand, and we
+        // turn round in the middle of the way forward. Chess (harder): the whole of the first recording found, and
+        // the bot back at the start because nothing was known yet past its last block. when we get there and there's
+        // still nothing, the search from there is the one that wanders)
+        if (partialFloorY != Integer.MIN_VALUE && stuckHereBefore && numNodes > 0 && !waitHere && !planningAhead) {
             PathNode somewhereNew = explore();
             if (somewhereNew != null) {
                 if (logInfo) {
