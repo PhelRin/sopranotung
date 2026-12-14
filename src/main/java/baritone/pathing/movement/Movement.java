@@ -217,10 +217,16 @@ public abstract class Movement implements IMovement, MovementHelper {
         }
 
         // If the movement target has to force the new rotations, or we aren't using silent move, then force the rotations
-        currentState.getTarget().getRotation().ifPresent(rotation ->
+        currentState.getTarget().getRotation().ifPresent(rotation -> {
+            if (currentState.getTarget().isExact() && Baritone.settings().exactAimInJumps.value
+                    && baritone.getLookBehavior() instanceof baritone.behavior.LookBehavior look) {
+                look.updateTargetExact(rotation);
+            } else {
                 baritone.getLookBehavior().updateTarget(
                         rotation,
-                        currentState.getTarget().hasToForceRotations()));
+                        currentState.getTarget().hasToForceRotations());
+            }
+        });
         baritone.getInputOverrideHandler().clearAllKeys();
         currentState.getInputStates().forEach((input, forced) -> {
             baritone.getInputOverrideHandler().setInputForceState(input, forced);

@@ -153,6 +153,11 @@ public class PathExecutor implements IPathExecutor, Helper {
         this.pathPosition = 0;
     }
 
+    // (SOPRANO_NEO_LOG: a line in the log every time the path is rewound to an earlier movement)
+    private static final boolean BACK_LOG = System.getenv("SOPRANO_NEO_LOG") != null;
+    private final String[] backLog = new String[30];
+    private int backAt;
+
     /**
      * Tick this executor
      *
@@ -291,10 +296,30 @@ public class PathExecutor implements IPathExecutor, Helper {
         }
         Movement movement = (Movement) path.movements().get(pathPosition);
         BetterBlockPos whereAmI = ctx.playerFeet();
+        if (BACK_LOG) {
+            net.minecraft.world.phys.Vec3 p = ctx.player().position(), v = ctx.player().getDeltaMovement();
+            backLog[backAt++ % backLog.length] = String.format(java.util.Locale.ROOT, "%d %s (%.3f %.3f %.3f) v(%.3f %.3f %.3f)%s%s%s keys %s", pathPosition,
+                    movement.getClass().getSimpleName(), p.x, p.y, p.z, v.x, v.y, v.z, ctx.player().onGround() ? " ground" : "",
+                    ctx.player().onClimbable() ? " climbable" : "", ctx.player().horizontalCollision ? " hit" : "",
+                    java.util.Arrays.stream(Input.values()).filter(in -> behavior.baritone.getInputOverrideHandler().isInputForcedDown(in))
+                            .map(Enum::name).collect(java.util.stream.Collectors.joining(",")))
+                    + " moved by yaw " + ((baritone.behavior.LookBehavior) behavior.baritone.getLookBehavior()).lastMoveYaw()
+                    + " " + ((baritone.behavior.LookBehavior) behavior.baritone.getLookBehavior()).lookTrace();
+        }
         if (!movement.getValidPositions().contains(whereAmI)) {
-            for (int i = 0; i < pathPosition && i < path.length(); i++) {//this happens for example when you lag out and get teleported back a couple blocks
+            // (the nearest one back first: a jump's valid positions are a box round its whole flight, and a ladder climbed
+            // after it is inside that box. slipping a cell down the ladder went back to the jump four movements ago, and
+            // every one since was played again, when the climb just before was right there: Lab 18's vine, six times round)
+            for (int i = Math.min(pathPosition, path.length()) - 1; i >= 0; i--) {//this happens for example when you lag out and get teleported back a couple blocks
                 if (((Movement) path.movements().get(i)).getValidPositions().contains(whereAmI)) {
                     int previousPos = pathPosition;
+                    if (BACK_LOG) {
+                        System.out.println("[executor] back to movement " + i + " (" + path.movements().get(i) + ") from " + previousPos + " (" + movement
+                                + "): feet " + whereAmI + " at " + ctx.player().position());
+                        for (int k = Math.max(0, backAt - backLog.length); k < backAt; k++) {
+                            System.out.println("[executor]   " + backLog[k % backLog.length]);
+                        }
+                    }
                     pathPosition = i;
                     for (int j = pathPosition; j <= previousPos; j++) {
                         path.movements().get(j).reset();
@@ -485,6 +510,9 @@ public class PathExecutor implements IPathExecutor, Helper {
                 // this is why we cache cost at the beginning, and don't recalculate for this comparison every tick
                 logDebug("This movement has taken too long (" + ticksOnCurrent + " ticks, expected " + currentMovementOriginalCostEstimate + ", "
                         + movement.getClass().getSimpleName() + " " + movement.getSrc() + " -> " + movement.getDest() + "). Cancelling.");
+                if (movement instanceof MovementTungsten slow) {
+                    slow.traceOut("taken too long"); // (its last ticks into the log, like any other jump that went wrong)
+                }
                 rememberFailure(movement, true);
                 cancel();
                 return true;
@@ -1728,6 +1756,9 @@ public class PathExecutor implements IPathExecutor, Helper {
             ret.currentMovementOriginalCostEstimate = currentMovementOriginalCostEstimate;
             ret.costEstimateIndex = costEstimateIndex;
             ret.ticksOnCurrent = ticksOnCurrent;
+            // this tick's sprint answer too: onTick has already run on us, and the player's tick asks the new executor. without
+            // it the tick a path is spliced walks instead of sprinting, three hundredths of a block a searched jump can't spare
+            ret.sprintNextTick = sprintNextTick;
             if (pathPosition < highWater.high()) {
                 // the new path keeps our index but not necessarily what came after it, the old high might be another movement now
                 highWater.forget();
@@ -1807,6 +1838,7 @@ public class PathExecutor implements IPathExecutor, Helper {
                 ret.costEstimateIndex = costEstimateIndex - cutoffAmt;
             }
             ret.ticksOnCurrent = ticksOnCurrent;
+            ret.sprintNextTick = sprintNextTick; // (see trySplice)
             highWater.shift(cutoffAmt);
             ret.highWater = highWater;
             ret.timer = timer;

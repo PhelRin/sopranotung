@@ -640,6 +640,46 @@ public final class Ledges {
                 }
             }
             boolean found = false;
+            if (b != null && b.floor().h - a.floor().h > 0.6 && b.floor().h - a.floor().h <= MAX_UP) {
+                // a ledge right above the end of this one (a ladder's top round the corner of the pillar from another's):
+                // a hop up from standing next to it. the takeoffs below all start 0.45 or more away
+                List<int[]> near = new ArrayList<>();
+                for (int c : a.cells()) {
+                    double d = hyp(ga.x(c) - t[0], ga.z(c) - t[1]);
+                    if (ga.room[c] >= 1 && d < 0.45) {
+                        near.add(new int[]{c, (int) Math.round(d * 1000)});
+                    }
+                }
+                near.sort((p, q) -> Integer.compare(p[1], q[1]));
+                for (int n = 0; n < near.size() && n < 12 && !found; n += 3) {
+                    double px = ga.x(near.get(n)[0]), pz = ga.z(near.get(n)[0]), pd = Math.max(1.0E-6, hyp(t[0] - px, t[1] - pz));
+                    double ux = (t[0] - px) / pd, uz = (t[1] - pz) / pd;
+                    PlayerSim sim = rest(world, px, a.floor().h, pz);
+                    Run run = new Run();
+                    Ledge[] ended = new Ledge[1];
+                    boolean ok = jump(sim, place, a, px, pz, ux, uz, t[0], t[1], Double.NaN, Double.NaN, HOP, b, land, landFloor, false, run, ended);
+                    // (and from a little off the spot along the ledge either way, where there's ledge: the walk there never
+                    // stops exactly on it)
+                    for (double[] off : new double[][]{{0.05, 0}, {-0.05, 0}, {0, 0.05}, {0, -0.05}}) {
+                        if (!ok) {
+                            break;
+                        }
+                        double qx = px + off[0], qz = pz + off[1];
+                        if (nearest(a, qx, qz) > 0.03) {
+                            continue;
+                        }
+                        ok = jump(rest(world, qx, a.floor().h, qz), place, a, qx, qz, ux, uz, t[0], t[1], Double.NaN, Double.NaN, HOP, b, land, landFloor,
+                                false, new Run(), new Ledge[1]);
+                    }
+                    if (DEBUG) {
+                        System.out.printf("[ledges]       %.2f %.2f -> %.2f %.2f (hop up): %s%n", px, pz, t[0], t[1], ok ? "ok" : why);
+                    }
+                    if (ok) {
+                        out.add(new Edge(a, ended[0], px, pz, px, pz, t[0], t[1], Double.NaN, Double.NaN, HOP, false, run.keys.size(), sim.x, sim.z));
+                        found = true;
+                    }
+                }
+            }
             if (DEBUG) {
                 StringBuilder sb = new StringBuilder(String.format("[ledges]       target %.2f %.2f takeoffs:", t[0], t[1]));
                 for (int p : takeoffs) {
@@ -648,6 +688,9 @@ public final class Ledges {
                 System.out.println(sb);
             }
             for (int p : takeoffs) {
+                if (found) {
+                    break; // (the hop up did it)
+                }
                 double px = ga.x(p), pz = ga.z(p), pd = hyp(t[0] - px, t[1] - pz);
                 // straight at it, or (something in the way) by way of a point off to one side halfway: round a post
                 List<double[]> vias = new ArrayList<>();
@@ -913,11 +956,24 @@ public final class Ledges {
 
     // with a via (vx, vz not NaN): the run and the first of the flight aimed at it, round whatever's between the takeoff and
     // the target, and only then at the target
+    static final int STEP = -1, HOP = -2;
+    // a hop's steering: W (a walk, no sprint) at where the target is from where the speed we have is taking us, nothing
+    // once that's on it. a hop up round the corner of a pillar onto a ladder's top is a fifth of a block of floor, and W
+    // held at it all the way goes over the far side
+    static final double HOP_COAST = 4, HOP_ON = 0.03;
+
+    private static PlayerSim.Controls hopKeys(PlayerSim sim, double tx, double tz, boolean jump) {
+        double ex = tx - sim.x - HOP_COAST * sim.vx, ez = tz - sim.z - HOP_COAST * sim.vz;
+        boolean push = hyp(ex, ez) > HOP_ON;
+        return new PlayerSim.Controls(push ? 1 : 0, 0, jump, false, push ? Keys.yaw(ex, ez) : Keys.yaw(tx - sim.x, tz - sim.z));
+    }
+
     private static boolean jump(PlayerSim sim, Place place, Ledge a, double px, double pz, double ux, double uz, double tx, double tz,
                                 double vx, double vz, int viaTicks, Ledge b, Landing land, double landFloor, boolean sprint, Run run, Ledge[] ended) {
         boolean pastVia = Double.isNaN(vx);
         // viaTicks -1: a step, walked onto the next ledge with no jump
-        boolean step = viaTicks < 0;
+        // viaTicks -2: a hop up from standing right under the next ledge, steered to stop over the target (hopKeys)
+        boolean step = viaTicks == STEP, hop = viaTicks == HOP;
         int offGround = 0;
         float lane = Keys.yaw(ux, uz);
         boolean jumped = false;
@@ -934,7 +990,9 @@ public final class Ledges {
                 boolean edge = !place.footedNear(sim.y, sim.x + sim.vx * 1.1, sim.z + sim.vz * 1.1);
                 // (only off the ground: a tick of dropping down a stair's step on the way is no time to press it)
                 boolean press = sim.onGround && (ahead >= -0.03 || edge);
-                c = new PlayerSim.Controls(1, 0, press, sprint, lane);
+                c = hop ? hopKeys(sim, tx, tz, true) : new PlayerSim.Controls(1, 0, press, sprint, lane);
+            } else if (hop) {
+                c = hopKeys(sim, tx, tz, false);
             } else {
                 if (!pastVia) {
                     // aimed at the via for the first viaTicks in the air (0: until it's reached), then at the target

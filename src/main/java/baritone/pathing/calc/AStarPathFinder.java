@@ -51,6 +51,10 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
 
     // this many cells along a remembered way (RouteMemory), the search has a part path worth stopping for
     static final int ROUTE_PROGRESS = 12;
+    // SOPRANO_ASTAR_NODE=x,y,z: every move A* gets out of that node, into the log
+    private static final int[] NODE_LOG = System.getenv("SOPRANO_ASTAR_NODE") == null ? null
+            : java.util.Arrays.stream(System.getenv("SOPRANO_ASTAR_NODE").split(",")).mapToInt(Integer::parseInt).toArray();
+
     // what landing on a block the remembered trail never stood on costs (CalculationContext.trailFloors): five seconds
     static final double OFF_TRAIL_FLOOR = 100;
 
@@ -178,6 +182,11 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                 moves.apply(calcContext, currentNode.x, currentNode.y, currentNode.z, res);
                 numMovementsConsidered++;
                 double actionCost = res.cost;
+                if (NODE_LOG != null && currentNode.x == NODE_LOG[0] && currentNode.y == NODE_LOG[1] && currentNode.z == NODE_LOG[2]
+                        && (actionCost < ActionCosts.COST_INF || moves.name().contains("NEO"))) {
+                    System.out.println("[astar] " + moves + " from " + currentNode.x + " " + currentNode.y + " " + currentNode.z + ": "
+                            + (actionCost >= ActionCosts.COST_INF ? "no" : "to " + res.x + " " + res.y + " " + res.z + " cost " + actionCost));
+                }
                 if (actionCost >= ActionCosts.COST_INF) {
                     continue;
                 }
@@ -221,7 +230,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                     continue; // down on the floor a parkour level resets you from (Settings.avoidBelowY, FallFloor)
                 }
                 boolean offFloor = trailFloors != null && baritone.pathing.tungsten.TungstenJumps.offTrailFloor(calcContext, res.x, res.y, res.z);
-                if (offFloor && (guide == null || guide.along(res.x, res.y, res.z) < 0)) {
+                if (offFloor && baritone.pathing.tungsten.TungstenJumps.alongTheWay(calcContext, guide, res.x, res.y, res.z) < 0) {
                     if (++offFloorSkips <= 6 && System.getenv("SOPRANO_FLOOR_LOG") != null) {
                         System.out.println("[floors] off: " + res.x + " " + res.y + " " + res.z + " on " + calcContext.get(res.x, res.y - 1, res.z).getBlock() + " in " + calcContext.get(res.x, res.y, res.z).getBlock() + " from " + currentNode.x + " " + currentNode.y + " " + currentNode.z + " " + moves);
                     }

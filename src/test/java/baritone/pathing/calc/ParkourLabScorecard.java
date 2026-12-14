@@ -246,6 +246,10 @@ public class ParkourLabScorecard {
 
     // fly every jump the pilot can (Tungsten jumps and straight parkour) one after another. anything else (walking, neos,
     // momentum jumps, ladders: other movements with their own executors) is skipped by standing the player on its dest
+    // SCORECARD_EXACT=1: flown with the aim as asked (exactAimInJumps), the way the game flies it by default now. every run
+    // is the same then, so one is enough to look at
+    private static final boolean EXACT = System.getenv("SCORECARD_EXACT") != null;
+
     private static String fly(VineLogPathTest.MapWorld w, VineLogPathTest.Result r) {
         if (!r.found || !r.inGoal) {
             return "-";
@@ -315,7 +319,11 @@ public class ParkourLabScorecard {
                         if (Math.abs(jitter) < 0.1) {
                             jitter *= 4;
                         }
-                        yaw += Math.round(Mth.wrapDegrees(k.moveYaw() + (float) (jitter * 2.0) - yaw) / 0.15F) * 0.15F;
+                        if (EXACT) {
+                            yaw = k.moveYaw(); // Settings.exactAimInJumps: the aim asked for is the aim
+                        } else {
+                            yaw += Math.round(Mth.wrapDegrees(k.moveYaw() + (float) (jitter * 2.0) - yaw) / 0.15F) * 0.15F;
+                        }
                         if (!Keys.step(real, new PlayerSim.Controls(k.forward(), k.left(), k.jump(), k.sprint(), yaw, yaw))) {
                             why = src + " -> " + dest + ": sim stopped (" + real.failure() + ")";
                             break;

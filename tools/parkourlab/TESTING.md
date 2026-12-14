@@ -1,10 +1,64 @@
-# Parkour Lab v8 (bot v20)
+# Parkour Lab v8 (bot v21)
 
 A test course for Soprano's parkour: 26 sections, each aimed at one kind of jump, ending in a finale that strings a bit of every section together. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
 
 The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs east (+x) for about 890 blocks. Gold pads are checkpoints. Fall below y 140, or into lava, and you're put back on your last one.
 
-## What's new in bot v20 (same course, v8)
+## What's new in bot v21 (same course, v8)
+
+**The whole Lab, first try, no falls.** From a fresh copy of your routes, every section from its checkpoint: no falls in any of the runs (the numbers are in the table below; v20 on the same day, same routes: 7, 9 and 14 falls in three runs). As one `#goto` from the start to the last gold pad: no falls either. Eight of the nine recorded levels are done first try with no falls (Desert is new: no version got past its checkpoint 3 of 8 before); Dam gets to checkpoint 6 of 10 without falling and stops there.
+
+What changed:
+
+- **The game now does exactly what the bot worked out.** New setting `exactAimInJumps` (on). While a Tungsten jump is flown its aim goes on as asked: no `randomLooking113` wobble (a degree either way, every tick) and no rounding to mouse steps. Two more things the game did that the bot's physics didn't know about are held off for the length of the jump: letting go of forward and pressing it again inside vanilla's double tap window started a sprint nobody asked for, and whether a brush against a wall keeps the sprint was judged by where the free look camera pointed, so the same jump worked or didn't depending on which way you were looking. With all three, 178 of a run's 179 jumps were on the planned positions to the ten thousandth of a block (the other, out of water, to 6 thousandths). Turn it off on a server that looks for an aim too exact to be a mouse; the jump trace has the old wobble's effect in its OFF column.
+- **Every in-game fall could then be replayed offline**, tick for tick, and fixed one by one:
+  - A ladder caught with sideways speed was called done on the first tick in its cell and slid out the side (Combo, the finale). Done now means the slide ends inside the cell.
+  - A jump handed over while the last one was still coming down took the touchdown for "came down off the landing" (three a run).
+  - Out of water: the planner tried the jump from spots the real bob never reaches. It treads to the same two spots now, in the plan and in the game (Water blocks: was 0 of 12 offline and a fall most runs, now 12 of 12).
+  - A running neo is fitted to where the bot really stands when it goes, instead of where the table said it would be (Triple neos fell twice a run).
+  - A walk off onto slime that the planner hadn't drawn was called a fall half way down.
+- **Neo chains (16) took 100 to 160 s, now about 38.** Three things: every background jump search gets a quick look (a third of a second) before any gets its whole budget, so the jump the path is waiting on no longer sits behind eight that come to nothing; the bot waits where a jump is being worked out instead of wandering off and back; and a block the server sends again unchanged no longer throws away everything worked out about that chunk.
+- **Levels.** A searched jump is started from where its own plan starts (Chess (hard) stood on the stair before the diorite walls for good). The guide can join four recordings end to end, and a wander is never planned ahead from the end of a path (Chess (harder) turned round at its third block). The bot holds on to a ladder while it waits for the next jump (Dam's first ladder was gone from under it in two seconds), and a jump the bot searches for on the spot may not go by way of a block that puts you back.
+- **A tick of sprint was lost whenever a new path arrived mid jump.** The path executor is swapped for a new one when the path planned ahead is spliced on (or a long path is cut), after the old one has already said "sprint" for the tick, and the game then asked the new one, which said no. One tick of walking instead of sprinting is 0.03 of a block, and a searched jump on Chess (harder) came up exactly that short. This one is in upstream Baritone too (`PathExecutor.trySplice`), it just never mattered there.
+- **Desert, start to finish.** Five things it needed, none of them Desert's alone:
+  - *A hop on the spot before a long jump off a single block*, the way you do the log after stop 3: the first jump with W alone (sprint only once it's in the air) comes down on the far end of the same block already moving, and the jump from there goes a block further than any from standing on it. The hop chain tries it from a few spots on the block and aimed wider to either side, so the post next to the landing is flown round.
+  - *A run from a chosen spot at the back of the block*: where the run starts decides where it leaves the block (off its corner, a little nearer) and the line it flies.
+  - *Space held in the air at a ladder.* The tick the feet come into a ladder's cell with space down is already a climb; without it that tick slides, and under a ladder one block long there is nothing to slide on to (the ladder after stop 4).
+  - *A steered hop up onto a ledge right above*, in the ledge chains: from the top of one ladder round the corner of the pillar onto the top of the next (a fifth of a block of floor), then the step onto the slab. W is held at where the target is from where the speed is taking us and let go once that is on it. Ledge chains may now end next door when that is up (a step too high for an ascend), and a landing on a bottom slab is matched to the trail (the trail has the slab's own cell, the grid the one over it).
+  - *Waiting where the way goes on.* The bot left the ladder's top a second before the chain up from it was worked out, because the guide's first cell was the slab above and not the ladder top it stood on.
+- **Ledge chains were all being thrown away with exact aim on.** A chain was tried from 0.03 off its start, twice what the pilot allows itself before it goes, and three jumps on along a rim that never landed. Half that now (the offline `LedgesTest` caught it).
+- **A vine that has grown sideways** no longer sends the climb off the top the wrong way (Slime to ladder's vine had, in the test world).
+
+**How v21 did, in game** (a fresh copy of your routes every run, the same harness as below):
+
+| | v20 | v21 |
+|---|---|---|
+| The whole Lab, each section from its checkpoint | 725 s / 9 falls, 862 s / 14, 625 s / 7 | the final build: **402 s, 0 falls**. The six runs on the builds before it: 374 to 439 s, 0 falls in each |
+| The same with the camera turned 140 degrees away from the course | | **416 s, 0 falls** (earlier builds: 435 s and 463 s, 0 falls) |
+| The whole Lab as one `#goto` | | **289 s, 0 falls** (an earlier build: 277 s, 0 falls) |
+| Neo chains (16) | 100 to 160 s | 31 to 49 s |
+
+| Level | before (best of any version) | v21, first try |
+|---|---|---|
+| Aqua | done, 36 s | done, 40 s, 0 falls |
+| Candy | done, 24 s | done, 20 s, 0 falls |
+| Chess | done, 45 s | done, 40 s, 0 falls |
+| Hell | done, 128 s, 1 fall (v20: checkpoint 4 of 8) | done, 50 s, 0 falls |
+| Endurance | done, 422 s, 1 fall | done, 180 s, 0 falls (all 43 checkpoints) |
+| Chess (hard) | done, 101 s, 1 fall | done, 100 s, 0 falls (other goes: 48 and 126 s, 0 falls) |
+| Chess (harder) | done once, 445 s, 3 falls (v20: not past the start) | done, 76 s, 0 falls (other goes on this version: 142, 146 and 174 s, 0 falls; one on a build before the sprint fix fell once) |
+| Dam | checkpoint 6 of 10, with falls | checkpoint 6 of 10, 0 falls, then no way on (stopped at 240 s) |
+| Desert | checkpoint 3 of 8 (every version) | **done, 50 s, 0 falls** |
+
+**What's left.** Dam stops after checkpoint 6, standing on the wool pad before the fence. The way on is your `dam-ladder` recording: a four block jump onto the top of the ladder under the fence (a strip a fifth of a block wide, in the fence's own cell, which the grid has no node for), round the fence post by hanging on the ladder under it and pushing into the post, and up the next ladder. The bot's physics plays your recording of all three back to the hundredth of a block, so it can be planned; nothing in the planner puts the three together yet. It doesn't fall there, it has no way on, and when it has no way on it still gives up after its ten looks and stands.
+
+One more thing seen and not fixed: a third go at Chess (harder) in the same game (the first two done in 146 s and 174 s, no falls) spent a minute and a half at one jump it had made twice already. The plan for it was no longer in the cache and the search on the spot is not the one that had found it. No fall, it got there in the end, but slower than the first go.
+
+**Tools added** (`harness/`, paths as on the test machine): `restart.sh` (a fresh copy of the routes and a new client), `collect.sh` (whole-Lab runs, results and logs kept per run), `drive.py through A B` (one `#goto`), `CAM_YAW=140` (the camera turned away), `rp.sh` (one jump replayed offline from a jump trace's first line, `PilotReplay`), `sc.sh` (the scorecard with exact aim). `CubeDebug` (offline, on a level's blocks from a recording) can play a stretch of a recording's own keys through the bot's physics side by side with what the game did (`CUBE_KEYS`), and search one leg from an exact spot (`CUBE_LEG`). Debug output, all off unless the environment variable is set: `SOPRANO_SPRINT_LOG` (every tick's sprint decision), `SOPRANO_HOP_LOG` (hop chains), `SOPRANO_NEO_LOG` (background searches, the executor's rewinds), `SOPRANO_ASTAR_NODE=x,y,z` (every move A* gets out of one block), `SOPRANO_GUIDE_LOG` (which recording is being followed), `TUNGSTEN_SIM_DEBUG`.
+
+Not done for this version: a screen recording from your own game (upstream asks for one on a pull request that changes what the bot does in game).
+
+## What was new in bot v20 (same course, v8)
 
 Everything below was run in a real 26.3 client (the harness in `harness/`, see the end of this section), against v18 in the same world with the same learned routes, not just in the sim.
 

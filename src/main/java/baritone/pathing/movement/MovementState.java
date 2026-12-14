@@ -129,5 +129,17 @@ public class MovementState {
         public boolean hasToForceRotations() {
             return this.forceRotations;
         }
+
+        // the yaw is part of a plan worked out against the sim: put on the player exactly as asked (LookBehavior.updateTargetExact)
+        private boolean exact;
+
+        public MovementTarget exact() {
+            this.exact = true;
+            return this;
+        }
+
+        public boolean isExact() {
+            return this.exact;
+        }
     }
 }

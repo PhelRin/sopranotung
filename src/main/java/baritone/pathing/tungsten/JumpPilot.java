@@ -69,7 +69,7 @@ public final class JumpPilot {
     private boolean flew;
     // ticks spent treading water before a jump out of it, waiting for a start it lands from (see tick)
     private int waterHeld;
-    static final int WATER_HOLD = 60;
+    static final int WATER_HOLD = 2 * (JumpPolicy.TREAD_SETTLE + JumpPolicy.TREAD_SWING);
     // done backing up for a run up (or never had one), running at it now
     private boolean ranUp;
     private double backX = Double.NaN, backZ = Double.NaN;
@@ -146,6 +146,18 @@ public final class JumpPilot {
         this.plan = plan;
         this.planAt = 0;
         this.onFallback = false;
+        for (SimState s : plan.states()) {
+            lowest = Math.min(lowest, Landing.feetY(s.y));
+        }
+    }
+
+    // the lowest (feet cell) any plan this pilot has followed goes: Integer.MAX_VALUE before the first. the flight it flies
+    // isn't always the one the planner drew (from where we really stand the rule may walk off and take the slime under the
+    // gap where the planner jumped over it), and what's a fall is measured against the one being flown
+    private int lowest = Integer.MAX_VALUE;
+
+    public int lowest() {
+        return lowest;
     }
 
     // the same, steering back onto it every tick (see track): for a searched plan, which no rule can replan
@@ -219,6 +231,16 @@ public final class JumpPilot {
             if (!flew) {
                 groundY = live.y;
             }
+        } else if (!flew && Double.isNaN(groundY) && plan == null) {
+            // handed the player still in the air, on the way down onto the block this jump goes from (the movement before
+            // counts itself done once the feet are in the cell): that's the last jump's flight, not this one's. called this
+            // one's, the touchdown on the takeoff read as "came down off the landing" and the whole path was thrown away
+            // (three times a go round the Lab). wait for the touchdown
+            PlayerSim.Controls wait = arriving(live);
+            if (wait != null) {
+                return Decision.press(wait);
+            }
+            flew = true;
         } else if (!flew && !overTakeoff(live) && !steppingDown(live)) {
             // off the ground and not over the floor it left: a hop along the runway (head hitter, ice) isn't the jump yet
             flew = true;
@@ -285,8 +307,11 @@ public final class JumpPilot {
             // (Lab 25, out of 1765 163 996 for the block at 1770: 3 of 5 across). see that it lands from here first, and
             // tread water in the cell until it does: the bob settles us where the planner had us
             if (JumpPolicy.bestFrom(live.copy(), land, live.y) == null) {
+                // (at the spots the planner tried it from, the middle first and then leaning at the landing: the bob alone
+                // leaves us wherever we came in, a corner of the cell as often as not, and from there it never does land)
+                double[] spot = JumpPolicy.treadSpot(waterHeld < WATER_HOLD / 2 ? 0 : 1, startX, startZ, land);
                 waterHeld++;
-                return Decision.press(new PlayerSim.Controls(0, 0, true, false, Keys.yaw(land.centerX() - live.x, land.centerZ() - live.z)));
+                return Decision.press(JumpPolicy.tread(live, spot[0], spot[1], land));
             }
             waterHeld = -1; // it lands from here: go, and don't ask again mid swim
         }
@@ -323,6 +348,33 @@ public final class JumpPilot {
                 return Decision.press(keys);
         }
     }
+
+    // the keys that bring a player in the air down near the takeoff spot within half a second (nothing held, or failing that
+    // W at the spot), null when neither does: then it isn't an arrival (a start in water, off a ladder, or a real fall)
+    private PlayerSim.Controls arriving(PlayerSim live) {
+        if (live.climbing || live.copy().waterNow()) {
+            return null;
+        }
+        float at = Keys.yaw(startX - live.x, startZ - live.z);
+        for (PlayerSim.Controls keys : new PlayerSim.Controls[]{Keys.release(at), Keys.push(at, false)}) {
+            PlayerSim probe = live.copy();
+            for (int t = 0; t < ARRIVE_TICKS; t++) {
+                if (!Keys.step(probe, t == 0 ? keys : Keys.release(at))) {
+                    break;
+                }
+                if (probe.onGround) {
+                    if (Math.abs(probe.x - startX) < ARRIVE_NEAR && Math.abs(probe.z - startZ) < ARRIVE_NEAR) {
+                        return keys;
+                    }
+                    break;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static final int ARRIVE_TICKS = 10;
+    private static final double ARRIVE_NEAR = 0.8;
 
     // in the air over the floor we took off from, at its height: one of the hops along a runway, and it comes down on it
     // off the ground going down, not up (no jump in it), and over a floor a little under the one we left: walked off the
@@ -424,10 +476,23 @@ public final class JumpPilot {
         return Decision.press(k);
     }
 
+    // where to stand before going: where the searched plan itself starts when there is one, else the planner's spot. the
+    // two aren't always the same place. the search stands in a world with the floors thinned, and on the high half of a
+    // stair that's the middle of the half, a quarter of a block from the middle of the cell: stood on the cell's middle
+    // the plan was off its own first state before a key was pressed, dropped, staged again, for good (Chess (hard), the
+    // stair before the diorite walls)
+    private double stageX() {
+        return fallback != null && !fallback.states().isEmpty() ? fallback.states().get(0).x : startX;
+    }
+
+    private double stageZ() {
+        return fallback != null && !fallback.states().isEmpty() ? fallback.states().get(0).z : startZ;
+    }
+
     // the rule has nothing from here: go and stand where the planner said it works from (the middle of src, still), and only
     // if it still says no there is it a STUCK
     private Decision stage(PlayerSim live) {
-        double ex = startX - live.x, ez = startZ - live.z;
+        double ex = stageX() - live.x, ez = stageZ() - live.z;
         double off = Math.sqrt(ex * ex + ez * ez);
         double speed = Math.sqrt(live.vx * live.vx + live.vz * live.vz);
         float in = Keys.yaw(ex, ez);
@@ -441,12 +506,27 @@ public final class JumpPilot {
             return Decision.press(track(live, plan, planAt++));
         }
         if (fallback != null && off <= 0.12 && speed <= STAGE_NEAR_SPEED && ++fineTicks > FINE_GIVE_UP) {
-            // been at it a while and it won't settle any closer: go from here, the steering takes up the rest
+            // been at it a while and it won't settle any closer, and steered back onto as it goes the plan doesn't land from
+            // here (asked above). going anyway was a fall as often as not (Lab 26's two hop plan: nudged into the wall beside
+            // it, the sprint gone, short). a search of our own from right here instead
             fineTicks = 0;
-            follow(fallback);
-            onFallback = true;
-            tracking = true;
-            return Decision.press(track(live, plan, planAt++));
+            if (fliesFrom(live, fallback)) {
+                // (not on the plan's states tick for tick, but flown out in the sim from right here, with the rule and the
+                // short searches picking it up where it leaves the plan, it lands: the pads between Lab 16's walls, a
+                // tenth of a block is as near the middle as the wall behind lets us stand)
+                follow(fallback);
+                onFallback = true;
+                tracking = true;
+                return Decision.press(track(live, plan, planAt++));
+            }
+            return new Decision(Status.STUCK, null, "the searched plan doesn't fly from where we can stand");
+        }
+        if (fallback == null && off <= FINE_STAGE && (off > STAGE_OFF_EXACT || speed > STAGE_STILL) && ++fineTicks <= FINE_RULE_TICKS) {
+            // the rule's jump too, when it has nothing from near the spot: the planner rolled it out from the spot itself,
+            // and a jump with nothing to spare doesn't go from a few hundredths off it (Dam's first ladder, five blocks
+            // off a single block of wool: fine from the middle, nothing from 0.07 away, and the search that took over
+            // went by way of the glass). the rule's asked again every tick on the way there (fromTheGround)
+            return Decision.press(fineStage(live));
         }
         if (fallback != null && off <= FINE_STAGE && (off > stageOff || speed > STAGE_STILL)) {
             // a searched plan wants the exact spot, and one tick of W is a fifth of a block by the time it's coasted out:
@@ -461,18 +541,21 @@ public final class JumpPilot {
         if (speed > STAGE_STILL) {
             return Decision.press(Keys.release(in)); // coast to a stop
         }
-        if (fallback != null) {
+        if (fallback != null && (tracksFrom(live, fallback) || fliesFrom(live, fallback))) {
             follow(fallback);
             onFallback = true;
             tracking = true;
             return Decision.press(track(live, plan, planAt++));
         }
-        return new Decision(Status.STUCK, null, "the rule has nothing from here");
+        return new Decision(Status.STUCK, null, fallback != null ? "the searched plan doesn't fly from its own start" : "the rule has nothing from here");
     }
 
     private static final boolean FINE_DEBUG = System.getenv("FINE_DEBUG") != null;
     private static final double STAGE_NEAR = 0.25, STAGE_NEAR_SPEED = 0.04, FINE_STAGE = 0.4;
     private static final int FINE_YAWS = 16, FINE_COAST = 10, FINE_GIVE_UP = 30;
+    // how near the planner's spot the rule's own jump is walked before it's given up on, and for how many ticks at most
+    private static final double STAGE_OFF_EXACT = 0.015;
+    private static final int FINE_RULE_TICKS = 40;
 
     private PlayerSim.Controls fineStage(PlayerSim live) {
         long lt = LagMeter.start();
@@ -486,7 +569,7 @@ public final class JumpPilot {
     private PlayerSim.Controls fineStage0(PlayerSim live) {
         lastWork += " fine-stage";
         List<PlayerSim.Controls> options = new ArrayList<>(FINE_YAWS + 1), seconds = new ArrayList<>(FINE_YAWS / 2 + 1);
-        options.add(Keys.release(Keys.yaw(startX - live.x, startZ - live.z)));
+        options.add(Keys.release(Keys.yaw(stageX() - live.x, stageZ() - live.z)));
         seconds.add(options.get(0));
         for (int i = 0; i < FINE_YAWS; i++) {
             options.add(Keys.push(i * 360F / FINE_YAWS, false));
@@ -529,7 +612,7 @@ public final class JumpPilot {
                 return Double.MAX_VALUE;
             }
         }
-        double ex = startX - sim.x, ez = startZ - sim.z;
+        double ex = stageX() - sim.x, ez = stageZ() - sim.z;
         return Math.sqrt(ex * ex + ez * ez);
     }
 
@@ -540,6 +623,58 @@ public final class JumpPilot {
             return tracksFrom0(live, p);
         } finally {
             LagMeter.stop("pilot.tracksFrom", lt);
+        }
+    }
+
+    // a pilot that's only trying a flight out in the sim (fliesFrom): it goes when it gets to the spot, no asking again
+    private boolean dry;
+    private static final int DRY_TICKS = 160;
+
+    // the whole flight tried out in the sim from this state: a pilot like this one, set off down the searched plan from right
+    // here, and everything it would do after (the steering, the rule once it's off the plan, the short searches) until it's
+    // down and done. with the aim exact (exactAimInJumps) the game does what the sim does, tick for tick, so this is the
+    // flight we'd get. tracksFrom asks for more (on the plan every tick, no wall touched before the jump) and says no to
+    // plans that land all the same: a neo off a one block pad, found in the fattened world, is off its own states from the
+    // first tick in the real one
+    private boolean fliesFrom(PlayerSim live, TungstenSearch.Plan p) {
+        if (dry) {
+            return true;
+        }
+        lastWork += " flies-from";
+        long lt = LagMeter.start();
+        try {
+            JumpPilot trial = new JumpPilot(land, startX, startZ, planned);
+            trial.dry = true;
+            trial.fallback = fallback;
+            trial.ruleRefused = true;
+            trial.groundY = groundY;
+            trial.variant = variant;
+            trial.ranUp = ranUp;
+            trial.backX = backX;
+            trial.backZ = backZ;
+            trial.fineTicks = fineTicks;
+            trial.waterHeld = waterHeld;
+            trial.follow(p);
+            trial.onFallback = true;
+            trial.tracking = true;
+            PlayerSim sim = live.copy();
+            PlayerSim.Controls k = track(sim, trial.plan, trial.planAt++);
+            for (int t = 0; t < DRY_TICKS; t++) {
+                if (!Keys.step(sim, k)) {
+                    return false;
+                }
+                Decision d = trial.tick(sim);
+                if (d.status() == Status.DONE) {
+                    return true;
+                }
+                if (d.status() != Status.PRESS || d.keys() == null) {
+                    return false;
+                }
+                k = d.keys();
+            }
+            return false;
+        } finally {
+            LagMeter.stop("pilot.fliesFrom", lt);
         }
     }
 

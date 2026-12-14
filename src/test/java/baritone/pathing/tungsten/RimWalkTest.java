@@ -2,6 +2,7 @@ package baritone.pathing.tungsten;
 
 import baritone.api.utils.BetterBlockPos;
 import baritone.pathing.sim.ArrayWorld;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import static org.junit.Assert.assertNotNull;
@@ -11,6 +12,13 @@ import static org.junit.Assert.assertTrue;
 // walking round something on the level, along the strip of floor outside a wall or a fence: found in no time, never a jump,
 // and it holds up with the aim wobbling
 public class RimWalkTest {
+
+    @BeforeClass
+    public static void boot() {
+        // (the flights a plan is tried on depend on a setting now, and the settings want the game's registries started)
+        adris.altoclef.util.helpers.ItemFixture.boot();
+    }
+
 
     private static final int Y = 62;
 

@@ -120,6 +120,15 @@ public class MixinClientPlayerEntity {
         if (baritone == null) {
             return instance.sprint();
         }
+        if (SPRINT_LOG) {
+            LocalPlayer self = (LocalPlayer) (Object) this;
+            SprintStateEvent probe = new SprintStateEvent();
+            baritone.getGameEventHandler().onPlayerSprintState(probe);
+            System.out.println("[sprint] key asked: event " + probe.getState() + ", sprinting " + self.isSprinting() + ", can start " + this.canStartSprinting()
+                    + ", forward " + self.input.hasForwardImpulse() + " " + self.input.getMoveVector().y + ", keys " + self.input.keyPresses
+                    + ", hit " + self.horizontalCollision + " minor " + self.minorHorizontalCollision + ", crouching " + self.isCrouching()
+                    + ", at " + self.position());
+        }
         // a crit hop in the air. checked before the event so nobody's opinion (a path, the toggle) can outvote it, the lock
         // only lives while the hop keeps asking for it
         if (((InputOverrideHandler) baritone.getInputOverrideHandler()).sprintLocked()) {
@@ -135,6 +144,47 @@ public class MixinClientPlayerEntity {
             return false;
         }
         return instance.sprint();
+    }
+
+    // SOPRANO_SPRINT_LOG: what the sprint question was answered with every tick, into the log
+    @Unique
+    private static final boolean SPRINT_LOG = System.getenv("SOPRANO_SPRINT_LOG") != null;
+
+    @Shadow
+    protected int sprintTriggerTime;
+
+    // a Tungsten jump being flown with the aim exact (exactAimInJumps) is played key for key off a sim of the player, and
+    // the sim has no double tap: W let go and pressed again inside vanilla's sprint window starts a sprint nobody asked
+    // for, a third more push than the plan has for as long as W stays down (the fine steps onto a takeoff spot are
+    // exactly that, tap after tap). no window while one is flown
+    @Inject(
+            method = "aiStep",
+            at = @At("HEAD"),
+            require = 0
+    )
+    private void noDoubleTapSprint(CallbackInfo ci) {
+        IBaritone baritone = BaritoneAPI.getProvider().getBaritoneForPlayer((LocalPlayer) (Object) this);
+        if (baritone != null && ((LookBehavior) baritone.getLookBehavior()).exactYaw() != null) {
+            this.sprintTriggerTime = 0;
+        }
+    }
+
+    // and whether a brush against a wall is a graze that keeps the sprint (under 8 degrees off where the keys point) is
+    // worked out from the yaw the keys really went by this tick (the jump's own, MixinEntity.moveRelativeHead), not the
+    // camera's: with free look on the camera is wherever the user left it, and the same jump kept or lost its sprint on
+    // the wall beside the takeoff depending on which way they happened to be looking
+    @Redirect(
+            method = "isHorizontalCollisionMinor",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/player/LocalPlayer;getYRot()F"
+            ),
+            require = 0
+    )
+    private float grazeYaw(LocalPlayer self) {
+        IBaritone baritone = BaritoneAPI.getProvider().getBaritoneForPlayer(self);
+        Float exact = baritone == null ? null : ((LookBehavior) baritone.getLookBehavior()).exactYaw();
+        return exact != null ? exact : self.getYRot();
     }
 
     @Shadow
@@ -164,6 +214,12 @@ public class MixinClientPlayerEntity {
         }
         SprintStateEvent event = new SprintStateEvent();
         baritone.getGameEventHandler().onPlayerSprintState(event);
+        if (SPRINT_LOG) {
+            System.out.println("[sprint] tick: event " + event.getState() + ", sprinting " + self.isSprinting() + ", can start " + this.canStartSprinting()
+                    + ", forward " + self.input.hasForwardImpulse() + " " + self.input.getMoveVector().y + ", keys " + self.input.keyPresses
+                    + ", hit " + self.horizontalCollision + " minor " + self.minorHorizontalCollision + ", slowly " + self.isMovingSlowly()
+                    + ", using " + self.isUsingItem() + ", at " + self.position());
+        }
         // only ever start, never stop. null and false leave it to vanilla (or vfp) exactly like before.
         // once we're sprinting canStartSprinting is false, so vanilla's start block skips and its stop checks still run
         if (!Boolean.TRUE.equals(event.getState()) || !this.canStartSprinting()) {

@@ -104,6 +104,35 @@ public class CubeDebug {
             }
             return;
         }
+        if (System.getenv("CUBE_LEG") != null) {
+            // one leg of a way through cells the grid has no node for, searched key by key from standing exactly here:
+            // CUBE_LEG="x y z  cx cy cz  ax az  stand|grab  budget [margin]" (the cell to end up at rest in, and where in it)
+            baritone.api.BaritoneAPI.getSettings().considerPotionEffects.value = false;
+            String[] q = System.getenv("CUBE_LEG").trim().split("\\s+");
+            PlayerSim sim = new PlayerSim(PlayerSim.Params.vanilla(), new SafeCollision(w));
+            sim.x = Double.parseDouble(q[0]);
+            sim.y = Double.parseDouble(q[1]);
+            sim.z = Double.parseDouble(q[2]);
+            sim.vy = -0.0784;
+            sim.onGround = true;
+            int cx = Integer.parseInt(q[3]), cy = Integer.parseInt(q[4]), cz = Integer.parseInt(q[5]);
+            Landing l = q[8].equals("grab") ? Landing.grab(cx, cy, cz) : new Landing(cx, cy, cz).aimed(Double.parseDouble(q[6]), Double.parseDouble(q[7]));
+            double margin = q.length > 10 ? Double.parseDouble(q[10]) : 2.0;
+            TungstenSearch.Region region = TungstenSearch.Region.around(sim.x, sim.z, l.centerX(), l.centerZ(), Math.min(sim.y, cy) - 1.5, margin);
+            long t0 = System.currentTimeMillis();
+            TungstenSearch.Plan plan = TungstenSearch.search(sim.copy(), l, region, Long.parseLong(q[9]), null);
+            System.out.println("CUBE leg " + (plan == null ? "none" : plan.ticks() + " ticks, " + plan.nodes() + " nodes, " + plan.simTicks() + " sim ticks")
+                    + " in " + (System.currentTimeMillis() - t0) + " ms");
+            if (plan != null) {
+                for (int i = 0; i < plan.ticks(); i++) {
+                    SimState st = plan.states().get(i + 1);
+                    PlayerSim.Controls c = plan.keys().get(i);
+                    System.out.printf("CUBE t%d %.3f %.3f %.3f %s%s | f%d l%d j%s spr%s yaw %.1f%n", i, st.x, st.y, st.z, st.onGround ? "g" : "a", st.climbing ? " climb" : "",
+                            c.forward(), c.left(), c.jump() ? 1 : 0, c.sprint() ? 1 : 0, c.moveYaw());
+                }
+            }
+            return;
+        }
         if (System.getenv("CUBE_SOLVE_AT") != null) {
             // the full search from exactly here: CUBE_SOLVE_AT="x y z tx ty tz" (a start where the player stood, to a landing)
             baritone.api.BaritoneAPI.getSettings().allowTungstenJumps.value = true;
@@ -207,6 +236,11 @@ public class CubeDebug {
         String[] p = jump.trim().split("\\s+");
         BetterBlockPos src = new BetterBlockPos(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]));
         Landing land = new Landing(Integer.parseInt(p[3]), Integer.parseInt(p[4]), Integer.parseInt(p[5]));
+        if (System.getenv("CUBE_LANDING_AS_PLANNED") != null) {
+            // (the landing the planner would make of that cell: a slab's, a ladder's, a stair's)
+            baritone.api.BaritoneAPI.getSettings().considerPotionEffects.value = false;
+            land = TungstenJumps.landing(new VineLogPathTest.Ctx(w), new BetterBlockPos(land.x(), land.y(), land.z()));
+        }
         double floorY = Double.parseDouble(p[6]);
         SafeCollision world = new SafeCollision(w);
         if (System.getenv("CUBE_BOXES") != null) {

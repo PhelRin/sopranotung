@@ -43,6 +43,18 @@ public final class PendingTables {
         return misses;
     }
 
+    // goes up every time something that was being worked out turns out to be a way (a plan, not a "no"): whoever is
+    // waiting to try a path again can try it now, without waiting for everything else in the queue to be done too
+    private static volatile long finds;
+
+    public static void found() {
+        finds++;
+    }
+
+    public static long finds() {
+        return finds;
+    }
+
     // anything a search was told "don't know yet" about still being worked out
     public static boolean waiting() {
         AWAITED.values().removeIf(BooleanSupplier::getAsBoolean);

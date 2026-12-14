@@ -37,6 +37,7 @@ import net.minecraft.network.protocol.game.*;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -172,6 +173,32 @@ public abstract class MixinClientPlayNetHandler extends ClientCommonPacketListen
         }
     }
 
+    // whether the section update being handled changes any block. a server that thinks the player is standing on air sends
+    // the blocks under them again as they are ("force-sending blocks below", after most jumps onto anything odd), and that
+    // is not a change: counted as one, everything worked out from that chunk's blocks was thrown away every landing (the
+    // searched jumps above all, seconds each: the pads of Lab 16, found, forgotten on the next hop and queued again)
+    @Unique
+    private boolean baritone$sectionUpdateChanges = true;
+
+    @Inject(
+            method = "handleChunkBlocksUpdate",
+            at = @At("HEAD")
+    )
+    private void preHandleMultiBlockChange(ClientboundSectionBlocksUpdatePacket packetIn, CallbackInfo ci) {
+        baritone$sectionUpdateChanges = true;
+        net.minecraft.client.multiplayer.ClientLevel level = ((ClientPacketListener) (Object) this).getLevel();
+        if (level == null || !Minecraft.getInstance().isSameThread()) {
+            return; // (the first call, off the game thread, only hands the packet over: nothing to read safely, and no RETURN)
+        }
+        boolean[] changes = {false};
+        packetIn.runUpdates((mutPos, state) -> {
+            if (level.getBlockState(mutPos) != state) {
+                changes[0] = true;
+            }
+        });
+        baritone$sectionUpdateChanges = changes[0];
+    }
+
     @Inject(
             method = "handleChunkBlocksUpdate",
             at = @At("RETURN")
@@ -179,6 +206,10 @@ public abstract class MixinClientPlayNetHandler extends ClientCommonPacketListen
     private void postHandleMultiBlockChange(ClientboundSectionBlocksUpdatePacket packetIn, CallbackInfo ci) {
         IBaritone baritone = BaritoneAPI.getProvider().getBaritoneForConnection((ClientPacketListener) (Object) this);
         if (baritone == null) {
+            return;
+        }
+        if (!baritone$sectionUpdateChanges) {
+            baritone$sectionUpdateChanges = true;
             return;
         }
 

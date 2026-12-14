@@ -15,6 +15,17 @@ public class NeoSearchTest {
     @BeforeClass
     public static void boot() {
         adris.altoclef.util.helpers.ItemFixture.boot(); // (run on its own, nothing else has started the game's registries)
+        // these plans are held to the wobbly flights (the aim a degree off either way, as it is with exactAimInJumps off):
+        // with it on a plan only has to stand the exact ones, and the seeds below would be asking for more than was searched
+        wasExact = baritone.api.BaritoneAPI.getSettings().exactAimInJumps.value;
+        baritone.api.BaritoneAPI.getSettings().exactAimInJumps.value = false;
+    }
+
+    private static boolean wasExact;
+
+    @org.junit.AfterClass
+    public static void restore() {
+        baritone.api.BaritoneAPI.getSettings().exactAimInJumps.value = wasExact;
     }
 
     private static final int SX = 8, SY = 63, SZ = 8;

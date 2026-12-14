@@ -116,11 +116,18 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
             case GOAL_SET:
                 return new PathingCommand(this.goal, PathingCommandType.CANCEL_AND_SET_GOAL);
             case WAITING_FOR_TABLES:
+                holdLadder();
                 if (airWaitTicks > 0) {
                     airWaitTicks--; // (see the mid air retry below: wait for where we land, tables or no tables)
                     return new PathingCommand(this.goal, PathingCommandType.REQUEST_PAUSE);
                 }
                 if (!PendingTables.waiting() || ++tableWaitTicks > TABLE_WAIT_TICKS) {
+                    this.state = State.PATH_REQUESTED;
+                } else if (PendingTables.finds() != tableFinds && tableWaitTicks >= FOUND_WAIT_TICKS) {
+                    // one of the jumps being worked out has turned out to be a way: look again now. the rest of the queue
+                    // (dozens of searches round here, most of them coming to nothing, seconds each) isn't what we're waiting
+                    // for, and waiting for all of it was half a minute stood next to a jump that was ready
+                    tableRetries = Math.max(0, tableRetries - 1); // (not one of the tries: it's the queue moving, not time passing)
                     this.state = State.PATH_REQUESTED;
                 }
                 return new PathingCommand(this.goal, PathingCommandType.REQUEST_PAUSE);
@@ -160,18 +167,25 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
                 return new PathingCommand(this.goal, PathingCommandType.REQUEST_PAUSE);
             }
             case PATH_REQUESTED:
+                holdLadder(); // (and while the search runs: the executor takes the keys over when there's a path)
                 // return FORCE_REVALIDATE_GOAL_AND_PATH just once
                 tableMisses = PendingTables.misses();
                 PathingCommand ret = new PathingCommand(this.goal, PathingCommandType.FORCE_REVALIDATE_GOAL_AND_PATH);
                 this.state = State.EXECUTING;
                 return ret;
             case EXECUTING:
+                if (baritone.getPathingBehavior().getCurrent() == null) {
+                    holdLadder();
+                } else {
+                    holdingLadder = false; // (the executor's keys now)
+                }
                 if (calcFailed && tableRetries < TABLE_RETRIES && PendingTables.misses() != tableMisses) {
                     // the first path of a session runs into shapes nobody has worked out yet (a neo, a ladder grab, a
                     // momentum jump): "don't know" for now, worked out in a second in the background. give it that second
                     // and ask again, instead of telling the user there's no path the first time and finding one the second
                     tableRetries++;
                     tableWaitTicks = 0;
+                    tableFinds = PendingTables.finds();
                     logDebug("Some of the jumps here are still being worked out, trying again in a moment");
                     this.state = State.WAITING_FOR_TABLES;
                     return new PathingCommand(this.goal, PathingCommandType.REQUEST_PAUSE);
@@ -269,7 +283,23 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
     private int waterRetries, centreTicks;
     private int tableRetries, tableWaitTicks, airRetries, airWaitTicks, groundRetries, dropRetries, dropTicks;
     private net.minecraft.world.phys.Vec3 dropFrom = net.minecraft.world.phys.Vec3.ZERO;
-    private long tableMisses;
+    // waiting (for a jump to be worked out, to try again) while hanging on a ladder or a vine: sneak, which is what holds
+    // a player on one. with nothing pressed a ladder is a slow fall, three blocks a second and out of the bottom of it:
+    // Dam's first ladder, caught and climbed, and gone from under us in the two seconds the next jump took to work out
+    private boolean holdingLadder;
+
+    private void holdLadder() {
+        net.minecraft.client.player.LocalPlayer p = ctx.player();
+        boolean on = p != null && p.onClimbable() && !p.onGround();
+        if (on || holdingLadder) {
+            baritone.getInputOverrideHandler().setInputForceState(Input.SNEAK, on);
+            holdingLadder = on;
+        }
+    }
+
+    private long tableMisses, tableFinds;
+    // at least this long between two looks, however fast the answers come in
+    private static final int FOUND_WAIT_TICKS = 10;
 
     // which way to walk to step off into a drop, on a course that puts you back when you fall (FallFloor learned something
     // round here, or there's a remembered trail): the nearest side with nothing under it for a few blocks. null for none, or
@@ -351,6 +381,10 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
         this.groundRetries = 0;
         this.dropRetries = 0;
         this.waterRetries = 0;
+        if (holdingLadder) {
+            baritone.getInputOverrideHandler().setInputForceState(Input.SNEAK, false);
+            holdingLadder = false;
+        }
         if (this.state == State.DROPPING || this.state == State.CENTRING) {
             baritone.getInputOverrideHandler().setInputForceState(Input.MOVE_FORWARD, false);
         }

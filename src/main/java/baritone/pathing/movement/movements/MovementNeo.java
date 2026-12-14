@@ -65,6 +65,8 @@ public class MovementNeo extends Movement implements CurvedMovement {
     // than the table's MAX_RUNWAY) and the most it looks for
     static final int RUN_MIN_RUNWAY = 12, RUN_MAX_RUNWAY = 14;
     private static final boolean RUN_LOG = System.getenv("SOPRANO_NEO_LOG") != null;
+    // times the run has been asked for again from a new spot because none landed from where we stood
+    private int runRefits;
 
     private final Direction direction, side;
     private final int dist;
@@ -116,7 +118,7 @@ public class MovementNeo extends Movement implements CurvedMovement {
         runPlan = null;
         runWorld = null;
         runGoing = runLanded = false;
-        runSettle = 0;
+        runSettle = runRefits = 0;
     }
 
     // where the table of run ups is kept between launches, see NeoJump.TABLE_VERSION. NeoJump doesn't know what a game
@@ -627,11 +629,29 @@ public class MovementNeo extends Movement implements CurvedMovement {
             }
             if (off < 0.04 && speed < 0.003) {
                 // facing along the run, sneak let go of, a tick to settle
-                state.setTarget(new MovementTarget(new Rotation(rn.heading(0), ctx.playerRotations().getPitch()), false));
+                state.setTarget(new MovementTarget(new Rotation(rn.heading(0), ctx.playerRotations().getPitch()), false).exact());
                 if (++runSettle >= 3) {
+                    // the wait before the first hop, worked out again from exactly where we've ended up standing (the plan's
+                    // was from the spot itself, and a few hundredths off it is the whole margin of the last touchdown)
+                    PlayerSim stood = LiveSim.of(player, runWorld);
+                    if (stood != null && !rn.fitFrom(stood)) {
+                        if (++runRefits > 6) {
+                            logDebug("running neo: no run lands from where we can stand");
+                            return state.setStatus(MovementStatus.UNREACHABLE);
+                        }
+                        // nothing lands from here: a little further back along the runway and ask again
+                        rn.startU -= 0.05;
+                        runSettle = 0;
+                        logDebug(String.format("running neo: no run lands from here, trying from %.2f", rn.startU));
+                        return state;
+                    }
                     runGoing = true;
                     stuckTicks = 0;
-                    logDebug(String.format("running neo: go (from %.2f, %d ticks before the first hop)", rn.startU, rn.waitTicks));
+                    logDebug(String.format("running neo: go (from %.2f, %d ticks before the first hop, %.3f to spare)", rn.startU, rn.waitTicks, rn.spare));
+                    if (RUN_LOG) {
+                        System.out.printf("[running neo] go from u %.4f v %.4f wait %d spare %.4f%n", rn.u(player.getX(), player.getZ()),
+                                rn.v(player.getX(), player.getZ()), rn.waitTicks, rn.spare);
+                    }
                 }
                 return state;
             }
@@ -672,7 +692,7 @@ public class MovementNeo extends Movement implements CurvedMovement {
         if (Baritone.settings().chatDebug.value && ++runTicks % 5 == 0) {
             logDebug("running neo: " + rn.lastWhy);
         }
-        state.setTarget(new MovementTarget(new Rotation(k.moveYaw(), ctx.playerRotations().getPitch()), false));
+        state.setTarget(new MovementTarget(new Rotation(k.moveYaw(), ctx.playerRotations().getPitch()), false).exact());
         if (k.forward() > 0) {
             state.setInput(Input.MOVE_FORWARD, true);
         }
@@ -690,6 +710,6 @@ public class MovementNeo extends Movement implements CurvedMovement {
         double wz = hu * direction.getStepZ() + hv * side.getStepZ();
         // same convention as SprintJump.yaw, yaw 0 faces +z
         float yaw = (float) Math.toDegrees(Math.atan2(wz, wx)) - 90;
-        state.setTarget(new MovementTarget(new Rotation(yaw, ctx.playerRotations().getPitch()), false));
+        state.setTarget(new MovementTarget(new Rotation(yaw, ctx.playerRotations().getPitch()), false).exact());
     }
 }

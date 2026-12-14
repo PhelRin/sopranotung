@@ -451,7 +451,7 @@ public final class TungstenJumps {
                             // (and after every landing on something the trail stood on, one on something it never did:
                             // the oak post nearer across mustn't fill the bucket the ladder past it is in)
                             boolean off = offTrailFloor(context, x + dx, y + dy, z + dz);
-                            if (off && (context.routeGuide == null || context.routeGuide.along(x + dx, y + dy, z + dz) < 0)) {
+                            if (off && alongTheWay(context, context.routeGuide, x + dx, y + dy, z + dz) < 0) {
                                 continue; // (A* won't have it anyway)
                             }
                             todo.add(new int[]{dx, dy, dz, order(dx, dy, dz) + (off ? OFF_TRAIL_ORDER : 0)});
@@ -662,6 +662,19 @@ public final class TungstenJumps {
         return under != net.minecraft.world.level.block.Blocks.AIR && !floors.contains(under) && !floors.contains(context.get(x, y, z).getBlock());
     }
 
+    // how far along the remembered way the node x y z is (-1: not on it, or there is none). standing on a bottom slab the
+    // grid has us in the cell over it and the trail (which goes by where the feet were) in the slab's own
+    public static int alongTheWay(CalculationContext context, baritone.behavior.RouteMemory.Guide guide, int x, int y, int z) {
+        if (guide == null) {
+            return -1;
+        }
+        int a = guide.along(x, y, z);
+        if (a < 0 && context.get(x, y - 1, z).getBlock() instanceof net.minecraft.world.level.block.SlabBlock) {
+            a = guide.along(x, y - 1, z);
+        }
+        return a;
+    }
+
     static final int OFF_TRAIL_ORDER = 1 << 20;
 
     // the jump's flight comes down on something on the way (a hop off the dam's glass floor up onto the ladder) that puts
@@ -779,10 +792,17 @@ public final class TungstenJumps {
     public static int stuckHere(int x, int y, int z) {
         long now = System.currentTimeMillis(), key = BetterBlockPos.longHash(x, y, z);
         STUCK.values().removeIf(v -> v[1] < now);
-        long[] v = STUCK.computeIfAbsent(key, k -> new long[2]);
+        long[] v = STUCK.computeIfAbsent(key, k -> new long[]{0, 0, now});
         v[0]++;
         v[1] = now + LEDGE_MS;
         return (int) v[0];
+    }
+
+    // how long searches from exactly here have been coming up empty (0 if they haven't lately)
+    public static long stuckForMs(int x, int y, int z) {
+        long[] v = STUCK.get(BetterBlockPos.longHash(x, y, z));
+        long now = System.currentTimeMillis();
+        return v == null || v[1] < now ? 0 : now - v[2];
     }
 
     private static final Map<Long, long[]> STUCK = new java.util.concurrent.ConcurrentHashMap<>();
@@ -807,7 +827,8 @@ public final class TungstenJumps {
     static final int LEDGE_RANGE = 7, LEDGE_UP = 2, LEDGE_DOWN = 3;
 
     static boolean ledgeCandidate(CalculationContext context, int x, int y, int z, int dx, int dy, int dz) {
-        if (Math.max(Math.abs(dx), Math.abs(dz)) < 2 || dy > LEDGE_UP || dy < -LEDGE_DOWN || -dy > context.maxFallHeightNoWater
+        // (next door only when it's up: a step up too high for an ascend, by way of something between, a ladder's top)
+        if (Math.max(Math.abs(dx), Math.abs(dz)) < (dy >= 1 ? 1 : 2) || dy > LEDGE_UP || dy < -LEDGE_DOWN || -dy > context.maxFallHeightNoWater
                 || dx * dx + dz * dz > LEDGE_RANGE * LEDGE_RANGE || !context.isLoaded(x + dx, z + dz)) {
             return false;
         }
@@ -1291,23 +1312,26 @@ public final class TungstenJumps {
             // from the middle, and if not from there, from the edge of the cell on the way out and the other edges. a fall
             // into one doesn't end up in the middle, and a jump that goes from the edge but not the middle was "no path",
             // the bot floating at the edge of the water with the way on right there (and found from the middle)
+            // (treading at one of the two spots the pilot treads at, at a moment of the bob once it's swinging: a start the
+            // pilot really gets to. standing starts at a few depths said yes to jumps no moment of the real bob lands, and
+            // the bot trod water for three seconds at each before giving it up: Lab 25, every time through)
             JumpPolicy.Rollout r = null;
-            double ddx0 = dest.x - src.x, ddz0 = dest.z - src.z, len0 = Math.max(1.0E-6, Math.sqrt(ddx0 * ddx0 + ddz0 * ddz0));
-            double[][] starts = {{0.5, 0.5}, {0.5 + 0.2 * ddx0 / len0, 0.5 + 0.2 * ddz0 / len0}, {0.31, 0.5}, {0.69, 0.5}, {0.5, 0.31}, {0.5, 0.69}};
-            for (double[] st : starts) {
-                for (double up : new double[]{WATER_START, 0.6}) {
-                    PlayerSim w = new PlayerSim(PlayerSim.Params.vanilla(), world);
-                    w.x = src.x + st[0];
-                    w.y = src.y + up;
-                    w.z = src.z + st[1];
-                    r = JumpPolicy.forgiving(w, land);
-                    if (r != null && r.ticks() > 0) {
+            for (int spot = 0; spot < 2 && r == null; spot++) {
+                double[] at = JumpPolicy.treadSpot(spot, src.x + 0.5, src.z + 0.5, land);
+                PlayerSim w = new PlayerSim(PlayerSim.Params.vanilla(), world);
+                w.x = at[0];
+                w.y = src.y + WATER_START;
+                w.z = at[1];
+                for (int t = 0; t < JumpPolicy.TREAD_SETTLE + JumpPolicy.TREAD_SWING && r == null; t++) {
+                    if (t >= JumpPolicy.TREAD_SETTLE) {
+                        r = JumpPolicy.forgiving(w.copy(), land);
+                        if (r != null && r.ticks() == 0) {
+                            r = null;
+                        }
+                    }
+                    if (r == null && !Keys.step(w, JumpPolicy.tread(w, at[0], at[1], land))) {
                         break;
                     }
-                    r = null;
-                }
-                if (r != null) {
-                    break;
                 }
             }
             if (r == null) {
@@ -1403,8 +1427,16 @@ public final class TungstenJumps {
                     + " blocked " + JumpPolicy.blocked(world, sim.x, sim.y, sim.z, land.centerX(), land.y(), land.centerZ())
                     + " movementNeo " + (neo != null && movementNeoDoes(context, src, dest)));
         }
+        if (schedule && context.trailFloors != null && offTrailFloor(context, dest.x, dest.y, dest.z)
+                && alongTheWay(context, context.routeGuide, dest.x, dest.y, dest.z) < 0) {
+            // a landing A* is going to turn down whatever comes back (a floor the remembered trail never stood on, off the
+            // trail: AStarPathFinder): no background search for it. each one that comes to nothing is seconds of the one
+            // worker's time, with the jump the path is waiting on behind it (Lab 16's tuff brick pad: thirteen seconds)
+            return null;
+        }
+        boolean movementNeo = neo != null && movementNeoDoes(context, src, dest);
         if (neo != null && JumpPolicy.blocked(world, sim.x, sim.y, sim.z, land.centerX(), land.y(), land.centerZ())
-                && !movementNeoDoes(context, src, dest)) {
+                && !movementNeo) {
             // round a wall the rule can't get round (three thick, two back to back): the full search, in the background
             // the swing goes through the row beside the wall, halfway along: the side row for a run from right behind the
             // wall, src's own row for one from the side block
@@ -1434,7 +1466,7 @@ public final class TungstenJumps {
             double cost = context.biasJump(Math.max(plan.ticks(), straight) * NEO_COST + context.jumpPenalty);
             return new Jump(src, dest, cost, JumpPolicy.Variant.EDGE, List.copyOf(plan.states()), plan);
         }
-        if (onTrail && !land.water()) {
+        if (onTrail && !land.water() && !movementNeo) { // (not one MovementNeo does: A* has it from there already)
             // a jump somebody's made (a remembered trail's) that the rule can't: the full search, in the background. it
             // finds the odd one the rule's straight runs never do (a hop up onto a wall top from a stair, a few blocks on)
             TungstenSearch.Plan plan = NeoSearches.lookup(world, src, floor, land, null, NeoSearches.NEO, schedule);

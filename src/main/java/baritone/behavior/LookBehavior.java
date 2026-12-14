@@ -84,6 +84,13 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         this.targetBy = caller();
     }
 
+    // a target whose yaw is put on the player exactly as asked: no random offsets and no rounding to mouse steps (see
+    // Settings.exactAimInJumps). for a movement that worked its keys out against a sim, where the yaw is part of the plan
+    public void updateTargetExact(Rotation rotation) {
+        this.target = new Target(rotation, Target.Mode.resolve(ctx, false), false, true);
+        this.targetBy = caller();
+    }
+
     // the three frames above updateTarget. one frame says Movement.update for every movement, three say which one
     private static String caller() {
         return WALKER.walk(frames -> frames.skip(2).limit(3)
@@ -212,6 +219,10 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
     // combat targets already carry their own wobble, so they skip the per tick reroll (and the pitch nudge, a mob's pitch
     // matching ours exactly is not "I don't care about pitch"). mouse pixels and the clamp still apply
     private Rotation peek(Target target) {
+        if (target.exact) {
+            // the pitch the usual way (it steers nothing on foot), the yaw as asked
+            return new Rotation(target.rotation.getYaw(), this.processor.peekPlain(target.rotation).getPitch()).clamp();
+        }
         return target.combat ? this.processor.peekPlain(target.rotation) : this.processor.peekRotation(target.rotation);
     }
 
@@ -246,6 +257,15 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
             this.moveYaw = event.getYaw();
             this.moveCount++;
         }
+    }
+
+    // the yaw of this tick's target when it's one that asked to be applied exactly (a Tungsten jump being flown, see
+    // exactAimInJumps), null otherwise. while there is one the player's own tick goes by it too where vanilla would read
+    // the camera (MixinClientPlayerEntity: whether a brush against a wall is a graze that keeps the sprint), so what the
+    // jump does is what the sim says it does wherever the free look camera happens to point
+    public Float exactYaw() {
+        Target t = this.target;
+        return t != null && t.exact ? Float.valueOf(peek(t).getYaw()) : null;
     }
 
     // the yaw moveRelative is going to use this tick: the target's if one is set, else our own. EdgeSettle picks its keys off it
@@ -409,11 +429,18 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         public final Mode mode;
         // came from CombatAim, see peek()
         public final boolean combat;
+        // the yaw goes on as asked, see updateTargetExact
+        public final boolean exact;
 
         public Target(Rotation rotation, Mode mode, boolean combat) {
+            this(rotation, mode, combat, false);
+        }
+
+        public Target(Rotation rotation, Mode mode, boolean combat, boolean exact) {
             this.rotation = rotation;
             this.mode = mode;
             this.combat = combat;
+            this.exact = exact;
         }
 
         enum Mode {

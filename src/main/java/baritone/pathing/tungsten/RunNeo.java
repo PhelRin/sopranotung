@@ -158,6 +158,35 @@ public final class RunNeo {
         return best > 0;
     }
 
+    /**
+     * the same question from where the player really is, stood still at the start spot give or take a few hundredths: the
+     * wait before the first hop that lands with the most to spare from exactly here. the run is played with the aim as
+     * asked (Settings.exactAimInJumps), so a rollout that lands here is the run that happens. false if no wait lands
+     */
+    public boolean fitFrom(PlayerSim live) {
+        double best = 0;
+        int wait = -1;
+        for (int w = 0; w <= 8; w++) {
+            for (double at : TURN_AT) {
+                for (double tr : TURN) {
+                    double m = rollout(live, at, tr, 0, w);
+                    if (m > best) {
+                        best = m;
+                        wait = w;
+                    }
+                }
+            }
+        }
+        if (wait < 0) {
+            return false;
+        }
+        waitTicks = wait;
+        t = 0;
+        launched = false;
+        spare = best;
+        return true;
+    }
+
     // ticks before the one that comes down to the floor (the one whose move would take the feet under it)
     int airTicks(PlayerSim s) {
         double y = s.y, vy = s.vy;

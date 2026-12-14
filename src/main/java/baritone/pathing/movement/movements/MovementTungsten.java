@@ -17,6 +17,7 @@
 
 package baritone.pathing.movement.movements;
 
+import baritone.behavior.FallFloor;
 import baritone.behavior.RouteMemory;
 import baritone.Baritone;
 import baritone.api.IBaritone;
@@ -253,7 +254,9 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         }
         // a ladder neo or any other jump onto a ladder ends hanging on it, everything else standing on dest
         Landing land = landing();
-        if (feet.y < lowestPlanned - 1) {
+        // (below the planner's flight and below the one the pilot's really flying, which may go lower: Lab 17's walk off
+        // onto the slime and up to the ladder, called a fall half way down, and the bounce came up with no path to follow)
+        if (feet.y < Math.min(lowestPlanned, pilot == null ? Integer.MAX_VALUE : pilot.lowest()) - 1) {
             RouteMemory.jumped(src, dest, false);
             logDebug("tungsten jump: fell");
             dumpTrace("fell");
@@ -332,7 +335,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         long t0 = System.nanoTime();
         JumpPilot.Decision d = pilot.tick(sim);
         long took = (System.nanoTime() - t0) / 1_000_000;
-        record(player, d);
+        record(player, d, sim);
         if (took >= SLOW_TICK_MS && Baritone.settings().chatDebug.value) {
             logDebug("tungsten jump: a slow tick, " + took + " ms:" + pilot.lastWork);
         }
@@ -345,7 +348,8 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             case DONE:
                 if (TRACE_DONE) {
                     System.out.println("[jump done] " + src + " -> " + dest + " grab " + land.grab() + " climbing " + player.onClimbable()
-                            + " v " + player.getDeltaMovement() + " at " + player.position());
+                            + " v " + player.getDeltaMovement() + " at " + player.position()
+                            + String.format(java.util.Locale.ROOT, " ticks %d maxOff %.4f drifts %d replans %d", recAt, maxOff, pilot.drifts, pilot.replans));
                 }
                 if (land.grab() && player.onClimbable() && player.getDeltaMovement().y < -0.05) {
                     // caught the ladder still coming down fast: the ladder only slows a fall, and a one block ladder is gone
@@ -381,13 +385,35 @@ public class MovementTungsten extends Movement implements CurvedMovement {
                 && MovementHelper.isClimbable(BlockStateInterface.get(ctx, on).getBlock());
     }
 
-    private void record(LocalPlayer player, JumpPilot.Decision d) {
+    // where the sim said last tick's keys would put us, to set against where we are: the trace's "off" column. the sim and
+    // the game agree to a thousandth when the keys and the aim are what was asked, so anything more is the aim or a key
+    private double predX = Double.NaN, predY, predZ, maxOff;
+
+    private void record(LocalPlayer player, JumpPilot.Decision d, PlayerSim sim) {
         net.minecraft.world.phys.Vec3 v = player.getDeltaMovement();
-        rec[recAt % REC] = new double[]{player.getX(), player.getY(), player.getZ(), v.x, v.y, v.z, player.onGround() ? 1 : 0, player.onClimbable() ? 1 : 0};
+        double off = Double.isNaN(predX) ? 0 : Math.sqrt((player.getX() - predX) * (player.getX() - predX) + (player.getY() - predY) * (player.getY() - predY)
+                + (player.getZ() - predZ) * (player.getZ() - predZ));
+        rec[recAt % REC] = new double[]{player.getX(), player.getY(), player.getZ(), v.x, v.y, v.z, player.onGround() ? 1 : 0, player.onClimbable() ? 1 : 0, off,
+                player.getYRot(), player.isSprinting() ? 1 : 0, !player.horizontalCollision ? 0 : player.minorHorizontalCollision ? 1 : 2};
         PlayerSim.Controls k = d.keys();
         recKeys[recAt % REC] = d.status() + (k == null ? "" : " f" + k.forward() + (k.jump() ? " jump" : "") + (k.sprint() ? " sprint" : "")
-                + String.format(java.util.Locale.ROOT, " yaw %.1f", k.moveYaw())) + (pilot.flew() ? " flew" : "") + (pilot.following() ? " plan" : "");
+                + String.format(java.util.Locale.ROOT, " yaw %.2f", k.moveYaw())) + (pilot.flew() ? " flew" : "") + (pilot.following() ? " plan" : "");
         recAt++;
+        maxOff = Math.max(maxOff, off);
+        predX = Double.NaN;
+        if (k != null) {
+            PlayerSim next = sim.copy();
+            if (Keys.step(next, k)) {
+                predX = next.x;
+                predY = next.y;
+                predZ = next.z;
+            }
+        }
+    }
+
+    // (for the executor, when it gives up on this movement)
+    public void traceOut(String why) {
+        dumpTrace(why);
     }
 
     // the last ticks into the log (not chat): what the jump did on its way to going wrong
@@ -396,8 +422,12 @@ public class MovementTungsten extends Movement implements CurvedMovement {
                 .append(plannedSearch != null ? ", searched plan" : "").append("): ").append(why).append('\n');
         for (int i = Math.max(0, recAt - REC); i < recAt; i++) {
             double[] r = rec[i % REC];
-            sb.append(String.format(java.util.Locale.ROOT, "  %3d (%.3f %.3f %.3f) v(%.3f %.3f %.3f)%s%s %s%n", i, r[0], r[1], r[2], r[3], r[4], r[5],
-                    r[6] > 0 ? " ground" : "", r[7] > 0 ? " climbing" : "", recKeys[i % REC]));
+            // (sprinting: the player's own flag coming into the tick. grazed / hit: last tick's move ran into something
+            // sideways, and whether the game called it minor, which keeps the sprint, or not)
+            sb.append(String.format(java.util.Locale.ROOT, "  %3d (%.3f %.3f %.3f) v(%.3f %.3f %.3f)%s%s%s%s %s%s%n", i, r[0], r[1], r[2], r[3], r[4], r[5],
+                    r[6] > 0 ? " ground" : "", r[7] > 0 ? " climbing" : "", r[10] > 0 ? " sprinting" : "", r[11] == 1 ? " grazed" : r[11] == 2 ? " hit" : "",
+                    recKeys[i % REC],
+                    r[8] > 0.002 ? String.format(java.util.Locale.ROOT, " OFF %.3f (yaw was %.2f)", r[8], r[9]) : ""));
         }
         System.out.print(sb);
     }
@@ -503,6 +533,14 @@ public class MovementTungsten extends Movement implements CurvedMovement {
                 return state.setStatus(MovementStatus.UNREACHABLE);
             }
             logDebug("tungsten jump: searched " + found.nodes() + " nodes for a " + found.ticks() + " tick plan");
+            String bad = badTouchdown(found);
+            if (bad != null) {
+                // by way of something that puts us back (the planner's own jumps are checked for this, TungstenJumps
+                // .touchesBadFloor; this search knows nothing of it). Dam: down onto the glass and up to the ladder
+                // from there, eleven times in a row, every one a put back
+                logDebug("tungsten jump: the plan found comes down on " + bad + " on the way, not that one");
+                return state.setStatus(MovementStatus.UNREACHABLE);
+            }
             pilot.track(found);
             return state; // the plan starts from where we stand now, next tick
         }
@@ -510,8 +548,32 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         return state.setStatus(MovementStatus.UNREACHABLE);
     }
 
+    // what a searched plan stands on between the takeoff and the landing that the course doesn't: a block that's put us back
+    // before (FallFloor), or one the remembered way we're on never stood on. null when there's nothing like that
+    private String badTouchdown(TungstenSearch.Plan plan) {
+        for (SimState st : plan.states()) {
+            if (!st.onGround || !st.hasSupport) {
+                continue;
+            }
+            int sx = st.supportX, sy = st.supportY, sz = st.supportZ;
+            if (sx == src.x && sz == src.z && sy >= src.y - 2 && sy <= src.y || sx == dest.x && sz == dest.z && sy >= dest.y - 2 && sy <= dest.y) {
+                continue;
+            }
+            net.minecraft.world.level.block.state.BlockState bs = BlockStateInterface.get(ctx, new BetterBlockPos(sx, sy, sz));
+            net.minecraft.world.level.block.Block b = bs.getBlock();
+            if (!bs.is(net.minecraft.tags.BlockTags.SUPPRESSES_BOUNCE) && b.getBounceRestitution() > 0) {
+                continue; // (the slime a flight bounces off on the way)
+            }
+            java.util.Set<net.minecraft.world.level.block.Block> floors = RouteMemory.floorsNear(sx, sz);
+            if (FallFloor.deadly(b, sx, Mth.floor(st.y + 0.1251), sz) || floors != null && !floors.contains(b)) {
+                return b.getName().getString();
+            }
+        }
+        return null;
+    }
+
     private MovementState press(MovementState state, PlayerSim.Controls keys) {
-        state.setTarget(new MovementState.MovementTarget(new Rotation(keys.moveYaw(), ctx.playerRotations().getPitch()), false));
+        state.setTarget(new MovementState.MovementTarget(new Rotation(keys.moveYaw(), ctx.playerRotations().getPitch()), false).exact());
         if (keys.forward() > 0) {
             state.setInput(Input.MOVE_FORWARD, true);
         } else if (keys.forward() < 0) {
