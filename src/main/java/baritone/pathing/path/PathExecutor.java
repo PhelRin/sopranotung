@@ -153,6 +153,9 @@ public class PathExecutor implements IPathExecutor, Helper {
         this.pathPosition = 0;
     }
 
+    // (SOPRANO_NEO_LOG: a line in the log every time the path is rewound to an earlier movement)
+    private static final boolean BACK_LOG = System.getenv("SOPRANO_NEO_LOG") != null;
+
     /**
      * Tick this executor
      *
@@ -295,6 +298,10 @@ public class PathExecutor implements IPathExecutor, Helper {
             for (int i = 0; i < pathPosition && i < path.length(); i++) {//this happens for example when you lag out and get teleported back a couple blocks
                 if (((Movement) path.movements().get(i)).getValidPositions().contains(whereAmI)) {
                     int previousPos = pathPosition;
+                    if (BACK_LOG) {
+                        System.out.println("[executor] back to movement " + i + " (" + path.movements().get(i) + ") from " + previousPos + " (" + movement
+                                + "): feet " + whereAmI + " at " + ctx.player().position());
+                    }
                     pathPosition = i;
                     for (int j = pathPosition; j <= previousPos; j++) {
                         path.movements().get(j).reset();
