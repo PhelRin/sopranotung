@@ -302,9 +302,36 @@ public final class NeoSearches {
         }
     }
 
+    // what each worker is on right now
+    private static final Map<Thread, Job> RUNNING = new ConcurrentHashMap<>();
+
+    // a jump from within r blocks of here is waiting its turn or being worked out (not the ledge chains: those get asked
+    // about by the dozen round anywhere a search has come up empty, and nearly all of them come to nothing)
+    public static boolean pendingNear(int x, int y, int z, double r) {
+        for (Job j : RUNNING.values()) {
+            if (near(j, x, y, z, r)) {
+                return true;
+            }
+        }
+        synchronized (QUEUE) {
+            for (Job j : QUEUE) {
+                if (near(j, x, y, z, r)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean near(Job j, int x, int y, int z, double r) {
+        double dx = j.src().x - x, dz = j.src().z - z;
+        return j.kind() != LEDGES && Math.abs(j.src().y - y) <= 2 && dx * dx + dz * dz <= r * r;
+    }
+
     private static void work() {
         while (true) {
             Job job;
+            RUNNING.remove(Thread.currentThread());
             synchronized (QUEUE) {
                 if (QUEUE.isEmpty()) {
                     workers--;
@@ -312,6 +339,7 @@ public final class NeoSearches {
                 }
                 int best = pick(true);
                 job = QUEUE.remove(best);
+                RUNNING.put(Thread.currentThread(), job);
             }
             if (gone(job)) {
                 RESULTS.remove(job.key()); // not now: whoever asks again when it's nearer gets it queued again

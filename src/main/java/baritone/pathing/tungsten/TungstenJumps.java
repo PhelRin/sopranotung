@@ -779,10 +779,17 @@ public final class TungstenJumps {
     public static int stuckHere(int x, int y, int z) {
         long now = System.currentTimeMillis(), key = BetterBlockPos.longHash(x, y, z);
         STUCK.values().removeIf(v -> v[1] < now);
-        long[] v = STUCK.computeIfAbsent(key, k -> new long[2]);
+        long[] v = STUCK.computeIfAbsent(key, k -> new long[]{0, 0, now});
         v[0]++;
         v[1] = now + LEDGE_MS;
         return (int) v[0];
+    }
+
+    // how long searches from exactly here have been coming up empty (0 if they haven't lately)
+    public static long stuckForMs(int x, int y, int z) {
+        long[] v = STUCK.get(BetterBlockPos.longHash(x, y, z));
+        long now = System.currentTimeMillis();
+        return v == null || v[1] < now ? 0 : now - v[2];
     }
 
     private static final Map<Long, long[]> STUCK = new java.util.concurrent.ConcurrentHashMap<>();

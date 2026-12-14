@@ -366,6 +366,10 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
     // where we came from), nor a dead end down below
     // searches from one spot that came up empty before going lower anyway, things still being worked out or not
     static final int STUCK_TIMES_TO_GO_LOWER = 3;
+    // how long a search that finds nothing waits on the jumps still being worked out from round its start before it goes
+    // somewhere new instead, and how near the start (blocks) those jumps' takeoffs have to be
+    static final long EXPLORE_AFTER_MS = 30_000;
+    static final double EXPLORE_PENDING_NEAR = 2.5;
 
     // the node the search got to that's furthest along the remembered way (and a few cells along at least), or null
     private PathNode furthestAlong(baritone.behavior.RouteMemory.Guide guide) {
@@ -551,7 +555,14 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
                 }
             }
         }
-        if (partialFloorY != Integer.MIN_VALUE && stuckHereBefore && numNodes > 0) {
+        // (not while a jump from right here is still being worked out, for the first half minute of that: the way on is
+        // most likely that jump, and wandering off meant being somewhere else when it was ready. worse, a wander planned
+        // ahead from the end of a path leads back along it, and got spliced into early: off the pad before the one the
+        // path was going to, back to the start of the section, the searches round the far end waiting behind the ones
+        // round wherever we'd wandered to. Lab 16, a minute and a half of hopping between the same three pads)
+        boolean waitHere = numNodes > 0 && baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) < EXPLORE_AFTER_MS
+                && baritone.pathing.tungsten.NeoSearches.pendingNear(startX, startY, startZ, EXPLORE_PENDING_NEAR);
+        if (partialFloorY != Integer.MIN_VALUE && stuckHereBefore && numNodes > 0 && !waitHere) {
             PathNode somewhereNew = explore();
             if (somewhereNew != null) {
                 if (logInfo) {

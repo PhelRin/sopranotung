@@ -195,7 +195,11 @@ public class MovementPillar extends Movement {
     private Direction climbOff(BetterBlockPos dest) {
         for (Direction d : Direction.Plane.HORIZONTAL) {
             BetterBlockPos n = dest.relative(d);
-            if (MovementHelper.canWalkOn(ctx, n.below()) && MovementHelper.fullyPassable(ctx, n) && MovementHelper.fullyPassable(ctx, n.above())) {
+            // (something with a top to step onto and a side to push against. more vine next door counts as walkable and is
+            // neither: pushing at it is pushing at nothing, no collision and no climb at full speed, and the wall the vine
+            // is on was the next way round. a vine grows sideways by itself, Lab 18's had after a week)
+            if (MovementHelper.canWalkOn(ctx, n.below()) && !MovementHelper.isClimbable(BlockStateInterface.get(ctx, n.below()).getBlock())
+                    && MovementHelper.fullyPassable(ctx, n) && MovementHelper.fullyPassable(ctx, n.above())) {
                 return d;
             }
         }
