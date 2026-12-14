@@ -510,6 +510,9 @@ public class PathExecutor implements IPathExecutor, Helper {
                 // this is why we cache cost at the beginning, and don't recalculate for this comparison every tick
                 logDebug("This movement has taken too long (" + ticksOnCurrent + " ticks, expected " + currentMovementOriginalCostEstimate + ", "
                         + movement.getClass().getSimpleName() + " " + movement.getSrc() + " -> " + movement.getDest() + "). Cancelling.");
+                if (movement instanceof MovementTungsten slow) {
+                    slow.traceOut("taken too long"); // (its last ticks into the log, like any other jump that went wrong)
+                }
                 rememberFailure(movement, true);
                 cancel();
                 return true;

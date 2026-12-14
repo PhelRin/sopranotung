@@ -410,6 +410,11 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         }
     }
 
+    // (for the executor, when it gives up on this movement)
+    public void traceOut(String why) {
+        dumpTrace(why);
+    }
+
     // the last ticks into the log (not chat): what the jump did on its way to going wrong
     private void dumpTrace(String why) {
         StringBuilder sb = new StringBuilder("[jump trace] ").append(src).append(" -> ").append(dest).append(" (").append(planned)

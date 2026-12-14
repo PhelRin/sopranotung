@@ -116,6 +116,7 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
             case GOAL_SET:
                 return new PathingCommand(this.goal, PathingCommandType.CANCEL_AND_SET_GOAL);
             case WAITING_FOR_TABLES:
+                holdLadder();
                 if (airWaitTicks > 0) {
                     airWaitTicks--; // (see the mid air retry below: wait for where we land, tables or no tables)
                     return new PathingCommand(this.goal, PathingCommandType.REQUEST_PAUSE);
@@ -166,12 +167,18 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
                 return new PathingCommand(this.goal, PathingCommandType.REQUEST_PAUSE);
             }
             case PATH_REQUESTED:
+                holdLadder(); // (and while the search runs: the executor takes the keys over when there's a path)
                 // return FORCE_REVALIDATE_GOAL_AND_PATH just once
                 tableMisses = PendingTables.misses();
                 PathingCommand ret = new PathingCommand(this.goal, PathingCommandType.FORCE_REVALIDATE_GOAL_AND_PATH);
                 this.state = State.EXECUTING;
                 return ret;
             case EXECUTING:
+                if (baritone.getPathingBehavior().getCurrent() == null) {
+                    holdLadder();
+                } else {
+                    holdingLadder = false; // (the executor's keys now)
+                }
                 if (calcFailed && tableRetries < TABLE_RETRIES && PendingTables.misses() != tableMisses) {
                     // the first path of a session runs into shapes nobody has worked out yet (a neo, a ladder grab, a
                     // momentum jump): "don't know" for now, worked out in a second in the background. give it that second
@@ -276,6 +283,20 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
     private int waterRetries, centreTicks;
     private int tableRetries, tableWaitTicks, airRetries, airWaitTicks, groundRetries, dropRetries, dropTicks;
     private net.minecraft.world.phys.Vec3 dropFrom = net.minecraft.world.phys.Vec3.ZERO;
+    // waiting (for a jump to be worked out, to try again) while hanging on a ladder or a vine: sneak, which is what holds
+    // a player on one. with nothing pressed a ladder is a slow fall, three blocks a second and out of the bottom of it:
+    // Dam's first ladder, caught and climbed, and gone from under us in the two seconds the next jump took to work out
+    private boolean holdingLadder;
+
+    private void holdLadder() {
+        net.minecraft.client.player.LocalPlayer p = ctx.player();
+        boolean on = p != null && p.onClimbable() && !p.onGround();
+        if (on || holdingLadder) {
+            baritone.getInputOverrideHandler().setInputForceState(Input.SNEAK, on);
+            holdingLadder = on;
+        }
+    }
+
     private long tableMisses, tableFinds;
     // at least this long between two looks, however fast the answers come in
     private static final int FOUND_WAIT_TICKS = 10;
@@ -360,6 +381,10 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
         this.groundRetries = 0;
         this.dropRetries = 0;
         this.waterRetries = 0;
+        if (holdingLadder) {
+            baritone.getInputOverrideHandler().setInputForceState(Input.SNEAK, false);
+            holdingLadder = false;
+        }
         if (this.state == State.DROPPING || this.state == State.CENTRING) {
             baritone.getInputOverrideHandler().setInputForceState(Input.MOVE_FORWARD, false);
         }
