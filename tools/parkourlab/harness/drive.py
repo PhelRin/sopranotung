@@ -1,21 +1,16 @@
 #!/usr/bin/env python3
-"""Parkour harness: drives the dev client (client.sh) on DISPLAY :99 through xdotool and reads its log.
-
-It types into chat like a player, so the bot runs exactly as it does in game. Results come from the Lab's own chat lines
-("Section done", a level's "checkpoint N of M" and "done!"). PARKOURLAB_JSON points at gen.py's course.json.
+"""Parkour harness: drives the dev client on DISPLAY :99 through xdotool and reads its log.
 
   drive.py cmd "<chat text>"              type a chat line (a command or #command)
   drive.py section N [timeout_s] [runs]    from checkpoint N, #goto checkpoint N+1, wait for "Section done", report
-  drive.py course FIRST LAST [timeout_s]   every section from FIRST to LAST once
-  drive.py level NAME [timeout_s] [runs]   one of the recorded levels (parkourlab:level/NAME), #goto its finish
   drive.py shot out.png                    screenshot of the game window
 """
 import json, os, re, subprocess, sys, time
 
 ENV = dict(os.environ, DISPLAY=":99")
-REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-LOG = os.environ.get("HLOG", os.path.join(REPO, "fabric", "run", "client", "logs", "latest.log"))
-COURSE = os.environ.get("PARKOURLAB_JSON", "course.json")  # tools/parkourlab/gen.py writes it
+LOG = os.environ.get("HLOG", "/home/claude/sopranotung/fabric/run/client/logs/latest.log")
+COURSE = os.environ.get("PARKOURLAB_JSON",
+                        "/tmp/claude-0/-home-claude/cb579e63-ec3c-5b07-b794-3f646ed8a106/scratchpad/lab/course.json")
 
 
 def x(*a):
@@ -71,6 +66,11 @@ def section(n, timeout, runs):
         time.sleep(0.5)
         cmd("/function parkourlab:cp/%d" % n)
         time.sleep(2.0)
+        if os.environ.get("CAM_YAW"):
+            # the free look camera somewhere other than down the course (east, where the checkpoints leave it): the bot's
+            # jumps must not depend on where the player happens to be looking
+            cmd("/tp @s ~ ~ ~ %s 15" % os.environ["CAM_YAW"])
+            time.sleep(0.8)
         off = log_size()
         cmd("#goto %d %d %d" % (tx, ty, tz))
         t0 = time.time()
@@ -83,6 +83,8 @@ def section(n, timeout, runs):
                 break
         if res is None:
             res = {"run": r, "ok": False, "s": timeout}
+        tail = log_since(off)
+        res["fell"] = len(re.findall(r"\[fall\]|fell", tail, re.I))
         results.append(res)
         print(json.dumps(res), flush=True)
     cmd("#stop")
