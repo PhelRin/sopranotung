@@ -374,6 +374,7 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
     // how long a search that finds nothing waits on the jumps still being worked out from round its start before it goes
     // somewhere new instead, and how near the start (blocks) those jumps' takeoffs have to be
     static final long EXPLORE_AFTER_MS = 30_000;
+    static final long ASKED_WAIT_MS = 6_000;
     static final double EXPLORE_PENDING_NEAR = 2.5;
 
     // the node the search got to that's furthest along the remembered way (and a few cells along at least), or null
@@ -529,8 +530,11 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
         // back the way it came. Chess (harder), the leap off the third block)
         boolean young = numNodes > 0 && baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) < EXPLORE_AFTER_MS;
         boolean waitHere = young && baritone.pathing.tungsten.NeoSearches.pendingNear(startX, startY, startZ, EXPLORE_PENDING_NEAR);
-        boolean waitOnTheWay = young && context.routeGuide != null && context.routeGuide.alongNear(startX, startY, startZ) >= 0
-                && (waitHere || baritone.pathing.movement.movements.PendingTables.misses() != missesAtStart);
+        // (a few seconds for that one: an answer that was on its way is there by the next look, and one that isn't coming
+        // shouldn't hold a part path up for half a minute)
+        boolean justAsked = numNodes > 0 && baritone.pathing.movement.movements.PendingTables.misses() != missesAtStart
+                && baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) < ASKED_WAIT_MS;
+        boolean waitOnTheWay = (waitHere || justAsked) && context.routeGuide != null && context.routeGuide.alongNear(startX, startY, startZ) >= 0;
         double bestDist = 0;
         for (int i = 0; i < COEFFICIENTS.length; i++) {
             if (bestSoFar[i] == null) {

@@ -1,10 +1,54 @@
-# Parkour Lab v8 (bot v20)
+# Parkour Lab v8 (bot v21)
 
 A test course for Soprano's parkour: 26 sections, each aimed at one kind of jump, ending in a finale that strings a bit of every section together. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
 
 The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs east (+x) for about 890 blocks. Gold pads are checkpoints. Fall below y 140, or into lava, and you're put back on your last one.
 
-## What's new in bot v20 (same course, v8)
+## What's new in bot v21 (same course, v8)
+
+**The whole Lab, first try, no falls.** From a fresh copy of your routes, every section from its checkpoint: no falls in any of the runs (the numbers are in the table below; v20 on the same day, same routes: 7, 9 and 14 falls in three runs). As one `#goto` from the start to the last gold pad: no falls either. Seven of the nine recorded levels are done first try with no falls; Dam gets to checkpoint 6 of 10 and Desert to 3 of 8, both without falling, and stop there.
+
+What changed:
+
+- **The game now does exactly what the bot worked out.** New setting `exactAimInJumps` (on). While a Tungsten jump is flown its aim goes on as asked: no `randomLooking113` wobble (a degree either way, every tick) and no rounding to mouse steps. Two more things the game did that the bot's physics didn't know about are held off for the length of the jump: letting go of forward and pressing it again inside vanilla's double tap window started a sprint nobody asked for, and whether a brush against a wall keeps the sprint was judged by where the free look camera pointed, so the same jump worked or didn't depending on which way you were looking. With all three, 178 of a run's 179 jumps were on the planned positions to the ten thousandth of a block (the other, out of water, to 6 thousandths). Turn it off on a server that looks for an aim too exact to be a mouse; the jump trace has the old wobble's effect in its OFF column.
+- **Every in-game fall could then be replayed offline**, tick for tick, and fixed one by one:
+  - A ladder caught with sideways speed was called done on the first tick in its cell and slid out the side (Combo, the finale). Done now means the slide ends inside the cell.
+  - A jump handed over while the last one was still coming down took the touchdown for "came down off the landing" (three a run).
+  - Out of water: the planner tried the jump from spots the real bob never reaches. It treads to the same two spots now, in the plan and in the game (Water blocks: was 0 of 12 offline and a fall most runs, now 12 of 12).
+  - A running neo is fitted to where the bot really stands when it goes, instead of where the table said it would be (Triple neos fell twice a run).
+  - A walk off onto slime that the planner hadn't drawn was called a fall half way down.
+- **Neo chains (16) took 100 to 160 s, now about 38.** Three things: every background jump search gets a quick look (a third of a second) before any gets its whole budget, so the jump the path is waiting on no longer sits behind eight that come to nothing; the bot waits where a jump is being worked out instead of wandering off and back; and a block the server sends again unchanged no longer throws away everything worked out about that chunk.
+- **Levels.** A searched jump is started from where its own plan starts (Chess (hard) stood on the stair before the diorite walls for good). The guide can join four recordings end to end, and a wander is never planned ahead from the end of a path (Chess (harder) turned round at its third block). The bot holds on to a ladder while it waits for the next jump (Dam's first ladder was gone from under it in two seconds), and a jump the bot searches for on the spot may not go by way of a block that puts you back.
+- **A vine that has grown sideways** no longer sends the climb off the top the wrong way (Slime to ladder's vine had, in the test world).
+
+**How v21 did, in game** (a fresh copy of your routes every run, the same harness as below):
+
+| | v20 | v21 |
+|---|---|---|
+| The whole Lab, each section from its checkpoint | 725 s / 9 falls, 862 s / 14, 625 s / 7 | LAB_RUNS |
+| The same with the camera turned 140 degrees away from the course | | LAB_CAM |
+| The whole Lab as one `#goto` | | LAB_THROUGH |
+| Neo chains (16) | 100 to 160 s | LAB_16 |
+
+| Level | before (best of any version) | v21, first try |
+|---|---|---|
+| Aqua | done, 36 s | LV_AQUA |
+| Candy | done, 24 s | LV_CANDY |
+| Chess | done, 45 s | LV_CHESS |
+| Hell | done, 128 s, 1 fall (v20: checkpoint 4 of 8) | LV_HELL |
+| Endurance | done, 422 s, 1 fall | LV_ENDURANCE |
+| Chess (hard) | done, 101 s, 1 fall | LV_CHESSHARD |
+| Chess (harder) | done once, 445 s, 3 falls (v20: not past the start) | LV_CHESSHARDER |
+| Dam | checkpoint 6 of 10, with falls | LV_DAM |
+| Desert | checkpoint 3 of 8 | LV_DESERT |
+
+**What's left.** Dam stops at the ladder under the fence after checkpoint 6 (on top of the fence, back down into the ladder, along it: your `dam-ladder` recording), and Desert at the log post after checkpoint 3. Neither falls there, the planner has no way on. When the bot has no way on it still gives up after its ten looks and stands there.
+
+**Tools added** (`harness/`, paths as on the test machine): `restart.sh` (a fresh copy of the routes and a new client), `collect.sh` (whole-Lab runs, results and logs kept per run), `drive.py through A B` (one `#goto`), `CAM_YAW=140` (the camera turned away), `rp.sh` (one jump replayed offline from a jump trace's first line, `PilotReplay`), `sc.sh` (the scorecard with exact aim). Debug output, all off unless the environment variable is set: `SOPRANO_NEO_LOG` (background searches, the executor's rewinds), `SOPRANO_ASTAR_NODE=x,y,z` (every move A* gets out of one block), `SOPRANO_GUIDE_LOG` (which recording is being followed), `TUNGSTEN_SIM_DEBUG`.
+
+Not done for this version: a screen recording from your own game (upstream asks for one on a pull request that changes what the bot does in game).
+
+## What was new in bot v20 (same course, v8)
 
 Everything below was run in a real 26.3 client (the harness in `harness/`, see the end of this section), against v18 in the same world with the same learned routes, not just in the sim.
 
