@@ -948,6 +948,8 @@ public final class RouteMemory {
                     }
                     exact.add(jumpKey(ax, ay, az, bx, by, bz));
                     exact.add(jumpKey(ax, ay, az, bx, by - 1, bz));
+                    // (and a block higher: on a bottom slab the trail has the slab's own cell, the grid the cell over it)
+                    exact.add(jumpKey(ax, ay, az, bx, by + 1, bz));
                     for (int[] u : near) {
                         for (int[] v : near) {
                             out.add(jumpKey(ax + u[0], ay, az + u[1], bx + v[0], by, bz + v[1]));

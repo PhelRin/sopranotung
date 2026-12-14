@@ -1415,7 +1415,8 @@ public final class TungstenJumps {
                     + " movementNeo " + (neo != null && movementNeoDoes(context, src, dest)));
         }
         if (schedule && context.trailFloors != null && offTrailFloor(context, dest.x, dest.y, dest.z)
-                && (context.routeGuide == null || context.routeGuide.along(dest.x, dest.y, dest.z) < 0)) {
+                && (context.routeGuide == null || context.routeGuide.along(dest.x, dest.y, dest.z) < 0
+                && context.routeGuide.along(dest.x, dest.y - 1, dest.z) < 0)) {
             // a landing A* is going to turn down whatever comes back (a floor the remembered trail never stood on, off the
             // trail: AStarPathFinder): no background search for it. each one that comes to nothing is seconds of the one
             // worker's time, with the jump the path is waiting on behind it (Lab 16's tuff brick pad: thirteen seconds)
