@@ -259,6 +259,15 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         }
     }
 
+    // the yaw of this tick's target when it's one that asked to be applied exactly (a Tungsten jump being flown, see
+    // exactAimInJumps), null otherwise. while there is one the player's own tick goes by it too where vanilla would read
+    // the camera (MixinClientPlayerEntity: whether a brush against a wall is a graze that keeps the sprint), so what the
+    // jump does is what the sim says it does wherever the free look camera happens to point
+    public Float exactYaw() {
+        Target t = this.target;
+        return t != null && t.exact ? Float.valueOf(peek(t).getYaw()) : null;
+    }
+
     // the yaw moveRelative is going to use this tick: the target's if one is set, else our own. EdgeSettle picks its keys off it
     public float pendingMoveYaw() {
         return this.target != null ? peek(this.target).getYaw() : ctx.player().getYRot();

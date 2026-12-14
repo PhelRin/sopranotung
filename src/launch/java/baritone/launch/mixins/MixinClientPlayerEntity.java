@@ -138,6 +138,43 @@ public class MixinClientPlayerEntity {
     }
 
     @Shadow
+    protected int sprintTriggerTime;
+
+    // a Tungsten jump being flown with the aim exact (exactAimInJumps) is played key for key off a sim of the player, and
+    // the sim has no double tap: W let go and pressed again inside vanilla's sprint window starts a sprint nobody asked
+    // for, a third more push than the plan has for as long as W stays down (the fine steps onto a takeoff spot are
+    // exactly that, tap after tap). no window while one is flown
+    @Inject(
+            method = "aiStep",
+            at = @At("HEAD"),
+            require = 0
+    )
+    private void noDoubleTapSprint(CallbackInfo ci) {
+        IBaritone baritone = BaritoneAPI.getProvider().getBaritoneForPlayer((LocalPlayer) (Object) this);
+        if (baritone != null && ((LookBehavior) baritone.getLookBehavior()).exactYaw() != null) {
+            this.sprintTriggerTime = 0;
+        }
+    }
+
+    // and whether a brush against a wall is a graze that keeps the sprint (under 8 degrees off where the keys point) is
+    // worked out from the yaw the keys really went by this tick (the jump's own, MixinEntity.moveRelativeHead), not the
+    // camera's: with free look on the camera is wherever the user left it, and the same jump kept or lost its sprint on
+    // the wall beside the takeoff depending on which way they happened to be looking
+    @Redirect(
+            method = "isHorizontalCollisionMinor",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/player/LocalPlayer;getYRot()F"
+            ),
+            require = 0
+    )
+    private float grazeYaw(LocalPlayer self) {
+        IBaritone baritone = BaritoneAPI.getProvider().getBaritoneForPlayer(self);
+        Float exact = baritone == null ? null : ((LookBehavior) baritone.getLookBehavior()).exactYaw();
+        return exact != null ? exact : self.getYRot();
+    }
+
+    @Shadow
     private boolean canStartSprinting() {
         // mixin swaps this for the real one, it never runs
         throw new AssertionError();

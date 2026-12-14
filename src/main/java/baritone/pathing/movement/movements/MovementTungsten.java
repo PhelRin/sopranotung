@@ -253,7 +253,9 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         }
         // a ladder neo or any other jump onto a ladder ends hanging on it, everything else standing on dest
         Landing land = landing();
-        if (feet.y < lowestPlanned - 1) {
+        // (below the planner's flight and below the one the pilot's really flying, which may go lower: Lab 17's walk off
+        // onto the slime and up to the ladder, called a fall half way down, and the bounce came up with no path to follow)
+        if (feet.y < Math.min(lowestPlanned, pilot == null ? Integer.MAX_VALUE : pilot.lowest()) - 1) {
             RouteMemory.jumped(src, dest, false);
             logDebug("tungsten jump: fell");
             dumpTrace("fell");
@@ -391,7 +393,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         double off = Double.isNaN(predX) ? 0 : Math.sqrt((player.getX() - predX) * (player.getX() - predX) + (player.getY() - predY) * (player.getY() - predY)
                 + (player.getZ() - predZ) * (player.getZ() - predZ));
         rec[recAt % REC] = new double[]{player.getX(), player.getY(), player.getZ(), v.x, v.y, v.z, player.onGround() ? 1 : 0, player.onClimbable() ? 1 : 0, off,
-                player.getYRot()};
+                player.getYRot(), player.isSprinting() ? 1 : 0, !player.horizontalCollision ? 0 : player.minorHorizontalCollision ? 1 : 2};
         PlayerSim.Controls k = d.keys();
         recKeys[recAt % REC] = d.status() + (k == null ? "" : " f" + k.forward() + (k.jump() ? " jump" : "") + (k.sprint() ? " sprint" : "")
                 + String.format(java.util.Locale.ROOT, " yaw %.2f", k.moveYaw())) + (pilot.flew() ? " flew" : "") + (pilot.following() ? " plan" : "");
@@ -414,8 +416,11 @@ public class MovementTungsten extends Movement implements CurvedMovement {
                 .append(plannedSearch != null ? ", searched plan" : "").append("): ").append(why).append('\n');
         for (int i = Math.max(0, recAt - REC); i < recAt; i++) {
             double[] r = rec[i % REC];
-            sb.append(String.format(java.util.Locale.ROOT, "  %3d (%.3f %.3f %.3f) v(%.3f %.3f %.3f)%s%s %s%s%n", i, r[0], r[1], r[2], r[3], r[4], r[5],
-                    r[6] > 0 ? " ground" : "", r[7] > 0 ? " climbing" : "", recKeys[i % REC],
+            // (sprinting: the player's own flag coming into the tick. grazed / hit: last tick's move ran into something
+            // sideways, and whether the game called it minor, which keeps the sprint, or not)
+            sb.append(String.format(java.util.Locale.ROOT, "  %3d (%.3f %.3f %.3f) v(%.3f %.3f %.3f)%s%s%s%s %s%s%n", i, r[0], r[1], r[2], r[3], r[4], r[5],
+                    r[6] > 0 ? " ground" : "", r[7] > 0 ? " climbing" : "", r[10] > 0 ? " sprinting" : "", r[11] == 1 ? " grazed" : r[11] == 2 ? " hit" : "",
+                    recKeys[i % REC],
                     r[8] > 0.002 ? String.format(java.util.Locale.ROOT, " OFF %.3f (yaw was %.2f)", r[8], r[9]) : ""));
         }
         System.out.print(sb);

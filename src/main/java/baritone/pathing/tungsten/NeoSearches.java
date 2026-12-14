@@ -377,25 +377,78 @@ public final class NeoSearches {
                 }
                 continue;
             }
-            int landed = 0;
-            for (long seed = 0; seed < FLIGHTS; seed++) {
-                if (flyFrom(world, src, floorY, land, plan, seed, JITTER) == null) {
-                    landed++;
-                } else {
-                    break;
-                }
-            }
+            int landed = landed(world, src, floorY, land, plan, true);
             if (LOG) {
                 PlayerSim a = standing(fat, src, floorY), b = standing(world, src, floorY);
                 System.out.println("[neo search]   start fat " + a.x + " " + a.z + " real " + b.x + " " + b.z + " floorY " + floorY);
-                System.out.println("[neo search]   margin " + m + (VIA[attempt] && via != null ? " via" : "") + ": " + plan.ticks() + " ticks, " + landed + "/" + FLIGHTS + " flights"
-                        + (landed < FLIGHTS ? " (" + flyFrom(world, src, floorY, land, plan, landed, JITTER) + ")" : ""));
+                System.out.println("[neo search]   margin " + m + (VIA[attempt] && via != null ? " via" : "") + ": " + plan.ticks() + " ticks, " + landed + "/" + flights() + " flights"
+                        + (landed < flights() ? " (" + flight(world, src, floorY, land, plan, landed) + ")" : ""));
             }
-            if (landed == FLIGHTS) {
+            if (landed == flights()) {
                 return plan;
             }
         }
         return null;
+    }
+
+    // how many of the trial flights of a plan land, and how many there are. with the aim exact while a jump is flown
+    // (exactAimInJumps) the game flies what the sim flies, and what's left to be wrong is where we stand when it starts: the
+    // staging stops within a few hundredths of the spot, not on it. so: from the spot, and from a little off it each way.
+    // with the aim left to wobble, sixteen flights with it wobbling the way LookBehavior wobbles it
+    static final double[][] EXACT_STARTS = {{0, 0}, {0.03, 0}, {-0.03, 0}, {0, 0.03}, {0, -0.03}};
+
+    static boolean exact() {
+        return baritone.Baritone.settings().exactAimInJumps.value;
+    }
+
+    static int flights() {
+        return exact() ? EXACT_STARTS.length : FLIGHTS;
+    }
+
+    // the i'th trial flight: null when it lands, what went wrong otherwise
+    static String flight(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Plan plan, int i) {
+        if (!exact()) {
+            return flyFrom(world, src, floorY, land, plan, i, JITTER);
+        }
+        PlayerSim sim = standing(world, src, floorY);
+        double startX = sim.x, startZ = sim.z;
+        sim.x += EXACT_STARTS[i][0];
+        sim.z += EXACT_STARTS[i][1];
+        if (i > 0 && !roomAt(world, sim.x, sim.y, sim.z)) {
+            return null; // (a wall where that start would be: nobody ends up standing there)
+        }
+        return fly(sim, land, plan, startX, startZ, i, 0);
+    }
+
+    // nothing solid where a player standing at x y z would be
+    private static boolean roomAt(CollisionProvider world, double x, double y, double z) {
+        baritone.pathing.sim.BoxList boxes = new baritone.pathing.sim.BoxList();
+        for (int bx = Mth.floor(x - 0.3); bx <= Mth.floor(x + 0.3); bx++) {
+            for (int by = Mth.floor(y) - 1; by <= Mth.floor(y + 1.8); by++) {
+                for (int bz = Mth.floor(z - 0.3); bz <= Mth.floor(z + 0.3); bz++) {
+                    world.boxes(bx, by, bz, boxes);
+                }
+            }
+        }
+        for (int b = 0; b < boxes.size(); b++) {
+            if (boxes.get(b, 0) < x + 0.3 && boxes.get(b, 3) > x - 0.3 && boxes.get(b, 2) < z + 0.3 && boxes.get(b, 5) > z - 0.3
+                    && boxes.get(b, 1) < y + 1.8 && boxes.get(b, 4) > y + 1.0E-7) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static int landed(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Plan plan, boolean all) {
+        int landed = 0;
+        for (int i = 0; i < flights(); i++) {
+            if (flight(world, src, floorY, land, plan, i) == null) {
+                landed++;
+            } else if (all) {
+                break;
+            }
+        }
+        return landed;
     }
 
     // a leap along the remembered way (TungstenJumps.trailLeap): the plain search, no margin (a start on the rim of a block
@@ -404,6 +457,11 @@ public final class NeoSearches {
     // this one, and a miss is a put back
     static final long LEAP_BUDGET = 3_000_000;
     static final int LEAP_LANDED = 12;
+
+    // (with the aim exact: from the spot itself and most of the starts beside it)
+    static int leapLanded() {
+        return exact() ? EXACT_STARTS.length - 1 : LEAP_LANDED;
+    }
 
     public static TungstenSearch.Plan solveLeap(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Region region) {
         TungstenSearch.Plan hop = leapByHops(world, src, floorY, land);
@@ -415,16 +473,11 @@ public final class NeoSearches {
     static TungstenSearch.Plan leapByHops(CollisionProvider world, BetterBlockPos src, double floorY, Landing land) {
         TungstenSearch.Plan hop = HopChain.plan(world, src, floorY, land);
         if (hop != null) {
-            int landed = 0;
-            for (long seed = 0; seed < FLIGHTS; seed++) {
-                if (flyFrom(world, src, floorY, land, hop, seed, JITTER) == null) {
-                    landed++;
-                }
-            }
+            int landed = landed(world, src, floorY, land, hop, false);
             if (LOG) {
-                System.out.println("[neo search]   leap by hops: " + hop.ticks() + " ticks, " + landed + "/" + FLIGHTS + " flights");
+                System.out.println("[neo search]   leap by hops: " + hop.ticks() + " ticks, " + landed + "/" + flights() + " flights");
             }
-            if (landed >= LEAP_LANDED) {
+            if (landed >= leapLanded()) {
                 return hop;
             }
         }
@@ -440,16 +493,11 @@ public final class NeoSearches {
             }
             return null;
         }
-        int landed = 0;
-        for (long seed = 0; seed < FLIGHTS; seed++) {
-            if (flyFrom(world, src, floorY, land, plan, seed, JITTER) == null) {
-                landed++;
-            }
-        }
+        int landed = landed(world, src, floorY, land, plan, false);
         if (LOG) {
-            System.out.println("[neo search]   leap: " + plan.ticks() + " ticks, " + landed + "/" + FLIGHTS + " flights");
+            System.out.println("[neo search]   leap: " + plan.ticks() + " ticks, " + landed + "/" + flights() + " flights");
         }
-        return landed >= LEAP_LANDED ? plan : null;
+        return landed >= leapLanded() ? plan : null;
     }
 
     // two neos in one flight: only ever turned up by the plain search with no margin (and then flies fine, the pad in the middle
@@ -461,12 +509,7 @@ public final class NeoSearches {
         if (plan == null || plan.ticks() == 0) {
             return null;
         }
-        for (long seed = 0; seed < FLIGHTS; seed++) {
-            if (flyFrom(world, src, floorY, land, plan, seed, JITTER) != null) {
-                return null;
-            }
-        }
-        return plan;
+        return landed(world, src, floorY, land, plan, true) == flights() ? plan : null;
     }
 
     static boolean fliesEveryTime(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Plan plan) {
@@ -474,6 +517,9 @@ public final class NeoSearches {
     }
 
     static boolean fliesEveryTime(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Plan plan, int flights) {
+        if (exact()) {
+            return landed(world, src, floorY, land, plan, true) == flights();
+        }
         for (long seed = 0; seed < flights; seed++) {
             if (flyFrom(world, src, floorY, land, plan, seed, JITTER) != null) {
                 return false;

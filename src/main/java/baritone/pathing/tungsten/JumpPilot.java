@@ -146,6 +146,18 @@ public final class JumpPilot {
         this.plan = plan;
         this.planAt = 0;
         this.onFallback = false;
+        for (SimState s : plan.states()) {
+            lowest = Math.min(lowest, Landing.feetY(s.y));
+        }
+    }
+
+    // the lowest (feet cell) any plan this pilot has followed goes: Integer.MAX_VALUE before the first. the flight it flies
+    // isn't always the one the planner drew (from where we really stand the rule may walk off and take the slime under the
+    // gap where the planner jumped over it), and what's a fall is measured against the one being flown
+    private int lowest = Integer.MAX_VALUE;
+
+    public int lowest() {
+        return lowest;
     }
 
     // the same, steering back onto it every tick (see track): for a searched plan, which no rule can replan
@@ -485,6 +497,15 @@ public final class JumpPilot {
             // here (asked above). going anyway was a fall as often as not (Lab 26's two hop plan: nudged into the wall beside
             // it, the sprint gone, short). a search of our own from right here instead
             fineTicks = 0;
+            if (fliesFrom(live, fallback)) {
+                // (not on the plan's states tick for tick, but flown out in the sim from right here, with the rule and the
+                // short searches picking it up where it leaves the plan, it lands: the pads between Lab 16's walls, a
+                // tenth of a block is as near the middle as the wall behind lets us stand)
+                follow(fallback);
+                onFallback = true;
+                tracking = true;
+                return Decision.press(track(live, plan, planAt++));
+            }
             return new Decision(Status.STUCK, null, "the searched plan doesn't fly from where we can stand");
         }
         if (fallback != null && off <= FINE_STAGE && (off > stageOff || speed > STAGE_STILL)) {
@@ -500,7 +521,7 @@ public final class JumpPilot {
         if (speed > STAGE_STILL) {
             return Decision.press(Keys.release(in)); // coast to a stop
         }
-        if (fallback != null && tracksFrom(live, fallback)) {
+        if (fallback != null && (tracksFrom(live, fallback) || fliesFrom(live, fallback))) {
             follow(fallback);
             onFallback = true;
             tracking = true;
@@ -579,6 +600,58 @@ public final class JumpPilot {
             return tracksFrom0(live, p);
         } finally {
             LagMeter.stop("pilot.tracksFrom", lt);
+        }
+    }
+
+    // a pilot that's only trying a flight out in the sim (fliesFrom): it goes when it gets to the spot, no asking again
+    private boolean dry;
+    private static final int DRY_TICKS = 160;
+
+    // the whole flight tried out in the sim from this state: a pilot like this one, set off down the searched plan from right
+    // here, and everything it would do after (the steering, the rule once it's off the plan, the short searches) until it's
+    // down and done. with the aim exact (exactAimInJumps) the game does what the sim does, tick for tick, so this is the
+    // flight we'd get. tracksFrom asks for more (on the plan every tick, no wall touched before the jump) and says no to
+    // plans that land all the same: a neo off a one block pad, found in the fattened world, is off its own states from the
+    // first tick in the real one
+    private boolean fliesFrom(PlayerSim live, TungstenSearch.Plan p) {
+        if (dry) {
+            return true;
+        }
+        lastWork += " flies-from";
+        long lt = LagMeter.start();
+        try {
+            JumpPilot trial = new JumpPilot(land, startX, startZ, planned);
+            trial.dry = true;
+            trial.fallback = fallback;
+            trial.ruleRefused = true;
+            trial.groundY = groundY;
+            trial.variant = variant;
+            trial.ranUp = ranUp;
+            trial.backX = backX;
+            trial.backZ = backZ;
+            trial.fineTicks = fineTicks;
+            trial.waterHeld = waterHeld;
+            trial.follow(p);
+            trial.onFallback = true;
+            trial.tracking = true;
+            PlayerSim sim = live.copy();
+            PlayerSim.Controls k = track(sim, trial.plan, trial.planAt++);
+            for (int t = 0; t < DRY_TICKS; t++) {
+                if (!Keys.step(sim, k)) {
+                    return false;
+                }
+                Decision d = trial.tick(sim);
+                if (d.status() == Status.DONE) {
+                    return true;
+                }
+                if (d.status() != Status.PRESS || d.keys() == null) {
+                    return false;
+                }
+                k = d.keys();
+            }
+            return false;
+        } finally {
+            LagMeter.stop("pilot.fliesFrom", lt);
         }
     }
 
