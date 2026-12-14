@@ -529,7 +529,7 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
         // back the way it came. Chess (harder), the leap off the third block)
         boolean young = numNodes > 0 && baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) < EXPLORE_AFTER_MS;
         boolean waitHere = young && baritone.pathing.tungsten.NeoSearches.pendingNear(startX, startY, startZ, EXPLORE_PENDING_NEAR);
-        boolean waitOnTheWay = young && context.routeGuide != null && context.routeGuide.along(startX, startY, startZ) >= 0
+        boolean waitOnTheWay = young && context.routeGuide != null && context.routeGuide.alongNear(startX, startY, startZ) >= 0
                 && (waitHere || baritone.pathing.movement.movements.PendingTables.misses() != missesAtStart);
         double bestDist = 0;
         for (int i = 0; i < COEFFICIENTS.length; i++) {
