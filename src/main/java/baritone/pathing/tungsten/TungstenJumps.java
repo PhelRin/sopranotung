@@ -1291,23 +1291,26 @@ public final class TungstenJumps {
             // from the middle, and if not from there, from the edge of the cell on the way out and the other edges. a fall
             // into one doesn't end up in the middle, and a jump that goes from the edge but not the middle was "no path",
             // the bot floating at the edge of the water with the way on right there (and found from the middle)
+            // (treading at one of the two spots the pilot treads at, at a moment of the bob once it's swinging: a start the
+            // pilot really gets to. standing starts at a few depths said yes to jumps no moment of the real bob lands, and
+            // the bot trod water for three seconds at each before giving it up: Lab 25, every time through)
             JumpPolicy.Rollout r = null;
-            double ddx0 = dest.x - src.x, ddz0 = dest.z - src.z, len0 = Math.max(1.0E-6, Math.sqrt(ddx0 * ddx0 + ddz0 * ddz0));
-            double[][] starts = {{0.5, 0.5}, {0.5 + 0.2 * ddx0 / len0, 0.5 + 0.2 * ddz0 / len0}, {0.31, 0.5}, {0.69, 0.5}, {0.5, 0.31}, {0.5, 0.69}};
-            for (double[] st : starts) {
-                for (double up : new double[]{WATER_START, 0.6}) {
-                    PlayerSim w = new PlayerSim(PlayerSim.Params.vanilla(), world);
-                    w.x = src.x + st[0];
-                    w.y = src.y + up;
-                    w.z = src.z + st[1];
-                    r = JumpPolicy.forgiving(w, land);
-                    if (r != null && r.ticks() > 0) {
+            for (int spot = 0; spot < 2 && r == null; spot++) {
+                double[] at = JumpPolicy.treadSpot(spot, src.x + 0.5, src.z + 0.5, land);
+                PlayerSim w = new PlayerSim(PlayerSim.Params.vanilla(), world);
+                w.x = at[0];
+                w.y = src.y + WATER_START;
+                w.z = at[1];
+                for (int t = 0; t < JumpPolicy.TREAD_SETTLE + JumpPolicy.TREAD_SWING && r == null; t++) {
+                    if (t >= JumpPolicy.TREAD_SETTLE) {
+                        r = JumpPolicy.forgiving(w.copy(), land);
+                        if (r != null && r.ticks() == 0) {
+                            r = null;
+                        }
+                    }
+                    if (r == null && !Keys.step(w, JumpPolicy.tread(w, at[0], at[1], land))) {
                         break;
                     }
-                    r = null;
-                }
-                if (r != null) {
-                    break;
                 }
             }
             if (r == null) {

@@ -275,6 +275,30 @@ public final class JumpPolicy {
         return new PlayerSim.Controls(0, 0, true, false, toward);
     }
 
+    // treading water at a spot, waiting to go: space held (the bob), and W back to the spot when we're off it. what the pilot
+    // presses in the water a jump goes out of until the jump lands from where the bob has us, and what the planner plays
+    // out to see that there's a moment in the bob it does land from (TungstenJumps.simulate)
+    public static PlayerSim.Controls tread(PlayerSim at, double spotX, double spotZ, Landing land) {
+        double ex = spotX - at.x - 2 * at.vx, ez = spotZ - at.z - 2 * at.vz;
+        boolean over = ex * ex + ez * ez > 0.05 * 0.05;
+        return new PlayerSim.Controls(over ? 1 : 0, 0, true, false, over ? Keys.yaw(ex, ez) : Keys.yaw(land.centerX() - at.x, land.centerZ() - at.z));
+    }
+
+    // the two spots in a water cell a jump out of it is tried from: its middle, and TREAD_LEAN towards the landing from there.
+    // i picks which, the cell is (cx, cz)'s
+    public static double[] treadSpot(int i, double cx, double cz, Landing land) {
+        double mx = Math.floor(cx) + 0.5, mz = Math.floor(cz) + 0.5;
+        if (i == 0) {
+            return new double[]{mx, mz};
+        }
+        double tx = land.centerX() - mx, tz = land.centerZ() - mz, tl = Math.max(1.0E-6, Math.sqrt(tx * tx + tz * tz));
+        return new double[]{mx + TREAD_LEAN * tx / tl, mz + TREAD_LEAN * tz / tl};
+    }
+
+    public static final double TREAD_LEAN = 0.2;
+    // ticks of treading for the bob to settle into its swing, and the ticks of one swing after that
+    public static final int TREAD_SETTLE = 30, TREAD_SWING = 16;
+
     // the water cell we're in: the one under the middle of us if it's water, else the wettest one the box touches
     private static void findColumn(PlayerSim sim, SimState now, Memo memo) {
         int fx = (int) Math.floor(now.x), fz = (int) Math.floor(now.z);
@@ -331,7 +355,7 @@ public final class JumpPolicy {
             memo.peakY = now.y;
         }
         if (memo.phase == Phase.GRIP) {
-            if (land.reached(now, 0)) {
+            if (land.reached(now, 0) && held(now, land)) {
                 memo.phase = Phase.DONE;
             } else if (!land.gripping(now)) {
                 memo.fail("let go of the ladder");
@@ -505,9 +529,16 @@ public final class JumpPolicy {
         for (PlayerSim.Controls c : options) {
             Keys.airStep(now, c.forward(), c.moveYaw(), c.sprint(), gravity, out);
             double score;
-            if (Keys.coastTo(out[0], out[1], out[2], out[3], out[4], out[5], floorY, gravity, hit)) {
+            if (land.grab() && coastInto(out, land, gravity, hit)) {
+                // a ladder: where the coast gets into its cell, and on from there by what the speed it comes in with still
+                // has in it once the grip is pushing back (GRIP_BRAKE ticks' worth). through the middle at a run is no good,
+                // nothing on a ladder stops us sideways: it has to come in slow, or early enough to stop inside
                 double dx = cx - hit[0], dz = cz - hit[1];
                 score = Math.sqrt(dx * dx + dz * dz);
+            } else if (Keys.coastTo(out[0], out[1], out[2], out[3], out[4], out[5], floorY, gravity, hit)) {
+                double dx = cx - hit[0], dz = cz - hit[1];
+                // (a ladder the coast goes past without getting into its cell: behind any that gets in)
+                score = Math.sqrt(dx * dx + dz * dz) + (land.grab() ? 10 : 0);
                 if (walls != null && blocked(walls, out[0], out[1], out[2], hit[0], floorY, hit[1])) {
                     score += 50; // that coast goes through the wall we're going round
                 }
@@ -522,6 +553,36 @@ public final class JumpPolicy {
             }
         }
         return best;
+    }
+
+    // how many ticks' worth of the speed a ladder is caught with is still to come with the grip braking it (see gripTick): the
+    // air's drag alone would be GRIP_COAST of them
+    static final double GRIP_BRAKE = 3.5;
+
+    // coast (no keys) from s (x y z vx vy vz) until the feet are in the ladder's cell: where it stops from there (see
+    // GRIP_BRAKE), into out. false if the coast never gets into the cell
+    private static boolean coastInto(double[] s, Landing land, double gravity, double[] out) {
+        double x = s[0], y = s[1], z = s[2], vx = s[3], vy = s[4], vz = s[5];
+        for (int i = 0; i < 40; i++) {
+            if (net.minecraft.util.Mth.floor(x) == land.x() && net.minecraft.util.Mth.floor(z) == land.z() && net.minecraft.util.Mth.floor(y) == land.y()) {
+                out[0] = x + GRIP_BRAKE * vx;
+                out[1] = z + GRIP_BRAKE * vz;
+                return true;
+            }
+            if (y < land.y() - 1 && vy < 0) {
+                return false;
+            }
+            if (Math.abs(vy) < 0.003) {
+                vy = 0.0;
+            }
+            x += vx;
+            y += vy;
+            z += vz;
+            vx *= 0.91F;
+            vz *= 0.91F;
+            vy = (vy - gravity) * 0.98F;
+        }
+        return false;
     }
 
     // on the landing, still moving: W held facing back the way we came stops us in a couple of ticks, but a tick of it too many
@@ -597,7 +658,13 @@ public final class JumpPolicy {
                 return 1000;
             }
             SimState s = SimState.of(p);
-            if (land.grab() ? land.gripping(s) : s.onGround && onTheBlock(s, land)) {
+            if (land.grab() && land.gripping(s)) {
+                // caught: sooner is better, but not going too fast to stop in the cell (see coastInto)
+                double rx = s.x + GRIP_BRAKE * s.vx - land.x(), rz = s.z + GRIP_BRAKE * s.vz - land.z();
+                double over = Math.max(Math.max(GRIP_MARGIN - rx, rx - (1 - GRIP_MARGIN)), Math.max(GRIP_MARGIN - rz, rz - (1 - GRIP_MARGIN)));
+                return t + Math.min(60, 100 * Math.max(0, over));
+            }
+            if (!land.grab() && s.onGround && onTheBlock(s, land)) {
                 return t;
             }
             if (s.onGround || s.y < land.floor() - 1.5) {
@@ -615,6 +682,19 @@ public final class JumpPolicy {
 
     private static final double LEAD = 4.0;
 
+    // a ladder only holds us up and down. sideways there's nothing but the air's drag (0.91 a tick), so the speed we caught it
+    // with carries on for 1 / (1 - 0.91) ticks' worth: eleven times this tick's
+    static final double GRIP_COAST = 11;
+    // caught and going to stay caught: where the speed we still have leaves us is inside the cell with this much to spare.
+    // in the cell and still sliding isn't there yet, the slide takes us out of the far side of it and down (Lab 17's and the
+    // finale's ladders, jumped at from the side: half the falls there were)
+    static final double GRIP_MARGIN = 0.1;
+
+    static boolean held(SimState now, Landing land) {
+        double rx = now.x + GRIP_COAST * now.vx - land.x(), rz = now.z + GRIP_COAST * now.vz - land.z();
+        return rx >= GRIP_MARGIN && rx <= 1 - GRIP_MARGIN && rz >= GRIP_MARGIN && rz <= 1 - GRIP_MARGIN;
+    }
+
     // on the ladder: hold jump to climb up to the landing's cell, let go to slide down to it
     private static PlayerSim.Controls gripTick(SimState now, Landing land, float toward, Memo memo) {
         if (++memo.gripTicks > MAX_GRIP) {
@@ -622,11 +702,14 @@ public final class JumpPolicy {
             return Keys.release(toward);
         }
         // hold the column: a vine has no box and a ladder only has one on one side, so whatever sideways speed we caught it
-        // with carries us straight out the other side unless something pushes back. W at the middle while we're off it
-        double off = land.horizontalDistance(now.x, now.z);
-        int forward = off > 0.12 ? 1 : 0;
-        boolean up = Landing.feetY(now.y) < land.y();
-        return new PlayerSim.Controls(forward, 0, up, false, toward);
+        // with carries us straight out the other side unless something pushes back. W from where that speed is taking us
+        // back to the middle (where we are says nothing: just in at one side and going fast is on its way out of the other)
+        double ex = land.centerX() - now.x - GRIP_COAST * now.vx, ez = land.centerZ() - now.z - GRIP_COAST * now.vz;
+        int forward = ex * ex + ez * ez > 0.12 * 0.12 ? 1 : 0;
+        // (and while the slide is being stopped, don't slide down out of the bottom of the cell meanwhile: the ladder may end
+        // there. a tap of jump in its lower part keeps us in it)
+        boolean up = Landing.feetY(now.y) < land.y() || now.vy <= 0 && now.y < land.y() + 0.35;
+        return new PlayerSim.Controls(forward, 0, up, false, forward == 1 ? Keys.yaw(ex, ez) : toward);
     }
 
     // does a box going in a straight line from a to b (feet), at body height over the higher of the two, run into anything.

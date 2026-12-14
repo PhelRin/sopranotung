@@ -69,7 +69,7 @@ public final class JumpPilot {
     private boolean flew;
     // ticks spent treading water before a jump out of it, waiting for a start it lands from (see tick)
     private int waterHeld;
-    static final int WATER_HOLD = 60;
+    static final int WATER_HOLD = 2 * (JumpPolicy.TREAD_SETTLE + JumpPolicy.TREAD_SWING);
     // done backing up for a run up (or never had one), running at it now
     private boolean ranUp;
     private double backX = Double.NaN, backZ = Double.NaN;
@@ -219,6 +219,16 @@ public final class JumpPilot {
             if (!flew) {
                 groundY = live.y;
             }
+        } else if (!flew && Double.isNaN(groundY) && plan == null) {
+            // handed the player still in the air, on the way down onto the block this jump goes from (the movement before
+            // counts itself done once the feet are in the cell): that's the last jump's flight, not this one's. called this
+            // one's, the touchdown on the takeoff read as "came down off the landing" and the whole path was thrown away
+            // (three times a go round the Lab). wait for the touchdown
+            PlayerSim.Controls wait = arriving(live);
+            if (wait != null) {
+                return Decision.press(wait);
+            }
+            flew = true;
         } else if (!flew && !overTakeoff(live) && !steppingDown(live)) {
             // off the ground and not over the floor it left: a hop along the runway (head hitter, ice) isn't the jump yet
             flew = true;
@@ -285,8 +295,11 @@ public final class JumpPilot {
             // (Lab 25, out of 1765 163 996 for the block at 1770: 3 of 5 across). see that it lands from here first, and
             // tread water in the cell until it does: the bob settles us where the planner had us
             if (JumpPolicy.bestFrom(live.copy(), land, live.y) == null) {
+                // (at the spots the planner tried it from, the middle first and then leaning at the landing: the bob alone
+                // leaves us wherever we came in, a corner of the cell as often as not, and from there it never does land)
+                double[] spot = JumpPolicy.treadSpot(waterHeld < WATER_HOLD / 2 ? 0 : 1, startX, startZ, land);
                 waterHeld++;
-                return Decision.press(new PlayerSim.Controls(0, 0, true, false, Keys.yaw(land.centerX() - live.x, land.centerZ() - live.z)));
+                return Decision.press(JumpPolicy.tread(live, spot[0], spot[1], land));
             }
             waterHeld = -1; // it lands from here: go, and don't ask again mid swim
         }
@@ -323,6 +336,33 @@ public final class JumpPilot {
                 return Decision.press(keys);
         }
     }
+
+    // the keys that bring a player in the air down near the takeoff spot within half a second (nothing held, or failing that
+    // W at the spot), null when neither does: then it isn't an arrival (a start in water, off a ladder, or a real fall)
+    private PlayerSim.Controls arriving(PlayerSim live) {
+        if (live.climbing || live.copy().waterNow()) {
+            return null;
+        }
+        float at = Keys.yaw(startX - live.x, startZ - live.z);
+        for (PlayerSim.Controls keys : new PlayerSim.Controls[]{Keys.release(at), Keys.push(at, false)}) {
+            PlayerSim probe = live.copy();
+            for (int t = 0; t < ARRIVE_TICKS; t++) {
+                if (!Keys.step(probe, t == 0 ? keys : Keys.release(at))) {
+                    break;
+                }
+                if (probe.onGround) {
+                    if (Math.abs(probe.x - startX) < ARRIVE_NEAR && Math.abs(probe.z - startZ) < ARRIVE_NEAR) {
+                        return keys;
+                    }
+                    break;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static final int ARRIVE_TICKS = 10;
+    private static final double ARRIVE_NEAR = 0.8;
 
     // in the air over the floor we took off from, at its height: one of the hops along a runway, and it comes down on it
     // off the ground going down, not up (no jump in it), and over a floor a little under the one we left: walked off the
@@ -441,12 +481,11 @@ public final class JumpPilot {
             return Decision.press(track(live, plan, planAt++));
         }
         if (fallback != null && off <= 0.12 && speed <= STAGE_NEAR_SPEED && ++fineTicks > FINE_GIVE_UP) {
-            // been at it a while and it won't settle any closer: go from here, the steering takes up the rest
+            // been at it a while and it won't settle any closer, and steered back onto as it goes the plan doesn't land from
+            // here (asked above). going anyway was a fall as often as not (Lab 26's two hop plan: nudged into the wall beside
+            // it, the sprint gone, short). a search of our own from right here instead
             fineTicks = 0;
-            follow(fallback);
-            onFallback = true;
-            tracking = true;
-            return Decision.press(track(live, plan, planAt++));
+            return new Decision(Status.STUCK, null, "the searched plan doesn't fly from where we can stand");
         }
         if (fallback != null && off <= FINE_STAGE && (off > stageOff || speed > STAGE_STILL)) {
             // a searched plan wants the exact spot, and one tick of W is a fifth of a block by the time it's coasted out:
@@ -461,13 +500,13 @@ public final class JumpPilot {
         if (speed > STAGE_STILL) {
             return Decision.press(Keys.release(in)); // coast to a stop
         }
-        if (fallback != null) {
+        if (fallback != null && tracksFrom(live, fallback)) {
             follow(fallback);
             onFallback = true;
             tracking = true;
             return Decision.press(track(live, plan, planAt++));
         }
-        return new Decision(Status.STUCK, null, "the rule has nothing from here");
+        return new Decision(Status.STUCK, null, fallback != null ? "the searched plan doesn't fly from its own start" : "the rule has nothing from here");
     }
 
     private static final boolean FINE_DEBUG = System.getenv("FINE_DEBUG") != null;
