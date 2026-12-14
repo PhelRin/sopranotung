@@ -236,6 +236,11 @@ public class CubeDebug {
         String[] p = jump.trim().split("\\s+");
         BetterBlockPos src = new BetterBlockPos(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]));
         Landing land = new Landing(Integer.parseInt(p[3]), Integer.parseInt(p[4]), Integer.parseInt(p[5]));
+        if (System.getenv("CUBE_LANDING_AS_PLANNED") != null) {
+            // (the landing the planner would make of that cell: a slab's, a ladder's, a stair's)
+            baritone.api.BaritoneAPI.getSettings().considerPotionEffects.value = false;
+            land = TungstenJumps.landing(new VineLogPathTest.Ctx(w), new BetterBlockPos(land.x(), land.y(), land.z()));
+        }
         double floorY = Double.parseDouble(p[6]);
         SafeCollision world = new SafeCollision(w);
         if (System.getenv("CUBE_BOXES") != null) {

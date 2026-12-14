@@ -814,7 +814,8 @@ public final class TungstenJumps {
     static final int LEDGE_RANGE = 7, LEDGE_UP = 2, LEDGE_DOWN = 3;
 
     static boolean ledgeCandidate(CalculationContext context, int x, int y, int z, int dx, int dy, int dz) {
-        if (Math.max(Math.abs(dx), Math.abs(dz)) < 2 || dy > LEDGE_UP || dy < -LEDGE_DOWN || -dy > context.maxFallHeightNoWater
+        // (next door only when it's up: a step up too high for an ascend, by way of something between, a ladder's top)
+        if (Math.max(Math.abs(dx), Math.abs(dz)) < (dy >= 1 ? 1 : 2) || dy > LEDGE_UP || dy < -LEDGE_DOWN || -dy > context.maxFallHeightNoWater
                 || dx * dx + dz * dz > LEDGE_RANGE * LEDGE_RANGE || !context.isLoaded(x + dx, z + dz)) {
             return false;
         }
