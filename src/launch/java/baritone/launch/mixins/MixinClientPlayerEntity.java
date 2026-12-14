@@ -120,6 +120,15 @@ public class MixinClientPlayerEntity {
         if (baritone == null) {
             return instance.sprint();
         }
+        if (SPRINT_LOG) {
+            LocalPlayer self = (LocalPlayer) (Object) this;
+            SprintStateEvent probe = new SprintStateEvent();
+            baritone.getGameEventHandler().onPlayerSprintState(probe);
+            System.out.println("[sprint] key asked: event " + probe.getState() + ", sprinting " + self.isSprinting() + ", can start " + this.canStartSprinting()
+                    + ", forward " + self.input.hasForwardImpulse() + " " + self.input.getMoveVector().y + ", keys " + self.input.keyPresses
+                    + ", hit " + self.horizontalCollision + " minor " + self.minorHorizontalCollision + ", crouching " + self.isCrouching()
+                    + ", at " + self.position());
+        }
         // a crit hop in the air. checked before the event so nobody's opinion (a path, the toggle) can outvote it, the lock
         // only lives while the hop keeps asking for it
         if (((InputOverrideHandler) baritone.getInputOverrideHandler()).sprintLocked()) {
@@ -136,6 +145,10 @@ public class MixinClientPlayerEntity {
         }
         return instance.sprint();
     }
+
+    // SOPRANO_SPRINT_LOG: what the sprint question was answered with every tick, into the log
+    @Unique
+    private static final boolean SPRINT_LOG = System.getenv("SOPRANO_SPRINT_LOG") != null;
 
     @Shadow
     protected int sprintTriggerTime;
@@ -201,6 +214,12 @@ public class MixinClientPlayerEntity {
         }
         SprintStateEvent event = new SprintStateEvent();
         baritone.getGameEventHandler().onPlayerSprintState(event);
+        if (SPRINT_LOG) {
+            System.out.println("[sprint] tick: event " + event.getState() + ", sprinting " + self.isSprinting() + ", can start " + this.canStartSprinting()
+                    + ", forward " + self.input.hasForwardImpulse() + " " + self.input.getMoveVector().y + ", keys " + self.input.keyPresses
+                    + ", hit " + self.horizontalCollision + " minor " + self.minorHorizontalCollision + ", slowly " + self.isMovingSlowly()
+                    + ", using " + self.isUsingItem() + ", at " + self.position());
+        }
         // only ever start, never stop. null and false leave it to vanilla (or vfp) exactly like before.
         // once we're sprinting canStartSprinting is false, so vanilla's start block skips and its stop checks still run
         if (!Boolean.TRUE.equals(event.getState()) || !this.canStartSprinting()) {
