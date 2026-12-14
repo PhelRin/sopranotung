@@ -34,6 +34,16 @@ public final class HopChain {
     static final int MAX_RUN = 6, MAX_HOPS = 2, MAX_TICKS = 80;
     // aimed at the landing's middle, or this far to either side of it
     static final double[] SIDES = {0, 0.2, -0.2};
+    static final double[] SOFT_SIDES = {0.35, -0.35, 0.5, -0.5};
+    // where on the block the hop on the spot starts: this far behind its middle (away from the landing) and to either side,
+    // never further from the middle than SPOT_MAX on either axis (the box is still well on the block there)
+    static final double[] SPOT_BACK = {0.7, 0.45}, SPOT_SIDE = {0, 0.3, -0.3, 0.6, -0.6};
+    static final double SPOT_MAX = 0.6, SPOT_NEAR = 0.2;
+    static final int SPOT_TICKS = 30;
+
+    private static double clamp(double off) {
+        return Math.max(-SPOT_MAX, Math.min(SPOT_MAX, off));
+    }
     // and it has to make it with the aim this many degrees off either way too (LookBehavior's wobble)
     static final float JITTER = 1.0F;
     // ticks of backing off first (S held, facing the landing), as far as the block goes
@@ -81,6 +91,31 @@ public final class HopChain {
                     TungstenSearch.Plan p = fly(world, src, floorY, land, back, run, ax, az, Double.NaN, Double.NaN, 0F);
                     if (p != null && fly(world, src, floorY, land, back, run, ax, az, Double.NaN, Double.NaN, JITTER) != null
                             && fly(world, src, floorY, land, back, run, ax, az, Double.NaN, Double.NaN, -JITTER) != null) {
+                        return p;
+                    }
+                }
+            }
+        }
+        // a hop on the spot first, from the back of the block: lands on its far end already moving, and the jump from there
+        // goes a block further than any from standing on it. aimed wider to either side too: a post next to the landing
+        // (Desert's log after stop 3) is flown round, not at
+        List<double[]> wide = new ArrayList<>(aims);
+        for (double side : SOFT_SIDES) {
+            wide.add(new double[]{land.centerX() + px * side, land.centerZ() + pz * side});
+        }
+        double ux = dx / dist, uz = dz / dist;
+        for (double behind : SPOT_BACK) {
+            for (double side : SPOT_SIDE) {
+                double[] spot = {src.x + 0.5 + clamp(px * side - ux * behind), src.z + 0.5 + clamp(pz * side - uz * behind)};
+                for (double[] aim : wide) {
+                    double ax = aim[0], az = aim[1];
+                    TungstenSearch.Plan p = fly(world, src, floorY, land, 0, 0, ax, az, Double.NaN, Double.NaN, 0F, 1.0, spot);
+                    if (p != null && fly(world, src, floorY, land, 0, 0, ax, az, Double.NaN, Double.NaN, VIA_JITTER, 1.0, spot) != null
+                            && fly(world, src, floorY, land, 0, 0, ax, az, Double.NaN, Double.NaN, -VIA_JITTER, 1.0, spot) != null
+                            && fly(world, src, floorY, land, 0, 0, ax, az, Double.NaN, Double.NaN, 0F, VIA_DRAG, spot) != null) {
+                        if (LOG) {
+                            System.out.printf("[hop chain] a hop on the spot first: from %.2f %.2f aim %.2f %.2f%n", spot[0], spot[1], ax, az);
+                        }
                         return p;
                     }
                 }
@@ -174,10 +209,20 @@ public final class HopChain {
         return fly(world, src, floorY, land, back, run, ax, az, viaX, viaZ, aimError, 1.0);
     }
 
-    // drag: what's left of the speed across each tick in the air, on top of what the sim takes (1: none). a plan that only
-    // just makes it in the sim falls short in the game, which is a hair slower (Chess (harder)'s stair, by half a hundredth)
     private static TungstenSearch.Plan fly(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, int back, int run, double ax,
                                            double az, double viaX, double viaZ, float aimError, double drag) {
+        return fly(world, src, floorY, land, back, run, ax, az, viaX, viaZ, aimError, drag, null);
+    }
+
+    // drag: what's left of the speed across each tick in the air, on top of what the sim takes (1: none). a plan that only
+    // just makes it in the sim falls short in the game, which is a hair slower (Chess (harder)'s stair, by half a hundredth)
+    // spot (x z, or null): walk there on the block first and stand still, and the first jump from it goes with W alone, sprint
+    // only once it's in the air. half as far as a sprint jump, so it comes down on the same block it left, at the far end of
+    // it and at speed, and the jump from there is a running one (a player's hop on the spot before a long jump off a single
+    // block). where on the block it starts decides the line it flies, so a few spots are tried
+    private static TungstenSearch.Plan fly(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, int back, int run, double ax,
+                                           double az, double viaX, double viaZ, float aimError, double drag, double[] spot) {
+        boolean soft = spot != null;
         PlayerSim sim = NeoSearches.standing(world, src, floorY);
         PlayerSim probe = sim.copy();
         List<PlayerSim.Controls> keys = new ArrayList<>();
@@ -198,6 +243,29 @@ public final class HopChain {
             keys.add(c);
             states.add(SimState.of(sim));
         }
+        for (int i = 0; soft && i < SPOT_TICKS; i++) {
+            // (walked, W let go a step short, and stood still: the hop is measured from a standstill)
+            double dx = spot[0] - sim.x, dz = spot[1] - sim.z, d = Math.sqrt(dx * dx + dz * dz), v2 = sim.vx * sim.vx + sim.vz * sim.vz;
+            boolean walk = d > SPOT_NEAR && i < SPOT_TICKS - 10;
+            if (!walk && v2 < 1.0E-6) {
+                break;
+            }
+            PlayerSim.Controls c = walk ? Keys.push(Keys.yaw(dx, dz), false) : Keys.release(Keys.yaw(land.centerX() - sim.x, land.centerZ() - sim.z));
+            if (!Keys.step(sim, c) || !sim.onGround || Math.abs(sim.y - floorY) > 1.0E-6) {
+                return null;
+            }
+            keys.add(c);
+            states.add(SimState.of(sim));
+        }
+        if (soft) {
+            // (still on it a moment later: the last step of a walk off an edge still counts as on the ground)
+            PlayerSim wait = sim.copy();
+            for (int i = 0; i < 3; i++) {
+                if (!Keys.step(wait, Keys.release(0F)) || !wait.onGround || Math.abs(wait.y - floorY) > 1.0E-6) {
+                    return null;
+                }
+            }
+        }
         double low = Math.min(floorY, land.floor()) - 1.0;
         boolean airborne = false, jumped = false;
         int hops = 0;
@@ -212,7 +280,7 @@ public final class HopChain {
             }
             float yaw = Keys.yaw(tx - sim.x, tz - sim.z) + aimError;
             boolean jump = sim.onGround && (run >= 0 ? t >= run : hops > 0 || offTheEdge(sim, yaw));
-            PlayerSim.Controls c = Keys.run(yaw, jump);
+            PlayerSim.Controls c = soft && jump && hops == 0 ? new PlayerSim.Controls(1, 0, true, false, yaw) : Keys.run(yaw, jump);
             if (jump) {
                 jumped = true;
             }
@@ -232,7 +300,7 @@ public final class HopChain {
                 airborne = true;
                 if (sim.y < low) {
                     if (LOG) {
-                        System.out.printf("[hop chain] back %d run %d aim %.2f %.2f: fell at %.3f %.3f %.3f after %d hops%n", back, run, ax, az, sim.x, sim.y, sim.z, hops);
+                        System.out.printf("[hop chain] back %d run %d%s aim %.2f %.2f: fell at %.3f %.3f %.3f after %d hops%n", back, run, soft ? String.format(" from %.2f %.2f", spot[0], spot[1]) : "", ax, az, sim.x, sim.y, sim.z, hops);
                     }
                     return null;
                 }
