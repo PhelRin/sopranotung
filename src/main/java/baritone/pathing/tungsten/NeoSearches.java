@@ -431,6 +431,14 @@ public final class NeoSearches {
         int minFeet = Math.min(src.y, land.y()), maxFeet = Math.max(src.y, land.y());
         // (a walk round it on the level is RimWalk's, tried before anything gets this far)
         boolean quick = QUICK.get();
+        if (land.grab()) {
+            // a ladder a long way off: the run at it from the right spot on the block, space held (HopChain). the search has
+            // no key for holding space in the air, and without it the catch at the very bottom of a short ladder slides off
+            TungstenSearch.Plan hop = leapByHops(world, src, floorY, land);
+            if (hop != null) {
+                return hop;
+            }
+        }
         for (int attempt = 0; attempt < MARGINS.length; attempt++) {
             if (quick && attempt != (via != null ? 0 : 2)) {
                 continue; // (the quick look: the one try that most often does it, by way of the side when there is one)
