@@ -472,6 +472,10 @@ public final class NeoSearches {
     // staging stops within a few hundredths of the spot, not on it. so: from the spot, and from a little off it each way.
     // with the aim left to wobble, sixteen flights with it wobbling the way LookBehavior wobbles it
     static final double[][] EXACT_STARTS = {{0, 0}, {0.03, 0}, {-0.03, 0}, {0, 0.03}, {0, -0.03}};
+    // how much of that a plan is tried from (1: all of it). a chain along rims a quarter of a block wide is played from
+    // within JumpPilot's STAGE_OFF_EXACT of its start or not at all, and three jumps on is no place for twice that
+    static final ThreadLocal<Double> START_SCALE = ThreadLocal.withInitial(() -> 1.0);
+    static final double CHAIN_SCALE = 0.5;
 
     static boolean exact() {
         return baritone.Baritone.settings().exactAimInJumps.value;
@@ -493,8 +497,8 @@ public final class NeoSearches {
             sim.x = plan.states().get(0).x;
             sim.z = plan.states().get(0).z;
         }
-        sim.x += EXACT_STARTS[i][0];
-        sim.z += EXACT_STARTS[i][1];
+        sim.x += EXACT_STARTS[i][0] * START_SCALE.get();
+        sim.z += EXACT_STARTS[i][1] * START_SCALE.get();
         if (i > 0 && (!roomAt(world, sim.x, sim.y, sim.z) || !standsAt(sim))) {
             return null; // (a wall where that start would be, or no floor under it: nobody ends up standing there)
         }
@@ -606,7 +610,12 @@ public final class NeoSearches {
 
     static boolean fliesEveryTime(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Plan plan, int flights) {
         if (exact()) {
-            return landed(world, src, floorY, land, plan, true) == flights();
+            START_SCALE.set(CHAIN_SCALE);
+            try {
+                return landed(world, src, floorY, land, plan, true) == flights();
+            } finally {
+                START_SCALE.set(1.0);
+            }
         }
         for (long seed = 0; seed < flights; seed++) {
             if (flyFrom(world, src, floorY, land, plan, seed, JITTER) != null) {

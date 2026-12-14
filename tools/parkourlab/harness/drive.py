@@ -40,6 +40,21 @@ def cmd(text):
     time.sleep(0.3)
 
 
+def sure(text, expect, tries=3):
+    """a command that has to take: sent again (after an Escape, in case a menu was up) until the log shows it did"""
+    for i in range(tries):
+        off = log_size()
+        cmd(text)
+        t0 = time.time()
+        while time.time() - t0 < 5:
+            if re.search(expect, log_since(off)):
+                return True
+            time.sleep(0.5)
+        x("key", "Escape")
+        time.sleep(1.0)
+    return False
+
+
 def log_size():
     try:
         return os.path.getsize(LOG)
@@ -138,7 +153,7 @@ def through(first, last, timeout):
         cmd("/tp @s ~ ~ ~ %s 15" % os.environ["CAM_YAW"])
         time.sleep(0.8)
     off = log_size()
-    cmd("#goto %d %d %d" % (tx, ty, tz))
+    sure("#goto %d %d %d" % (tx, ty, tz), r"Starting to search for path")
     t0 = time.time()
     done = {}
     while time.time() - t0 < timeout:

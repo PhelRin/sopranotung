@@ -2,6 +2,7 @@ package baritone.pathing.tungsten;
 
 import baritone.api.utils.BetterBlockPos;
 import baritone.pathing.sim.ArrayWorld;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import static org.junit.Assert.assertNotNull;
@@ -11,6 +12,13 @@ import static org.junit.Assert.assertTrue;
 // chains by way of the rims of walled blocks, the CubeCraft way: hop up onto the strip outside a wall, walk round it, run
 // along it and jump off the end
 public class LedgesTest {
+
+    @BeforeClass
+    public static void boot() {
+        // (the flights a plan is tried on depend on a setting now, and the settings want the game's registries started)
+        adris.altoclef.util.helpers.ItemFixture.boot();
+    }
+
 
     private static final int Y = 62;
 
