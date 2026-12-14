@@ -536,12 +536,18 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
         // shouldn't hold a part path up for half a minute)
         boolean justAsked = numNodes > 0 && baritone.pathing.movement.movements.PendingTables.misses() != missesAtStart
                 && baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) < ASKED_WAIT_MS;
-        boolean waitOnTheWay = (waitHere || justAsked) && context.routeGuide != null && context.routeGuide.alongNear(startX, startY, startZ) >= 0;
+        // (on the way: the guide starts from the furthest along of its cells round where we are, which can be the one up on
+        // the slab next door and not the ladder top we're standing on, a cell or two before it)
+        boolean onTheWay = false;
+        for (int dy = -1; dy <= 2 && !onTheWay && context.routeGuide != null; dy++) {
+            onTheWay = context.routeGuide.alongNear(startX, startY + dy, startZ) >= 0;
+        }
+        boolean waitOnTheWay = (waitHere || justAsked) && onTheWay;
         if (WAIT_LOG) {
             System.out.println("[wait] from " + startX + " " + startY + " " + startZ + ": nodes " + numNodes + " stuck for "
                     + baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) + " ms, pending near " + waitHere + ", just asked " + justAsked
                     + " (misses " + missesAtStart + " -> " + baritone.pathing.movement.movements.PendingTables.misses() + "), guide "
-                    + (context.routeGuide == null ? "none" : "along " + context.routeGuide.alongNear(startX, startY, startZ)) + ", waiting " + waitOnTheWay);
+                    + (context.routeGuide == null ? "none" : onTheWay ? "here" : "not here") + ", waiting " + waitOnTheWay);
         }
         double bestDist = 0;
         for (int i = 0; i < COEFFICIENTS.length; i++) {
