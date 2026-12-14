@@ -122,6 +122,12 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
                 }
                 if (!PendingTables.waiting() || ++tableWaitTicks > TABLE_WAIT_TICKS) {
                     this.state = State.PATH_REQUESTED;
+                } else if (PendingTables.finds() != tableFinds && tableWaitTicks >= FOUND_WAIT_TICKS) {
+                    // one of the jumps being worked out has turned out to be a way: look again now. the rest of the queue
+                    // (dozens of searches round here, most of them coming to nothing, seconds each) isn't what we're waiting
+                    // for, and waiting for all of it was half a minute stood next to a jump that was ready
+                    tableRetries = Math.max(0, tableRetries - 1); // (not one of the tries: it's the queue moving, not time passing)
+                    this.state = State.PATH_REQUESTED;
                 }
                 return new PathingCommand(this.goal, PathingCommandType.REQUEST_PAUSE);
             case DROPPING: {
@@ -172,6 +178,7 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
                     // and ask again, instead of telling the user there's no path the first time and finding one the second
                     tableRetries++;
                     tableWaitTicks = 0;
+                    tableFinds = PendingTables.finds();
                     logDebug("Some of the jumps here are still being worked out, trying again in a moment");
                     this.state = State.WAITING_FOR_TABLES;
                     return new PathingCommand(this.goal, PathingCommandType.REQUEST_PAUSE);
@@ -269,7 +276,9 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
     private int waterRetries, centreTicks;
     private int tableRetries, tableWaitTicks, airRetries, airWaitTicks, groundRetries, dropRetries, dropTicks;
     private net.minecraft.world.phys.Vec3 dropFrom = net.minecraft.world.phys.Vec3.ZERO;
-    private long tableMisses;
+    private long tableMisses, tableFinds;
+    // at least this long between two looks, however fast the answers come in
+    private static final int FOUND_WAIT_TICKS = 10;
 
     // which way to walk to step off into a drop, on a course that puts you back when you fall (FallFloor learned something
     // round here, or there's a remembered trail): the nearest side with nothing under it for a few blocks. null for none, or

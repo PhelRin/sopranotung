@@ -80,11 +80,26 @@ public final class NeoSearches {
     // where the player is: the jobs nearest it go first, they're the ones a path is about to want
     private static volatile double focusX = Double.NaN, focusY = Double.NaN, focusZ = Double.NaN;
 
+    // deep: the quick look (see work) came to nothing, this is the search with the whole budget
     private record Job(Key key, SnapshotCollision world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Region region,
-                       double[] via, int kind) {
+                       double[] via, int kind, boolean deep) {
         boolean combo() {
             return kind == COMBO;
         }
+    }
+
+    // a quick look first, for every search that's waiting: one try with a tenth of the budget, a third of a second where
+    // the whole thing is ten. most searches that find anything find it that soon (a neo off a pad: fifty thousand sim
+    // ticks of a million), and most that find nothing spend the lot finding that out, margin after margin. with the whole
+    // budget each in turn, the jump the path stood waiting on sat behind eight searches that came to nothing: Lab 16, a
+    // minute and a half before the first hop. the ones the quick look says nothing to get the whole budget afterwards
+    static final long QUICK_BUDGET = 100_000, QUICK_LEAP_BUDGET = 150_000;
+    // how far back in the queue a whole budget search goes (blocks squared, the way priority measures)
+    static final double DEEP_BACK = 150;
+    private static final ThreadLocal<Boolean> QUICK = ThreadLocal.withInitial(() -> false);
+
+    private static boolean quickKind(int kind) {
+        return kind == NEO || kind == COMBO || kind == LEAP_FULL || kind == BOUNCE;
     }
 
     // how long the searches to each landing (its long hash) have spent coming up with nothing lately: a landing no way to
@@ -165,7 +180,7 @@ public final class NeoSearches {
                 snap = snapshot(world, src, land, region);
             }
             synchronized (QUEUE) {
-                QUEUE.add(new Job(key, snap, src, floorY, land, region, via, kind));
+                QUEUE.add(new Job(key, snap, src, floorY, land, region, via, kind, false));
                 if (QUEUE.size() > MAX_QUEUE) {
                     // too many waiting (a long #goto asks about every wall along the way, and each holds a copy of the blocks
                     // round it): the one that would go last goes now, and gets asked again when a path comes near it
@@ -220,7 +235,7 @@ public final class NeoSearches {
         double bestD = first ? Double.MAX_VALUE : -Double.MAX_VALUE;
         for (int i = 0; i < QUEUE.size(); i++) {
             Job j = QUEUE.get(i);
-            double d = priority(j.src(), j.land(), j.kind(), i);
+            double d = priority(j.src(), j.land(), j.kind(), i) + (j.deep() ? DEEP_BACK : 0);
             if (first ? d < bestD : d >= bestD) {
                 bestD = d;
                 best = i;
@@ -278,7 +293,7 @@ public final class NeoSearches {
             double worst = -Double.MAX_VALUE;
             for (int i = 0; i < QUEUE.size(); i++) {
                 Job j = QUEUE.get(i);
-                worst = Math.max(worst, priority(j.src(), j.land(), j.kind(), i));
+                worst = Math.max(worst, priority(j.src(), j.land(), j.kind(), i) + (j.deep() ? DEEP_BACK : 0));
             }
             return priority(src, land, kind, QUEUE.size()) < worst;
         }
@@ -318,7 +333,7 @@ public final class NeoSearches {
                 TungstenSearch.CANCELLED.remove();
                 if (hop == null) {
                     synchronized (QUEUE) {
-                        QUEUE.add(new Job(job.key(), job.world(), job.src(), job.floorY(), job.land(), job.region(), job.via(), LEAP_FULL));
+                        QUEUE.add(new Job(job.key(), job.world(), job.src(), job.floorY(), job.land(), job.region(), job.via(), LEAP_FULL, false));
                     }
                     continue;
                 }
@@ -326,8 +341,11 @@ public final class NeoSearches {
                     System.out.println("[neo search] " + job.src() + " -> " + job.land() + ": " + hop.ticks() + " ticks by hops in " + (System.currentTimeMillis() - t0) + " ms, " + QUEUE.size() + " queued");
                 }
                 RESULTS.put(job.key(), hop);
+                PendingTables.found();
                 continue;
             }
+            boolean quick = !job.deep() && quickKind(job.kind());
+            QUICK.set(quick);
             try {
                 plan = job.kind() == COMBO ? solveCombo(job.world(), job.src(), job.floorY(), job.land(), job.region())
                         : job.kind() == LEAP_FULL ? solveLeapFull(job.world(), job.src(), job.floorY(), job.land(), job.region())
@@ -335,12 +353,23 @@ public final class NeoSearches {
                         : solve(job.world(), job.src(), job.floorY(), job.land(), job.region(), job.via());
             } catch (Throwable t) {
                 // a search that fell over is a search that found nothing
+            } finally {
+                QUICK.set(false);
             }
             if (LOG) {
-                System.out.println("[neo search] " + (job.kind() == LEDGES ? "(ledges) " : "") + job.src() + " -> " + job.land() + ": " + (plan == null ? "none" : plan.ticks() + " ticks")
-                        + " in " + (System.currentTimeMillis() - t0) + " ms, " + QUEUE.size() + " queued");
+                System.out.println("[neo search] " + (job.kind() == LEDGES ? "(ledges) " : quick ? "(quick) " : "") + job.src() + " -> " + job.land() + ": "
+                        + (plan == null ? "none" : plan.ticks() + " ticks") + " in " + (System.currentTimeMillis() - t0) + " ms, " + QUEUE.size() + " queued");
             }
             TungstenSearch.CANCELLED.remove();
+            if (plan == null && quick && !gone(job)) {
+                synchronized (QUEUE) {
+                    QUEUE.add(new Job(job.key(), job.world(), job.src(), job.floorY(), job.land(), job.region(), job.via(), job.kind(), true));
+                }
+                continue;
+            }
+            if (plan != null) {
+                PendingTables.found();
+            }
             if (plan == null && gone(job)) {
                 RESULTS.remove(job.key());
                 continue;
@@ -366,10 +395,14 @@ public final class NeoSearches {
                                             double[] via) {
         int minFeet = Math.min(src.y, land.y()), maxFeet = Math.max(src.y, land.y());
         // (a walk round it on the level is RimWalk's, tried before anything gets this far)
+        boolean quick = QUICK.get();
         for (int attempt = 0; attempt < MARGINS.length; attempt++) {
+            if (quick && attempt != (via != null ? 0 : 2)) {
+                continue; // (the quick look: the one try that most often does it, by way of the side when there is one)
+            }
             double m = MARGINS[attempt];
             InflatedCollision fat = new InflatedCollision(world, m, minFeet, maxFeet);
-            TungstenSearch.Plan plan = TungstenSearch.search(standing(fat, src, floorY), land, region, BUDGETS[attempt], null, floorY,
+            TungstenSearch.Plan plan = TungstenSearch.search(standing(fat, src, floorY), land, region, quick ? QUICK_BUDGET : BUDGETS[attempt], null, floorY,
                     VIA[attempt] ? via : null);
             if (plan == null || plan.ticks() == 0) {
                 if (LOG) {
@@ -486,7 +519,7 @@ public final class NeoSearches {
 
     // the full search for a leap
     static TungstenSearch.Plan solveLeapFull(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Region region) {
-        TungstenSearch.Plan plan = TungstenSearch.search(standing(world, src, floorY), land, region, LEAP_BUDGET, null);
+        TungstenSearch.Plan plan = TungstenSearch.search(standing(world, src, floorY), land, region, QUICK.get() ? QUICK_LEAP_BUDGET : LEAP_BUDGET, null);
         if (plan == null || plan.ticks() == 0) {
             if (LOG) {
                 System.out.println("[neo search]   leap: nothing");
@@ -505,7 +538,7 @@ public final class NeoSearches {
     static final long COMBO_BUDGET = 2_000_000;
 
     public static TungstenSearch.Plan solveCombo(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Region region) {
-        TungstenSearch.Plan plan = TungstenSearch.search(standing(world, src, floorY), land, region, COMBO_BUDGET, null);
+        TungstenSearch.Plan plan = TungstenSearch.search(standing(world, src, floorY), land, region, QUICK.get() ? QUICK_LEAP_BUDGET : COMBO_BUDGET, null);
         if (plan == null || plan.ticks() == 0) {
             return null;
         }

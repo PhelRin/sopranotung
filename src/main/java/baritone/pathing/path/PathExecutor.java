@@ -155,6 +155,8 @@ public class PathExecutor implements IPathExecutor, Helper {
 
     // (SOPRANO_NEO_LOG: a line in the log every time the path is rewound to an earlier movement)
     private static final boolean BACK_LOG = System.getenv("SOPRANO_NEO_LOG") != null;
+    private final String[] backLog = new String[30];
+    private int backAt;
 
     /**
      * Tick this executor
@@ -294,13 +296,27 @@ public class PathExecutor implements IPathExecutor, Helper {
         }
         Movement movement = (Movement) path.movements().get(pathPosition);
         BetterBlockPos whereAmI = ctx.playerFeet();
+        if (BACK_LOG) {
+            net.minecraft.world.phys.Vec3 p = ctx.player().position(), v = ctx.player().getDeltaMovement();
+            backLog[backAt++ % backLog.length] = String.format(java.util.Locale.ROOT, "%d %s (%.3f %.3f %.3f) v(%.3f %.3f %.3f)%s%s%s keys %s", pathPosition,
+                    movement.getClass().getSimpleName(), p.x, p.y, p.z, v.x, v.y, v.z, ctx.player().onGround() ? " ground" : "",
+                    ctx.player().onClimbable() ? " climbable" : "", ctx.player().horizontalCollision ? " hit" : "",
+                    java.util.Arrays.stream(Input.values()).filter(in -> behavior.baritone.getInputOverrideHandler().isInputForcedDown(in))
+                            .map(Enum::name).collect(java.util.stream.Collectors.joining(",")));
+        }
         if (!movement.getValidPositions().contains(whereAmI)) {
-            for (int i = 0; i < pathPosition && i < path.length(); i++) {//this happens for example when you lag out and get teleported back a couple blocks
+            // (the nearest one back first: a jump's valid positions are a box round its whole flight, and a ladder climbed
+            // after it is inside that box. slipping a cell down the ladder went back to the jump four movements ago, and
+            // every one since was played again, when the climb just before was right there: Lab 18's vine, six times round)
+            for (int i = Math.min(pathPosition, path.length()) - 1; i >= 0; i--) {//this happens for example when you lag out and get teleported back a couple blocks
                 if (((Movement) path.movements().get(i)).getValidPositions().contains(whereAmI)) {
                     int previousPos = pathPosition;
                     if (BACK_LOG) {
                         System.out.println("[executor] back to movement " + i + " (" + path.movements().get(i) + ") from " + previousPos + " (" + movement
                                 + "): feet " + whereAmI + " at " + ctx.player().position());
+                        for (int k = Math.max(0, backAt - backLog.length); k < backAt; k++) {
+                            System.out.println("[executor]   " + backLog[k % backLog.length]);
+                        }
                     }
                     pathPosition = i;
                     for (int j = pathPosition; j <= previousPos; j++) {
