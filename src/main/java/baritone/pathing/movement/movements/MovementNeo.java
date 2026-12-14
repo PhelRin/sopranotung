@@ -627,7 +627,7 @@ public class MovementNeo extends Movement implements CurvedMovement {
             }
             if (off < 0.04 && speed < 0.003) {
                 // facing along the run, sneak let go of, a tick to settle
-                state.setTarget(new MovementTarget(new Rotation(rn.heading(0), ctx.playerRotations().getPitch()), false));
+                state.setTarget(new MovementTarget(new Rotation(rn.heading(0), ctx.playerRotations().getPitch()), false).exact());
                 if (++runSettle >= 3) {
                     runGoing = true;
                     stuckTicks = 0;
@@ -672,7 +672,7 @@ public class MovementNeo extends Movement implements CurvedMovement {
         if (Baritone.settings().chatDebug.value && ++runTicks % 5 == 0) {
             logDebug("running neo: " + rn.lastWhy);
         }
-        state.setTarget(new MovementTarget(new Rotation(k.moveYaw(), ctx.playerRotations().getPitch()), false));
+        state.setTarget(new MovementTarget(new Rotation(k.moveYaw(), ctx.playerRotations().getPitch()), false).exact());
         if (k.forward() > 0) {
             state.setInput(Input.MOVE_FORWARD, true);
         }
@@ -690,6 +690,6 @@ public class MovementNeo extends Movement implements CurvedMovement {
         double wz = hu * direction.getStepZ() + hv * side.getStepZ();
         // same convention as SprintJump.yaw, yaw 0 faces +z
         float yaw = (float) Math.toDegrees(Math.atan2(wz, wx)) - 90;
-        state.setTarget(new MovementTarget(new Rotation(yaw, ctx.playerRotations().getPitch()), false));
+        state.setTarget(new MovementTarget(new Rotation(yaw, ctx.playerRotations().getPitch()), false).exact());
     }
 }

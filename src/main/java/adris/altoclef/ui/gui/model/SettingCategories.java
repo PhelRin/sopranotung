@@ -29,7 +29,7 @@ public final class SettingCategories {
     private static final Set<String> PARKOUR_NAMES = Set.of(
             "allowParkour", "allowParkourPlace", "allowParkourAscend", "allowNeos", "allowMomentumJumps", "allowClimbJumps",
             "allowTungstenJumps", "allowVines", "allowJumpAtBuildLimit", "sprintJumping", "sprintJumpingDiagonals",
-            "headHitters", "headHittersDiagonal", "jumpPenalty", "experimentalJumpBias"
+            "headHitters", "headHittersDiagonal", "jumpPenalty", "experimentalJumpBias", "exactAimInJumps"
     );
 
     // the order here is the order of the category column and the order the rules are tried in. first hit wins

@@ -332,7 +332,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         long t0 = System.nanoTime();
         JumpPilot.Decision d = pilot.tick(sim);
         long took = (System.nanoTime() - t0) / 1_000_000;
-        record(player, d);
+        record(player, d, sim);
         if (took >= SLOW_TICK_MS && Baritone.settings().chatDebug.value) {
             logDebug("tungsten jump: a slow tick, " + took + " ms:" + pilot.lastWork);
         }
@@ -345,7 +345,8 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             case DONE:
                 if (TRACE_DONE) {
                     System.out.println("[jump done] " + src + " -> " + dest + " grab " + land.grab() + " climbing " + player.onClimbable()
-                            + " v " + player.getDeltaMovement() + " at " + player.position());
+                            + " v " + player.getDeltaMovement() + " at " + player.position()
+                            + String.format(java.util.Locale.ROOT, " ticks %d maxOff %.4f drifts %d replans %d", recAt, maxOff, pilot.drifts, pilot.replans));
                 }
                 if (land.grab() && player.onClimbable() && player.getDeltaMovement().y < -0.05) {
                     // caught the ladder still coming down fast: the ladder only slows a fall, and a one block ladder is gone
@@ -381,13 +382,30 @@ public class MovementTungsten extends Movement implements CurvedMovement {
                 && MovementHelper.isClimbable(BlockStateInterface.get(ctx, on).getBlock());
     }
 
-    private void record(LocalPlayer player, JumpPilot.Decision d) {
+    // where the sim said last tick's keys would put us, to set against where we are: the trace's "off" column. the sim and
+    // the game agree to a thousandth when the keys and the aim are what was asked, so anything more is the aim or a key
+    private double predX = Double.NaN, predY, predZ, maxOff;
+
+    private void record(LocalPlayer player, JumpPilot.Decision d, PlayerSim sim) {
         net.minecraft.world.phys.Vec3 v = player.getDeltaMovement();
-        rec[recAt % REC] = new double[]{player.getX(), player.getY(), player.getZ(), v.x, v.y, v.z, player.onGround() ? 1 : 0, player.onClimbable() ? 1 : 0};
+        double off = Double.isNaN(predX) ? 0 : Math.sqrt((player.getX() - predX) * (player.getX() - predX) + (player.getY() - predY) * (player.getY() - predY)
+                + (player.getZ() - predZ) * (player.getZ() - predZ));
+        rec[recAt % REC] = new double[]{player.getX(), player.getY(), player.getZ(), v.x, v.y, v.z, player.onGround() ? 1 : 0, player.onClimbable() ? 1 : 0, off,
+                player.getYRot()};
         PlayerSim.Controls k = d.keys();
         recKeys[recAt % REC] = d.status() + (k == null ? "" : " f" + k.forward() + (k.jump() ? " jump" : "") + (k.sprint() ? " sprint" : "")
-                + String.format(java.util.Locale.ROOT, " yaw %.1f", k.moveYaw())) + (pilot.flew() ? " flew" : "") + (pilot.following() ? " plan" : "");
+                + String.format(java.util.Locale.ROOT, " yaw %.2f", k.moveYaw())) + (pilot.flew() ? " flew" : "") + (pilot.following() ? " plan" : "");
         recAt++;
+        maxOff = Math.max(maxOff, off);
+        predX = Double.NaN;
+        if (k != null) {
+            PlayerSim next = sim.copy();
+            if (Keys.step(next, k)) {
+                predX = next.x;
+                predY = next.y;
+                predZ = next.z;
+            }
+        }
     }
 
     // the last ticks into the log (not chat): what the jump did on its way to going wrong
@@ -396,8 +414,9 @@ public class MovementTungsten extends Movement implements CurvedMovement {
                 .append(plannedSearch != null ? ", searched plan" : "").append("): ").append(why).append('\n');
         for (int i = Math.max(0, recAt - REC); i < recAt; i++) {
             double[] r = rec[i % REC];
-            sb.append(String.format(java.util.Locale.ROOT, "  %3d (%.3f %.3f %.3f) v(%.3f %.3f %.3f)%s%s %s%n", i, r[0], r[1], r[2], r[3], r[4], r[5],
-                    r[6] > 0 ? " ground" : "", r[7] > 0 ? " climbing" : "", recKeys[i % REC]));
+            sb.append(String.format(java.util.Locale.ROOT, "  %3d (%.3f %.3f %.3f) v(%.3f %.3f %.3f)%s%s %s%s%n", i, r[0], r[1], r[2], r[3], r[4], r[5],
+                    r[6] > 0 ? " ground" : "", r[7] > 0 ? " climbing" : "", recKeys[i % REC],
+                    r[8] > 0.002 ? String.format(java.util.Locale.ROOT, " OFF %.3f (yaw was %.2f)", r[8], r[9]) : ""));
         }
         System.out.print(sb);
     }
@@ -511,7 +530,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
     }
 
     private MovementState press(MovementState state, PlayerSim.Controls keys) {
-        state.setTarget(new MovementState.MovementTarget(new Rotation(keys.moveYaw(), ctx.playerRotations().getPitch()), false));
+        state.setTarget(new MovementState.MovementTarget(new Rotation(keys.moveYaw(), ctx.playerRotations().getPitch()), false).exact());
         if (keys.forward() > 0) {
             state.setInput(Input.MOVE_FORWARD, true);
         } else if (keys.forward() < 0) {

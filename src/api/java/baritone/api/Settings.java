@@ -663,6 +663,14 @@ public final class Settings {
     public final Setting<Double> randomLooking113 = new Setting<>(2d);
 
     /**
+     * A Tungsten jump gets exactly the aim it asked for: no {@link #randomLooking113} or {@link #randomLooking} wobble and
+     * no rounding to whole mouse steps, for as long as the jump is being flown. The wobble turns the push of every tick by
+     * up to a degree either way, and a jump with a few hundredths of a block to spare misses on it. The rest of the
+     * walking keeps the wobble. Turn this off on a server that looks for an aim too exact to be a mouse.
+     */
+    public final Setting<Boolean> exactAimInJumps = new Setting<>(true);
+
+    /**
      * Block reach distance
      */
     public final Setting<Float> blockReachDistance = new Setting<>(4.5f);
