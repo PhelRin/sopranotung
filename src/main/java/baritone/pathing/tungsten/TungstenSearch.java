@@ -272,9 +272,15 @@ public final class TungstenSearch {
                     return keys;
                 }
                 if (memo.phase == JumpPolicy.Phase.FAILED || !Keys.step(sim, c)) {
+                    if (HopChain.LOG) {
+                        System.out.printf("[settle] failed after %d ticks: %s, at %.3f %.3f %.3f v(%.3f %.3f %.3f)%n", i, memo.why, sim.x, sim.y, sim.z, sim.vx, sim.vy, sim.vz);
+                    }
                     return null;
                 }
                 keys.add(c);
+            }
+            if (HopChain.LOG) {
+                System.out.printf("[settle] never done, at %.3f %.3f %.3f v(%.3f %.3f %.3f)%n", sim.x, sim.y, sim.z, sim.vx, sim.vy, sim.vz);
             }
             return null;
         } finally {
