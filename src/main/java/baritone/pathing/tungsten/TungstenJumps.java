@@ -451,7 +451,7 @@ public final class TungstenJumps {
                             // (and after every landing on something the trail stood on, one on something it never did:
                             // the oak post nearer across mustn't fill the bucket the ladder past it is in)
                             boolean off = offTrailFloor(context, x + dx, y + dy, z + dz);
-                            if (off && (context.routeGuide == null || context.routeGuide.along(x + dx, y + dy, z + dz) < 0)) {
+                            if (off && alongTheWay(context, context.routeGuide, x + dx, y + dy, z + dz) < 0) {
                                 continue; // (A* won't have it anyway)
                             }
                             todo.add(new int[]{dx, dy, dz, order(dx, dy, dz) + (off ? OFF_TRAIL_ORDER : 0)});
@@ -660,6 +660,19 @@ public final class TungstenJumps {
         }
         net.minecraft.world.level.block.Block under = context.get(x, y - 1, z).getBlock();
         return under != net.minecraft.world.level.block.Blocks.AIR && !floors.contains(under) && !floors.contains(context.get(x, y, z).getBlock());
+    }
+
+    // how far along the remembered way the node x y z is (-1: not on it, or there is none). standing on a bottom slab the
+    // grid has us in the cell over it and the trail (which goes by where the feet were) in the slab's own
+    public static int alongTheWay(CalculationContext context, baritone.behavior.RouteMemory.Guide guide, int x, int y, int z) {
+        if (guide == null) {
+            return -1;
+        }
+        int a = guide.along(x, y, z);
+        if (a < 0 && context.get(x, y - 1, z).getBlock() instanceof net.minecraft.world.level.block.SlabBlock) {
+            a = guide.along(x, y - 1, z);
+        }
+        return a;
     }
 
     static final int OFF_TRAIL_ORDER = 1 << 20;
@@ -1415,8 +1428,7 @@ public final class TungstenJumps {
                     + " movementNeo " + (neo != null && movementNeoDoes(context, src, dest)));
         }
         if (schedule && context.trailFloors != null && offTrailFloor(context, dest.x, dest.y, dest.z)
-                && (context.routeGuide == null || context.routeGuide.along(dest.x, dest.y, dest.z) < 0
-                && context.routeGuide.along(dest.x, dest.y - 1, dest.z) < 0)) {
+                && alongTheWay(context, context.routeGuide, dest.x, dest.y, dest.z) < 0) {
             // a landing A* is going to turn down whatever comes back (a floor the remembered trail never stood on, off the
             // trail: AStarPathFinder): no background search for it. each one that comes to nothing is seconds of the one
             // worker's time, with the jump the path is waiting on behind it (Lab 16's tuff brick pad: thirteen seconds)

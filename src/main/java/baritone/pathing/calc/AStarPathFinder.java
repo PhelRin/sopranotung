@@ -230,7 +230,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                     continue; // down on the floor a parkour level resets you from (Settings.avoidBelowY, FallFloor)
                 }
                 boolean offFloor = trailFloors != null && baritone.pathing.tungsten.TungstenJumps.offTrailFloor(calcContext, res.x, res.y, res.z);
-                if (offFloor && (guide == null || guide.along(res.x, res.y, res.z) < 0)) {
+                if (offFloor && baritone.pathing.tungsten.TungstenJumps.alongTheWay(calcContext, guide, res.x, res.y, res.z) < 0) {
                     if (++offFloorSkips <= 6 && System.getenv("SOPRANO_FLOOR_LOG") != null) {
                         System.out.println("[floors] off: " + res.x + " " + res.y + " " + res.z + " on " + calcContext.get(res.x, res.y - 1, res.z).getBlock() + " in " + calcContext.get(res.x, res.y, res.z).getBlock() + " from " + currentNode.x + " " + currentNode.y + " " + currentNode.z + " " + moves);
                     }
