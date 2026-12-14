@@ -476,10 +476,23 @@ public final class JumpPilot {
         return Decision.press(k);
     }
 
+    // where to stand before going: where the searched plan itself starts when there is one, else the planner's spot. the
+    // two aren't always the same place. the search stands in a world with the floors thinned, and on the high half of a
+    // stair that's the middle of the half, a quarter of a block from the middle of the cell: stood on the cell's middle
+    // the plan was off its own first state before a key was pressed, dropped, staged again, for good (Chess (hard), the
+    // stair before the diorite walls)
+    private double stageX() {
+        return fallback != null && !fallback.states().isEmpty() ? fallback.states().get(0).x : startX;
+    }
+
+    private double stageZ() {
+        return fallback != null && !fallback.states().isEmpty() ? fallback.states().get(0).z : startZ;
+    }
+
     // the rule has nothing from here: go and stand where the planner said it works from (the middle of src, still), and only
     // if it still says no there is it a STUCK
     private Decision stage(PlayerSim live) {
-        double ex = startX - live.x, ez = startZ - live.z;
+        double ex = stageX() - live.x, ez = stageZ() - live.z;
         double off = Math.sqrt(ex * ex + ez * ez);
         double speed = Math.sqrt(live.vx * live.vx + live.vz * live.vz);
         float in = Keys.yaw(ex, ez);
@@ -546,7 +559,7 @@ public final class JumpPilot {
     private PlayerSim.Controls fineStage0(PlayerSim live) {
         lastWork += " fine-stage";
         List<PlayerSim.Controls> options = new ArrayList<>(FINE_YAWS + 1), seconds = new ArrayList<>(FINE_YAWS / 2 + 1);
-        options.add(Keys.release(Keys.yaw(startX - live.x, startZ - live.z)));
+        options.add(Keys.release(Keys.yaw(stageX() - live.x, stageZ() - live.z)));
         seconds.add(options.get(0));
         for (int i = 0; i < FINE_YAWS; i++) {
             options.add(Keys.push(i * 360F / FINE_YAWS, false));
@@ -589,7 +602,7 @@ public final class JumpPilot {
                 return Double.MAX_VALUE;
             }
         }
-        double ex = startX - sim.x, ez = startZ - sim.z;
+        double ex = stageX() - sim.x, ez = stageZ() - sim.z;
         return Math.sqrt(ex * ex + ez * ez);
     }
 

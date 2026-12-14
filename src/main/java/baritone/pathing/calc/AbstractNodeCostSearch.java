@@ -513,6 +513,15 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
                 return Optional.of(new Path(realStart, startNode, along, numNodes, goal, context));
             }
         }
+        // stood on the remembered way with no more of it found from here, and a jump from right here still being worked out
+        // (the trail's own next one, as a rule: the ones the rule can't do are searched for in the background): wait for it
+        // rather than take the part path that gets nearest the goal some other way. that one is off the way somebody went,
+        // usually down, and on a course a block the way doesn't go by is a block there's no way on from: Dam, a hop down
+        // off the pillar top a second before the chain up onto the fence was ready, and stood there for good. for the
+        // first half minute; after that whatever there is
+        boolean waitHere = numNodes > 0 && baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) < EXPLORE_AFTER_MS
+                && baritone.pathing.tungsten.NeoSearches.pendingNear(startX, startY, startZ, EXPLORE_PENDING_NEAR);
+        boolean waitOnTheWay = waitHere && context.routeGuide != null && context.routeGuide.along(startX, startY, startZ) >= 0;
         double bestDist = 0;
         for (int i = 0; i < COEFFICIENTS.length; i++) {
             if (bestSoFar[i] == null) {
@@ -522,7 +531,7 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
             if (dist > bestDist) {
                 bestDist = dist;
             }
-            if (dist > MIN_DIST_PATH * MIN_DIST_PATH) { // square the comparison since distFromStartSq is squared
+            if (dist > MIN_DIST_PATH * MIN_DIST_PATH && !waitOnTheWay) { // square the comparison since distFromStartSq is squared
                 if (logInfo) {
                     if (COEFFICIENTS[i] >= 3) {
                         System.out.println("Warning: cost coefficient is greater than three! Probably means that");
@@ -544,7 +553,7 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
         // (or stuck right here a few times over: the background is never done on a big map, there's always something
         // queued, and waiting on all of it was waiting for good)
         int timesStuck = numNodes > 0 ? baritone.pathing.tungsten.TungstenJumps.stuckHere(startX, startY, startZ) : 0;
-        if (partialFloorY != Integer.MIN_VALUE && stuckHereBefore
+        if (partialFloorY != Integer.MIN_VALUE && stuckHereBefore && !waitOnTheWay
                 && (!baritone.pathing.movement.movements.PendingTables.waiting() || timesStuck >= STUCK_TIMES_TO_GO_LOWER)) {
             for (int i = 0; i < COEFFICIENTS.length; i++) {
                 if (bestLowSoFar[i] != null && getDistFromStartSq(bestLowSoFar[i]) > MIN_DIST_PATH * MIN_DIST_PATH) {
@@ -560,8 +569,6 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
         // ahead from the end of a path leads back along it, and got spliced into early: off the pad before the one the
         // path was going to, back to the start of the section, the searches round the far end waiting behind the ones
         // round wherever we'd wandered to. Lab 16, a minute and a half of hopping between the same three pads)
-        boolean waitHere = numNodes > 0 && baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) < EXPLORE_AFTER_MS
-                && baritone.pathing.tungsten.NeoSearches.pendingNear(startX, startY, startZ, EXPLORE_PENDING_NEAR);
         if (partialFloorY != Integer.MIN_VALUE && stuckHereBefore && numNodes > 0 && !waitHere) {
             PathNode somewhereNew = explore();
             if (somewhereNew != null) {

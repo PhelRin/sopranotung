@@ -3,6 +3,9 @@
 
   drive.py cmd "<chat text>"              type a chat line (a command or #command)
   drive.py section N [timeout_s] [runs]    from checkpoint N, #goto checkpoint N+1, wait for "Section done", report
+  drive.py course A B [timeout_s]          sections A..B, each from its own checkpoint
+  drive.py through A B [timeout_s]         one #goto from checkpoint A to checkpoint B
+  drive.py level NAME [timeout_s] [runs]   one of the recorded levels, #goto its finish
   drive.py shot out.png                    screenshot of the game window
 """
 import json, os, re, subprocess, sys, time
@@ -123,6 +126,35 @@ def level(name, timeout, runs):
     return results
 
 
+def through(first, last, timeout):
+    """one #goto from checkpoint first to checkpoint last, the sections in between run into one another"""
+    cp = cps()
+    tx, ty, tz = cp[last]
+    cmd("#stop")
+    time.sleep(0.5)
+    cmd("/function parkourlab:cp/%d" % first)
+    time.sleep(2.0)
+    if os.environ.get("CAM_YAW"):
+        cmd("/tp @s ~ ~ ~ %s 15" % os.environ["CAM_YAW"])
+        time.sleep(0.8)
+    off = log_size()
+    cmd("#goto %d %d %d" % (tx, ty, tz))
+    t0 = time.time()
+    done = {}
+    while time.time() - t0 < timeout:
+        time.sleep(2.0)
+        for m in re.finditer(r"Section done: checkpoint (\d+) in ([\d.]+)s \((\d+) ticks\), falls this section: (\d+)", log_since(off)):
+            done[int(m.group(1))] = (float(m.group(2)), int(m.group(4)))
+        if last in done:
+            break
+    cmd("#stop")
+    res = {"through": [first, last], "ok": last in done, "reached": max(done) if done else first, "s": round(time.time() - t0),
+           "falls": sum(f for _, f in done.values()), "fell_in": {k: f for k, (_, f) in sorted(done.items()) if f},
+           "slow": {k: round(t) for k, (t, _) in sorted(done.items()) if t > 30}}
+    print(json.dumps(res), flush=True)
+    return res
+
+
 def course(first, last, timeout):
     out = []
     for n in range(first, last + 1):
@@ -137,6 +169,8 @@ if __name__ == "__main__":
         section(int(sys.argv[2]), float(sys.argv[3]) if len(sys.argv) > 3 else 180, int(sys.argv[4]) if len(sys.argv) > 4 else 1)
     elif sys.argv[1] == "course":
         course(int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4]) if len(sys.argv) > 4 else 180)
+    elif sys.argv[1] == "through":
+        through(int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4]) if len(sys.argv) > 4 else 900)
     elif sys.argv[1] == "level":
         level(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 600, int(sys.argv[4]) if len(sys.argv) > 4 else 1)
     elif sys.argv[1] == "shot":

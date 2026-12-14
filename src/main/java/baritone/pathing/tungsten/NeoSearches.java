@@ -305,8 +305,9 @@ public final class NeoSearches {
     // what each worker is on right now
     private static final Map<Thread, Job> RUNNING = new ConcurrentHashMap<>();
 
-    // a jump from within r blocks of here is waiting its turn or being worked out (not the ledge chains: those get asked
-    // about by the dozen round anywhere a search has come up empty, and nearly all of them come to nothing)
+    // a jump from within r blocks of here is waiting its turn or being worked out (of the ledge chains only the ones from
+    // the block itself: those get asked about by the dozen round anywhere a search has come up empty, and nearly all of
+    // them come to nothing)
     public static boolean pendingNear(int x, int y, int z, double r) {
         for (Job j : RUNNING.values()) {
             if (near(j, x, y, z, r)) {
@@ -325,7 +326,10 @@ public final class NeoSearches {
 
     private static boolean near(Job j, int x, int y, int z, double r) {
         double dx = j.src().x - x, dz = j.src().z - z;
-        return j.kind() != LEDGES && Math.abs(j.src().y - y) <= 2 && dx * dx + dz * dz <= r * r;
+        if (j.kind() == LEDGES) {
+            return j.src().x == x && j.src().y == y && j.src().z == z; // (only the chains from the very block)
+        }
+        return Math.abs(j.src().y - y) <= 2 && dx * dx + dz * dz <= r * r;
     }
 
     private static void work() {
@@ -476,12 +480,24 @@ public final class NeoSearches {
         }
         PlayerSim sim = standing(world, src, floorY);
         double startX = sim.x, startZ = sim.z;
+        if (!plan.states().isEmpty()) {
+            // (from where the plan itself starts: the pilot stands there before it goes, JumpPilot.stageX)
+            sim.x = plan.states().get(0).x;
+            sim.z = plan.states().get(0).z;
+        }
         sim.x += EXACT_STARTS[i][0];
         sim.z += EXACT_STARTS[i][1];
-        if (i > 0 && !roomAt(world, sim.x, sim.y, sim.z)) {
-            return null; // (a wall where that start would be: nobody ends up standing there)
+        if (i > 0 && (!roomAt(world, sim.x, sim.y, sim.z) || !standsAt(sim))) {
+            return null; // (a wall where that start would be, or no floor under it: nobody ends up standing there)
         }
         return fly(sim, land, plan, startX, startZ, i, 0);
+    }
+
+    // left alone for a tick, a player put there is still there, on the ground: it's somewhere to stand (not the air beside
+    // a fence top, or the low half of a stair under feet that were on the high half)
+    private static boolean standsAt(PlayerSim at) {
+        PlayerSim probe = at.copy();
+        return Keys.step(probe, Keys.release(0F)) && probe.onGround && Math.abs(probe.y - at.y) < 1.0E-6;
     }
 
     // nothing solid where a player standing at x y z would be
