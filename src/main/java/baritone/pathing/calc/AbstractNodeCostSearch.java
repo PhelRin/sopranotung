@@ -151,8 +151,13 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
     // run on the search's own thread before it starts: the setup that's too slow for the game thread (the route guide)
     public Runnable beforeSearch;
 
+    // PendingTables.misses when this search began: more by the end of it and something the search asked about was still
+    // being worked out (see bestSoFar)
+    private long missesAtStart;
+
     @Override
     public synchronized PathCalculationResult calculate(long primaryTimeout, long failureTimeout) {
+        missesAtStart = baritone.pathing.movement.movements.PendingTables.misses();
         if (isFinished) {
             throw new IllegalStateException("Path finder cannot be reused!");
         }
@@ -519,9 +524,13 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
         // usually down, and on a course a block the way doesn't go by is a block there's no way on from: Dam, a hop down
         // off the pillar top a second before the chain up onto the fence was ready, and stood there for good. for the
         // first half minute; after that whatever there is
-        boolean waitHere = numNodes > 0 && baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) < EXPLORE_AFTER_MS
-                && baritone.pathing.tungsten.NeoSearches.pendingNear(startX, startY, startZ, EXPLORE_PENDING_NEAR);
-        boolean waitOnTheWay = waitHere && context.routeGuide != null && context.routeGuide.along(startX, startY, startZ) >= 0;
+        // (or one this very search was told "don't know yet" about: a chain of hops is worked out in a few milliseconds,
+        // done before the search that asked for it is, and the answer was there for the next search while this one went
+        // back the way it came. Chess (harder), the leap off the third block)
+        boolean young = numNodes > 0 && baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) < EXPLORE_AFTER_MS;
+        boolean waitHere = young && baritone.pathing.tungsten.NeoSearches.pendingNear(startX, startY, startZ, EXPLORE_PENDING_NEAR);
+        boolean waitOnTheWay = young && context.routeGuide != null && context.routeGuide.along(startX, startY, startZ) >= 0
+                && (waitHere || baritone.pathing.movement.movements.PendingTables.misses() != missesAtStart);
         double bestDist = 0;
         for (int i = 0; i < COEFFICIENTS.length; i++) {
             if (bestSoFar[i] == null) {
