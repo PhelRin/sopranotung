@@ -1756,6 +1756,9 @@ public class PathExecutor implements IPathExecutor, Helper {
             ret.currentMovementOriginalCostEstimate = currentMovementOriginalCostEstimate;
             ret.costEstimateIndex = costEstimateIndex;
             ret.ticksOnCurrent = ticksOnCurrent;
+            // this tick's sprint answer too: onTick has already run on us, and the player's tick asks the new executor. without
+            // it the tick a path is spliced walks instead of sprinting, three hundredths of a block a searched jump can't spare
+            ret.sprintNextTick = sprintNextTick;
             if (pathPosition < highWater.high()) {
                 // the new path keeps our index but not necessarily what came after it, the old high might be another movement now
                 highWater.forget();
@@ -1835,6 +1838,7 @@ public class PathExecutor implements IPathExecutor, Helper {
                 ret.costEstimateIndex = costEstimateIndex - cutoffAmt;
             }
             ret.ticksOnCurrent = ticksOnCurrent;
+            ret.sprintNextTick = sprintNextTick; // (see trySplice)
             highWater.shift(cutoffAmt);
             ret.highWater = highWater;
             ret.timer = timer;
