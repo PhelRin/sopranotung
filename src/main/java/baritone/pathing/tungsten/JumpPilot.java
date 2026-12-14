@@ -521,6 +521,13 @@ public final class JumpPilot {
             }
             return new Decision(Status.STUCK, null, "the searched plan doesn't fly from where we can stand");
         }
+        if (fallback == null && off <= FINE_STAGE && (off > STAGE_OFF_EXACT || speed > STAGE_STILL) && ++fineTicks <= FINE_RULE_TICKS) {
+            // the rule's jump too, when it has nothing from near the spot: the planner rolled it out from the spot itself,
+            // and a jump with nothing to spare doesn't go from a few hundredths off it (Dam's first ladder, five blocks
+            // off a single block of wool: fine from the middle, nothing from 0.07 away, and the search that took over
+            // went by way of the glass). the rule's asked again every tick on the way there (fromTheGround)
+            return Decision.press(fineStage(live));
+        }
         if (fallback != null && off <= FINE_STAGE && (off > stageOff || speed > STAGE_STILL)) {
             // a searched plan wants the exact spot, and one tick of W is a fifth of a block by the time it's coasted out:
             // walking at it overshoots back and forth for ever. look two ticks ahead instead (any push this tick, any push
@@ -546,6 +553,9 @@ public final class JumpPilot {
     private static final boolean FINE_DEBUG = System.getenv("FINE_DEBUG") != null;
     private static final double STAGE_NEAR = 0.25, STAGE_NEAR_SPEED = 0.04, FINE_STAGE = 0.4;
     private static final int FINE_YAWS = 16, FINE_COAST = 10, FINE_GIVE_UP = 30;
+    // how near the planner's spot the rule's own jump is walked before it's given up on, and for how many ticks at most
+    private static final double STAGE_OFF_EXACT = 0.015;
+    private static final int FINE_RULE_TICKS = 40;
 
     private PlayerSim.Controls fineStage(PlayerSim live) {
         long lt = LagMeter.start();

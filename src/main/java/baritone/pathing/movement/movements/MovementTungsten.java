@@ -17,6 +17,7 @@
 
 package baritone.pathing.movement.movements;
 
+import baritone.behavior.FallFloor;
 import baritone.behavior.RouteMemory;
 import baritone.Baritone;
 import baritone.api.IBaritone;
@@ -532,11 +533,43 @@ public class MovementTungsten extends Movement implements CurvedMovement {
                 return state.setStatus(MovementStatus.UNREACHABLE);
             }
             logDebug("tungsten jump: searched " + found.nodes() + " nodes for a " + found.ticks() + " tick plan");
+            String bad = badTouchdown(found);
+            if (bad != null) {
+                // by way of something that puts us back (the planner's own jumps are checked for this, TungstenJumps
+                // .touchesBadFloor; this search knows nothing of it). Dam: down onto the glass and up to the ladder
+                // from there, eleven times in a row, every one a put back
+                logDebug("tungsten jump: the plan found comes down on " + bad + " on the way, not that one");
+                return state.setStatus(MovementStatus.UNREACHABLE);
+            }
             pilot.track(found);
             return state; // the plan starts from where we stand now, next tick
         }
         logDebug("tungsten jump: nothing works from here");
         return state.setStatus(MovementStatus.UNREACHABLE);
+    }
+
+    // what a searched plan stands on between the takeoff and the landing that the course doesn't: a block that's put us back
+    // before (FallFloor), or one the remembered way we're on never stood on. null when there's nothing like that
+    private String badTouchdown(TungstenSearch.Plan plan) {
+        for (SimState st : plan.states()) {
+            if (!st.onGround || !st.hasSupport) {
+                continue;
+            }
+            int sx = st.supportX, sy = st.supportY, sz = st.supportZ;
+            if (sx == src.x && sz == src.z && sy >= src.y - 2 && sy <= src.y || sx == dest.x && sz == dest.z && sy >= dest.y - 2 && sy <= dest.y) {
+                continue;
+            }
+            net.minecraft.world.level.block.state.BlockState bs = BlockStateInterface.get(ctx, new BetterBlockPos(sx, sy, sz));
+            net.minecraft.world.level.block.Block b = bs.getBlock();
+            if (!bs.is(net.minecraft.tags.BlockTags.SUPPRESSES_BOUNCE) && b.getBounceRestitution() > 0) {
+                continue; // (the slime a flight bounces off on the way)
+            }
+            java.util.Set<net.minecraft.world.level.block.Block> floors = RouteMemory.floorsNear(sx, sz);
+            if (FallFloor.deadly(b, sx, Mth.floor(st.y + 0.1251), sz) || floors != null && !floors.contains(b)) {
+                return b.getName().getString();
+            }
+        }
+        return null;
     }
 
     private MovementState press(MovementState state, PlayerSim.Controls keys) {
