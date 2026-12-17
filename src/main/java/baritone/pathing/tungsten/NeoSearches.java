@@ -137,9 +137,17 @@ public final class NeoSearches {
 
     // the job's from the block the player is standing on (as priority has it)
     private static boolean here(BetterBlockPos s) {
-        double dx = s.x + 0.5 - focusX, dy = s.y - focusY, dz = s.z + 0.5 - focusZ;
-        return !Double.isNaN(dx + dy + dz) && dx * dx + dy * dy + dz * dz < 1;
+        return within(s, 1);
     }
+
+    private static boolean within(BetterBlockPos s, double sq) {
+        double dx = s.x + 0.5 - focusX, dy = s.y - focusY, dz = s.z + 0.5 - focusZ;
+        return !Double.isNaN(dx + dy + dz) && dx * dx + dy * dy + dz * dz < sq;
+    }
+
+    // (the bigger quick look for the blocks right round us too: the one off the top of a ladder is asked for from the
+    // rung under it, a second before we're standing there)
+    static final double QUICK_HERE_SQ = 6.25;
     private static final ThreadLocal<Boolean> QUICK = ThreadLocal.withInitial(() -> false);
 
     private static boolean quickKind(int kind) {
@@ -477,7 +485,7 @@ public final class NeoSearches {
             }
             boolean quick = !job.deep() && quickKind(job.kind());
             QUICK.set(quick);
-            QUICK_SCALE.set(quick && here(job.src()) ? QUICK_HERE : 1);
+            QUICK_SCALE.set(quick && within(job.src(), QUICK_HERE_SQ) ? QUICK_HERE : 1);
             try {
                 plan = job.kind() == COMBO ? solveCombo(job.world(), job.src(), job.floorY(), job.land(), job.region())
                         : job.kind() == LEAP_FULL ? solveLeapFull(job.world(), job.src(), job.floorY(), job.land(), job.region())
