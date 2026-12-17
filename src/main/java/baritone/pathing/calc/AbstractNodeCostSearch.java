@@ -386,7 +386,7 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
                 if (n == null || n.cost >= ActionCosts.COST_INF) {
                     continue;
                 }
-                int at = guide.along(n.x, n.y, n.z);
+                int at = baritone.pathing.tungsten.TungstenJumps.alongOverEdge(context, guide, n.x, n.y, n.z);
                 if (at > bestAt || at == bestAt && best != null && n.cost < best.cost) {
                     bestAt = at;
                     best = n;

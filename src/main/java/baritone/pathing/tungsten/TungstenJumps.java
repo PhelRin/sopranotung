@@ -693,6 +693,26 @@ public final class TungstenJumps {
                 && !context.get(x, y + 1, z).is(net.minecraft.tags.BlockTags.CLIMBABLE);
     }
 
+    // alongTheWay, or how far along the cell next door is when that one has nothing under it to stand on: the way stood on
+    // this block with the feet over its edge (the trail goes by the cell the feet are in). Dam's wool blocks between the
+    // glass walls, each jumped from its west rim: the trail's cells are the ones west of them, in the air, and a path a
+    // jump long onto the block itself was no path along the way, and too short to be one any other way
+    public static int alongOverEdge(CalculationContext context, baritone.behavior.RouteMemory.Guide guide, int x, int y, int z) {
+        int a = alongTheWay(context, guide, x, y, z);
+        if (a >= 0 || guide == null) {
+            return a;
+        }
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                int k = dx == 0 && dz == 0 ? -1 : guide.along(x + dx, y, z + dz);
+                if (k > a && !destOk(context, x + dx, y, z + dz) && !flownThrough(context, guide, k)) {
+                    a = k;
+                }
+            }
+        }
+        return a;
+    }
+
     // alongTheWay, for somewhere to land: not a cell the way only went through
     public static int standsAlongTheWay(CalculationContext context, baritone.behavior.RouteMemory.Guide guide, int x, int y, int z) {
         int a = alongTheWay(context, guide, x, y, z);
