@@ -6,7 +6,7 @@ The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs eas
 
 ## What's new in bot v22 (same course, v8)
 
-**All nine recorded levels, start to finish, no falls**, Dam included for the first time (it stopped at checkpoint 6 of 10 before). Chess (harder) is done four goes running in one game, 64 to 94 s, no falls and no stepping off.
+**All nine recorded levels, start to finish, no falls**, Dam included for the first time (it stopped at checkpoint 6 of 10 before). Chess (harder) is done three goes running in one game, 72 to 74 s, no falls and no stepping off.
 
 **First, what v21's numbers left out.** v21 was tested with `learnFallFloor` off in the test client's settings (a leftover from an old experiment), and it is on by default. Two things only happen with it on, and neither was ever run: learning from being put back, and stepping off the course when there is no way on. Both went wrong in a real game, on Chess (harder):
 
@@ -25,39 +25,48 @@ What else changed:
 - **Ledge chains are told what puts you back** (what the fall learning has seen do it, and what the remembered trail never stood on) and no longer go by way of it. On Dam that was the glass: a chain over the top of the glass wall was found in 40 ms and flown three times.
 - **What the trail stood on.** A trail goes by the cell the feet are in, which over the edge of a block is the cell next door, in the air. A block next to such a cell counts as on the way (a path one jump long onto Dam's wool was "no path"). A cell the trail only passed through (the next cell two or more up from it) is nowhere to land, and a floor next to the trail is only the trail's if the cell there has nothing of its own under it.
 - **Being put back a block or two away is seen.** A checkpoint under two blocks from the block that sent you there was not a teleport to the fall learning (it looked for four blocks across or a rise), so the same landing went on being tried.
-- **Dam, nine blocks off the top of the first ladder** (by way of the slime beside the line) took 50 to 70 s to start, once past the minute, which is two falls by stepping off. Three causes: the search for it was only asked for after the plain search for the same jump had said no (15 s); a failed search for a landing sent every other kind of search for that landing to the back of the queue, the one that finds it in half a second included; and its quick look had just too little budget. Both kinds are asked for together now, a search from the block the bot stands on ignores the landing's failures, and a quick look by way of slime near the bot gets three times the budget. Stop 3 to 4: 7 s.
+- **Dam, nine blocks off the top of the first ladder** (by way of the slime beside the line) took 50 to 70 s to start, once past the minute, which is two falls by stepping off. Three causes: the search for it was only asked for after the plain search for the same jump had said no (15 s); a failed search for a landing sent every other kind of search for that landing to the back of the queue, the one that finds it in half a second included; and its quick look had just too little budget. Both kinds are asked for together now, a search from the block the bot stands on ignores the landing's failures, a quick look by way of slime near the bot gets three times the budget, and a jump along the way that is further than any from standing is asked about as soon as the block before it is looked at. Stop 3 to 4: 7 s.
 - **The Lab's level generator** put Dam's stop 7 in the air beside the ladder's plate (the ladder with the fence post over it): every fall after it began with another one. A stop next to a ladder now goes on the plate. If you built your world from the old datapack, `ParkourLab.zip` needs the two lines with `1140.82 28 1347.5` changed to `1140.82 28 1347.68` (`level/dam/cp/7` and `level/dam/fell`).
 
-**How v22 did, in game** (a fresh copy of your routes every restart, the settings of a real install, the build that was installed):
+**How v22 did, in game** (a fresh copy of your routes every restart, the settings of a real install; the build that was installed, d402e7943, unless it says otherwise):
 
 | Level | v21, first try | v22, first try |
 |---|---|---|
-| Aqua | done, 40 s, 0 falls | done, 36 s, 0 falls |
+| Aqua | done, 40 s, 0 falls | done, 38 s, 0 falls |
 | Candy | done, 20 s, 0 falls | done, 22 s, 0 falls |
 | Chess | done, 40 s, 0 falls | done, 40 s, 0 falls |
 | Hell | done, 50 s, 0 falls | done, 44 s, 0 falls |
 | Endurance | done, 180 s, 0 falls | done, 182 s, 0 falls |
 | Chess (hard) | done, 100 s, 0 falls | done, 50 s, 0 falls |
-| Chess (harder) | done, 76 s, 0 falls (`learnFallFloor` off; with it on, in a real game: not past the stairs) | done, 64 s, 0 falls; again in the same game: 72 s and 72 s, 0 falls; after flying over it and starting again: 94 s, 0 falls, no stepping off |
-| Dam | checkpoint 6 of 10 | **done, 68 s, 0 falls** (the two goes before the regression run, same build: 50 s; a build earlier: 80 s) |
-| Desert | done, 50 s, 0 falls | done, 46 s, 0 falls |
+| Chess (harder) | done, 76 s, 0 falls (`learnFallFloor` off; with it on, in a real game: not past the stairs) | done, 74 s, 0 falls; again in the same game: 72 s, 0 falls; after a teleport into the air over it and starting it again (the nearest the test client gets to flying over it): 72 s, 0 falls, no stepping off |
+| Dam | checkpoint 6 of 10 | **done, 58 s, 0 falls** |
+| Desert | done, 50 s, 0 falls | done, 50 s, 0 falls |
+
+The same nine on the two builds before it: no falls either, Dam in 58 and 68 s, Chess (harder) 60 to 94 s in seven goes.
 
 | | v21 | v22 |
 |---|---|---|
-| The whole Lab, each section from its checkpoint | 402 s, 0 falls | LAB_FROM_CP |
-| The same with the camera turned 140 degrees away | 416 s, 0 falls | LAB_CAM |
-| The whole Lab as one `#goto` | 289 s, 0 falls | LAB_THROUGH |
+| The whole Lab, each section from its checkpoint | 402 s, 0 falls | 468 s and 386 s, 0 falls in both (the finale took 113 s in the first and 37 s in the second) |
+| The whole Lab as one `#goto` | 289 s, 0 falls | 281 s and 303 s, 0 falls in both |
+| With the camera turned 140 degrees away | 416 s, 0 falls | 435 s, 0 falls (two builds before the installed one; not run again) |
 
-Offline: the 22 JUnit classes of `pathing/tungsten`, `pathing/sim` and the Tungsten ones of `pathing/calc` pass.
+Offline: the 22 JUnit classes of `pathing/tungsten`, `pathing/sim` and the Tungsten ones of `pathing/calc` pass, and a new one, `EdgeNeoTest` (a block between two walls on a made up map, the landing level and a block up, from four spots on the block).
 
-**On the way there** (kept, because they are what the numbers above are not): builds during this version fell. A whole-budget search from the block the bot stands on, moved up the queue, made the Lab's neo sections twice as slow with a fall on a pad (taken out again). The edge neo tried for every pair of ledges made Neo chains (16) take 71 s for 31 (it is a last resort now). And with the edge neo no longer tried first, the chain over the glass wall's top came back until the ledge chains were told properly what the trail stood on.
+**On the way there** (kept, because they are what the tables above are not): builds during this version fell on the Lab, where v21 never did.
+- A whole-budget search from the block the bot stands on, moved up the queue (for Dam's first ladder), made the Lab's neo sections twice as slow, with a fall on a pad. Taken out again.
+- The edge neo, tried for every pair of ledges, made Neo chains (16) take 71 s for 31. It is a last resort now.
+- With the edge neo no longer tried first, a chain over the top of Dam's glass wall came back, until the ledge chains were told properly what the trail stood on.
+- The jump to each leap target along the way asked for early (for Dam's nine blocks) was a hundred more searches in the queue on Triple neos (15): the bot took a slow rule neo instead of the jump it was waiting for and was called off in mid air, in two runs of four. It is only asked early for jumps further than any from standing now.
+- One `#goto` run fell in section 11: a jump backed off a block and a half for its run up, out of its own box and into the box of the ten block leap that had just landed there, and the executor played the leap again from its landing. The executor no longer goes back to a Tungsten jump from anywhere but its takeoff (that one is not new in v22, as far as can be told, only rare).
 
 **What's left.**
 - What the fall learning has learned is kept for the session, not saved: a new game starts without it.
 - A trail laid by flying through a course has cells nobody could stand in. The two rules above take care of the ones seen (Dam's), not of every such trail.
 - A ledge chain at a place with a lot of small ledges still takes 5 to 15 s to work out on the test machine's one search thread (the fence: about 13 s).
+- The Lab's finale took anything from 37 to 113 s in the runs from its checkpoint (v21: 64 s). No falls, but it stands and waits somewhere in the slow ones, and that has not been looked at.
+- Three runs of the Lab on the installed build is not v21's seven. The falls listed above were each one run in a handful.
 
-**Tools added** (`harness/`): `repro.py` (in the air over a level, the level started again, then `#goto`: the sequence from the real game), `lvcp.py` (a level from one of its checkpoints), `final22.sh` (everything in the tables above, one after the other). `CubeDebug` (offline, one jump of a recorded level): `CUBE_SHUFFLE`, `CUBE_EDGE_NEO`, and `CUBE_BAD=glass` (blocks with that in their name put you back, the way the game tells a ledge chain).
+**Tools added** (`harness/`): `repro.py` (in the air over a level, the level started again, then `#goto`: the sequence from the real game), `lvcp.py` (a level from one of its checkpoints), `final22.sh` and `final22c.sh` (everything in the tables above, one after the other). `CubeDebug` (offline, one jump of a recorded level): `CUBE_SHUFFLE`, `CUBE_EDGE_NEO`, and `CUBE_BAD=glass` (blocks with that in their name put you back, the way the game tells a ledge chain).
 
 Not done for this version: a screen recording from your own game (upstream asks for one on a pull request that changes what the bot does in game).
 
