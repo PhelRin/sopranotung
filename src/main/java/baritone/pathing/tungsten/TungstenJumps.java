@@ -1563,11 +1563,21 @@ public final class TungstenJumps {
             double cost = context.biasJump(Math.max(plan.ticks(), straight) * NEO_COST + context.jumpPenalty);
             return new Jump(src, dest, cost, JumpPolicy.Variant.EDGE, List.copyOf(plan.states()), plan);
         }
+        double[] bounce = land.grab() ? null : bounceBeside(context, src.x, src.y, src.z, dest.x - src.x, dest.z - src.z);
         if (onTrail && !land.water() && !movementNeo) { // (not one MovementNeo does: A* has it from there already)
             // a jump somebody's made (a remembered trail's) that the rule can't: the full search, in the background. it
             // finds the odd one the rule's straight runs never do (a hop up onto a wall top from a stair, a few blocks on)
             TungstenSearch.Plan plan = NeoSearches.lookup(world, src, floor, land, null, NeoSearches.NEO, schedule);
             if (plan == NeoSearches.WAIT) {
+                if (bounce != null) {
+                    // (the one by way of the slime asked for at the same time, not after this one's said no: twenty
+                    // seconds later, on Dam's nine blocks off the top of the first ladder, for half a second's search)
+                    TungstenSearch.Plan over = NeoSearches.lookup(world, src, floor, land, bounce, NeoSearches.BOUNCE, schedule);
+                    if (over != null && over != NeoSearches.WAIT) {
+                        double cost = context.biasJump(Math.max(over.ticks(), straight) * NEO_COST + context.jumpPenalty);
+                        return new Jump(src, dest, cost, JumpPolicy.Variant.EDGE, List.copyOf(over.states()), over);
+                    }
+                }
                 return PENDING;
             }
             if (plan != null) {
@@ -1575,7 +1585,6 @@ public final class TungstenJumps {
                 return new Jump(src, dest, cost, JumpPolicy.Variant.EDGE, List.copyOf(plan.states()), plan);
             }
         }
-        double[] bounce = land.grab() ? null : bounceBeside(context, src.x, src.y, src.z, dest.x - src.x, dest.z - src.z);
         if (bounce != null) {
             // by way of slime a block beside the line (a dam's, between two pillars): the rule steers straight at the
             // landing and goes past it, the background search goes out over it first

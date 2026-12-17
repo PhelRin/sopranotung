@@ -331,7 +331,9 @@ public final class NeoSearches {
         // near the player first, a ledge chain as if it were ten blocks further off (they're the way when nothing
         // else is, and a lot more of them get asked about), going back as if thirty
         boolean far = Double.isNaN(dx + dy + dz);
-        Long failed = FAILED_MS.get(BetterBlockPos.longHash(l.x(), l.y(), l.z()));
+        // (not for a search from the block we're standing on: what failed there was another kind of search for the same
+        // landing, and the kind that finds it, by way of the slime, went to the very back of the queue for it. Dam again)
+        Long failed = !far && dx * dx + dy * dy + dz * dz < 1 ? null : FAILED_MS.get(BetterBlockPos.longHash(l.x(), l.y(), l.z()));
         double d = (failed == null ? 0 : failed / FAILED_MS_PER_SQ_BLOCK) + (kind == COMBO ? 1.0E9 : 0) + (far ? i + (kind == LEDGES ? 1.0E6 : 0) + (back ? 1.0E7 : 0)
                 : dx * dx + dy * dy + dz * dz + (kind == LEDGES ? (dx * dx + dy * dy + dz * dz < 1 ? LEDGES_HERE : 100) : 0) + (back ? 900 : 0));
         if (kind == LEAP && !far && !back) {
