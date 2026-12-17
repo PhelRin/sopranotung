@@ -1,10 +1,67 @@
-# Parkour Lab v8 (bot v21)
+# Parkour Lab v8 (bot v22)
 
 A test course for Soprano's parkour: 26 sections, each aimed at one kind of jump, ending in a finale that strings a bit of every section together. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
 
 The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs east (+x) for about 890 blocks. Gold pads are checkpoints. Fall below y 140, or into lava, and you're put back on your last one.
 
-## What's new in bot v21 (same course, v8)
+## What's new in bot v22 (same course, v8)
+
+**All nine recorded levels, start to finish, no falls**, Dam included for the first time (it stopped at checkpoint 6 of 10 before). Chess (harder) is done four goes running in one game, 64 to 94 s, no falls and no stepping off.
+
+**First, what v21's numbers left out.** v21 was tested with `learnFallFloor` off in the test client's settings (a leftover from an old experiment), and it is on by default. Two things only happen with it on, and neither was ever run: learning from being put back, and stepping off the course when there is no way on. Both went wrong in a real game, on Chess (harder):
+
+- *Flying over a level and then starting it again was learned as a fall.* The teleport to the start read as "put back after falling to y 46", and for 64 blocks round every jump that comes down lower than that was refused: the stairs, and most of the level. Flying (creative, spectator, riding, gliding) is no longer tracked as falling, and a teleport that follows a command the player sent (`/function`, `/tp`, a clicked chat command) within two seconds is the command's doing, not a fall.
+- *With no way on, the bot stepped off, three times.* That is a feature (a way back to the last checkpoint from somewhere with no way on) but it fired while the jump on was still being worked out. It now waits a minute at a spot whatever happens, up to two and a half while anything near is still queued, and never right after a search near has come back with a plan.
+
+The test client now runs with a copy of the settings from a real install.
+
+What else changed:
+
+- **Chess (harder), the quartz block before the walls after stop 10** (the jump that needs speed onto the block and on to a single wall). The jump onto the block came to rest on the arm of the wall behind it, half a block up, with a hair of it under one side. From there every push towards the spot the next jump starts from was "off the floor" to the staging, so it pressed nothing and stood until the movement was called off, six seconds a go, again and again: a minute and a half each run after the first. It steps down off a perch now. Stop 8 to 9 was about 100 s and is 6 to 19 s.
+- **The block before the stairs.** The bot waited half a minute there and then took a part path off the course onto a chess piece. The guide now carries a few cells of the trail from before where it joins it (so the blocks just behind are "on the way" and get asked about), and a part path whose cost says it's no way at all is not taken off the way while standing on it.
+- **A fence over a ladder (Dam after stop 6).** A ladder is climbed by the cell the feet are in. With a fence in the cell over it, the way up is to hang on the ladder beside the post, pushing into it, and go round. New `Shuffle`: a search over two tick holds of the keys (eight ways to walk, with and without jump, or nothing) for getting from one small foothold to another by a ladder between them. The ledge chains use it where there is a ladder or a vine between two ledges and no jump: round the post from the strip of ladder top on one side of it to the other, and up the next ladder. The four block jump onto that strip is a jump pressed on the tick after running off the edge, which the chains now try too.
+- **Round the end of a wall with no room for a run (Dam after stop 8).** New `EdgeNeo`. A block between two walls, the next block past the second wall a block up, a ladder's plate over where you land: the player who recorded it made it on the 25th go. Standing on the block you are inside the wall's line, so the jump can't start there. Two ticks of run along the edge, a hair off it, take you past the wall's line and off the block on the same tick, and on the tick after that the game still has you on the ground: the jump goes then and steers back in behind the wall. Found in under a second, played from wherever the bot really stands, and only tried when a ledge chain has nothing else. In game: first try.
+- **A ladder over the head** is no ceiling: a block with a ladder hung in the cell above it can be landed on and jumped from (up into the ladder).
+- **Ledge chains are told what puts you back** (what the fall learning has seen do it, and what the remembered trail never stood on) and no longer go by way of it. On Dam that was the glass: a chain over the top of the glass wall was found in 40 ms and flown three times.
+- **What the trail stood on.** A trail goes by the cell the feet are in, which over the edge of a block is the cell next door, in the air. A block next to such a cell counts as on the way (a path one jump long onto Dam's wool was "no path"). A cell the trail only passed through (the next cell two or more up from it) is nowhere to land, and a floor next to the trail is only the trail's if the cell there has nothing of its own under it.
+- **Being put back a block or two away is seen.** A checkpoint under two blocks from the block that sent you there was not a teleport to the fall learning (it looked for four blocks across or a rise), so the same landing went on being tried.
+- **Dam, nine blocks off the top of the first ladder** (by way of the slime beside the line) took 50 to 70 s to start, once past the minute, which is two falls by stepping off. Three causes: the search for it was only asked for after the plain search for the same jump had said no (15 s); a failed search for a landing sent every other kind of search for that landing to the back of the queue, the one that finds it in half a second included; and its quick look had just too little budget. Both kinds are asked for together now, a search from the block the bot stands on ignores the landing's failures, and a quick look by way of slime near the bot gets three times the budget. Stop 3 to 4: 7 s.
+- **The Lab's level generator** put Dam's stop 7 in the air beside the ladder's plate (the ladder with the fence post over it): every fall after it began with another one. A stop next to a ladder now goes on the plate. If you built your world from the old datapack, `ParkourLab.zip` needs the two lines with `1140.82 28 1347.5` changed to `1140.82 28 1347.68` (`level/dam/cp/7` and `level/dam/fell`).
+
+**How v22 did, in game** (a fresh copy of your routes every restart, the settings of a real install, the build that was installed):
+
+| Level | v21, first try | v22, first try |
+|---|---|---|
+| Aqua | done, 40 s, 0 falls | done, 36 s, 0 falls |
+| Candy | done, 20 s, 0 falls | done, 22 s, 0 falls |
+| Chess | done, 40 s, 0 falls | done, 40 s, 0 falls |
+| Hell | done, 50 s, 0 falls | done, 44 s, 0 falls |
+| Endurance | done, 180 s, 0 falls | done, 182 s, 0 falls |
+| Chess (hard) | done, 100 s, 0 falls | done, 50 s, 0 falls |
+| Chess (harder) | done, 76 s, 0 falls (`learnFallFloor` off; with it on, in a real game: not past the stairs) | done, 64 s, 0 falls; again in the same game: 72 s and 72 s, 0 falls; after flying over it and starting again: 94 s, 0 falls, no stepping off |
+| Dam | checkpoint 6 of 10 | **done, 68 s, 0 falls** (the two goes before the regression run, same build: 50 s; a build earlier: 80 s) |
+| Desert | done, 50 s, 0 falls | done, 46 s, 0 falls |
+
+| | v21 | v22 |
+|---|---|---|
+| The whole Lab, each section from its checkpoint | 402 s, 0 falls | LAB_FROM_CP |
+| The same with the camera turned 140 degrees away | 416 s, 0 falls | LAB_CAM |
+| The whole Lab as one `#goto` | 289 s, 0 falls | LAB_THROUGH |
+
+Offline: the 22 JUnit classes of `pathing/tungsten`, `pathing/sim` and the Tungsten ones of `pathing/calc` pass.
+
+**On the way there** (kept, because they are what the numbers above are not): builds during this version fell. A whole-budget search from the block the bot stands on, moved up the queue, made the Lab's neo sections twice as slow with a fall on a pad (taken out again). The edge neo tried for every pair of ledges made Neo chains (16) take 71 s for 31 (it is a last resort now). And with the edge neo no longer tried first, the chain over the glass wall's top came back until the ledge chains were told properly what the trail stood on.
+
+**What's left.**
+- What the fall learning has learned is kept for the session, not saved: a new game starts without it.
+- A trail laid by flying through a course has cells nobody could stand in. The two rules above take care of the ones seen (Dam's), not of every such trail.
+- A ledge chain at a place with a lot of small ledges still takes 5 to 15 s to work out on the test machine's one search thread (the fence: about 13 s).
+
+**Tools added** (`harness/`): `repro.py` (in the air over a level, the level started again, then `#goto`: the sequence from the real game), `lvcp.py` (a level from one of its checkpoints), `final22.sh` (everything in the tables above, one after the other). `CubeDebug` (offline, one jump of a recorded level): `CUBE_SHUFFLE`, `CUBE_EDGE_NEO`, and `CUBE_BAD=glass` (blocks with that in their name put you back, the way the game tells a ledge chain).
+
+Not done for this version: a screen recording from your own game (upstream asks for one on a pull request that changes what the bot does in game).
+
+## What was new in bot v21 (same course, v8)
 
 **The whole Lab, first try, no falls.** From a fresh copy of your routes, every section from its checkpoint: no falls in any of the runs (the numbers are in the table below; v20 on the same day, same routes: 7, 9 and 14 falls in three runs). As one `#goto` from the start to the last gold pad: no falls either. Eight of the nine recorded levels are done first try with no falls (Desert is new: no version got past its checkpoint 3 of 8 before); Dam gets to checkpoint 6 of 10 without falling and stops there.
 
