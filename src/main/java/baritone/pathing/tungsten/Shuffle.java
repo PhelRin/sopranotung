@@ -52,7 +52,7 @@ public final class Shuffle {
     static final int REST_TICKS = 6;
     // (a block of straight line left to go counts as this many ticks: twice what a walk takes, to go at the landing first)
     static final double PER_BLOCK = 8.0;
-    public static final long BUDGET = 120_000;
+    public static final long BUDGET = 80_000;
 
     private static final class Node {
         final SimState state;

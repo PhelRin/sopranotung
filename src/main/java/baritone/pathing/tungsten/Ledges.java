@@ -825,6 +825,24 @@ public final class Ledges {
             return;
         }
         double px = ga.x(from), pz = ga.z(from), tx = gb.x(to), tz = gb.z(to);
+        if (up > MAX_UP && best > SHUFFLE_UP_REACH) {
+            return;
+        }
+        // only where there's a ladder or a vine between them to hang on or climb: with none a shuffle is a walk and a jump,
+        // and the jumps have said no already. (a wall two blocks high next to a floor was three seconds of search to say
+        // so again, for every such pair round the bot, with the one search it was waiting on behind them)
+        boolean climb = false;
+        int y0 = Mth.floor(Math.min(a.floor().h, b.floor().h)) - 1, y1 = Mth.floor(Math.max(a.floor().h, b.floor().h)) + 1;
+        for (int x = Mth.floor(Math.min(px, tx)) - 1; x <= Mth.floor(Math.max(px, tx)) + 1 && !climb; x++) {
+            for (int z = Mth.floor(Math.min(pz, tz)) - 1; z <= Mth.floor(Math.max(pz, tz)) + 1 && !climb; z++) {
+                for (int y = y0; y <= y1 && !climb; y++) {
+                    climb = world.climbable(x, y, z);
+                }
+            }
+        }
+        if (!climb) {
+            return;
+        }
         PlayerSim sim = rest(world, px, a.floor().h, pz);
         if (sim == null) {
             return;
@@ -1020,14 +1038,14 @@ public final class Ledges {
     // a shuffle (Shuffle) between two ledges with no jump from one to the other: this near each other, the second no more
     // than this much higher or lower. only between small ones (a ladder's top, a strip) or up further than a jump goes: a
     // shuffle is a couple of seconds of search and big floors next to each other are everywhere
-    static final double SHUFFLE_REACH = 1.6, SHUFFLE_UP = 2.5, SHUFFLE_DOWN = 1.5;
+    static final double SHUFFLE_REACH = 1.2, SHUFFLE_UP = 2.5, SHUFFLE_DOWN = 1.5, SHUFFLE_UP_REACH = 0.8;
     static final int SHUFFLE_SMALL = 400;
 
     // (round something on the level, between two small footholds, is the long one: the fence post took forty thousand
     // states. up a ladder next to us takes a quarter of that, and a wall two blocks high with nothing to climb takes
     // whatever it's given to say no)
     private static long shuffleBudget(Ledge a, Ledge b) {
-        return Math.abs(b.floor().h - a.floor().h) <= 0.6 ? Shuffle.BUDGET : Shuffle.BUDGET / 3;
+        return Math.abs(b.floor().h - a.floor().h) <= 0.6 ? Shuffle.BUDGET : Shuffle.BUDGET / 4;
     }
 
     private static Shuffle.Goal onLedge(Ledge b) {
