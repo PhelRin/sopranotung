@@ -581,12 +581,12 @@ public final class JumpPilot {
         double bestOff = Double.MAX_VALUE;
         for (PlayerSim.Controls first : options) {
             PlayerSim one = live.copy();
-            if (!Keys.step(one, first) || !one.onGround) {
+            if (!Keys.step(one, first) || !one.onGround && one.y < live.y - FINE_STEP_DOWN) {
                 continue;
             }
             for (PlayerSim.Controls second : seconds) {
                 PlayerSim two = one.copy();
-                double rest = restOff(two, second);
+                double rest = restOff(two, second, live.y - FINE_STEP_DOWN);
                 if (FINE_DEBUG) {
                     System.out.println("fine " + first.forward() + "@" + first.moveYaw() + " then " + second.forward() + "@" + second.moveYaw() + " -> " + rest);
                 }
@@ -601,20 +601,31 @@ public final class JumpPilot {
         return best;
     }
 
-    // the keys, then nothing until it stops: how far from the spot that is (MAX_VALUE if it went off the floor on the way)
-    private double restOff(PlayerSim sim, PlayerSim.Controls keys) {
-        if (!Keys.step(sim, keys) || !sim.onGround) {
+    // the keys, then nothing until it stops: how far from the spot that is (MAX_VALUE if it went off the floor on the way).
+    // off the floor and down no lower than minY, onto the floor again, is still the floor: perched on the arm of a wall
+    // over the block the spot is on, half a block up, with a hair of it under one side (where a jump onto the block came to
+    // rest against the wall behind it), the only way to the spot is off the arm. every push was "off the floor", nothing
+    // was the only thing left to press, and the bot stood there until the movement was called off, again and again (Chess
+    // (harder), the quartz block before the walls after stop 10: a minute and a half a go)
+    private double restOff(PlayerSim sim, PlayerSim.Controls keys, double minY) {
+        if (!Keys.step(sim, keys) || !sim.onGround && sim.y < minY) {
             return Double.MAX_VALUE;
         }
         PlayerSim.Controls none = Keys.release(0F);
-        for (int i = 0; i < FINE_COAST && sim.vx * sim.vx + sim.vz * sim.vz > 1.0E-6; i++) {
-            if (!Keys.step(sim, none) || !sim.onGround) {
+        for (int i = 0; i < FINE_COAST && (!sim.onGround || sim.vx * sim.vx + sim.vz * sim.vz > 1.0E-6); i++) {
+            if (!Keys.step(sim, none) || !sim.onGround && sim.y < minY) {
                 return Double.MAX_VALUE;
             }
+        }
+        if (!sim.onGround) {
+            return Double.MAX_VALUE;
         }
         double ex = stageX() - sim.x, ez = stageZ() - sim.z;
         return Math.sqrt(ex * ex + ez * ez);
     }
+
+    // how far down a step off whatever we're perched on may go on the way to the spot
+    private static final double FINE_STEP_DOWN = 0.6;
 
     // the plan flown from this state, tracked the way it will be for real, lands
     private boolean tracksFrom(PlayerSim live, TungstenSearch.Plan p) {

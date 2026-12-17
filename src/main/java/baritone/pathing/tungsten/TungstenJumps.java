@@ -199,6 +199,9 @@ public final class TungstenJumps {
             int tx = net.minecraft.core.BlockPos.getX(c), ty = net.minecraft.core.BlockPos.getY(c), tz = net.minecraft.core.BlockPos.getZ(c);
             // (the trail's own cell is fine to land in whatever it's on, the way A* has it: the stair it came down on once,
             // with dozens of them round it, is still where it went)
+            if (flownThrough(context, g, k)) {
+                continue;
+            }
             boolean own = destOk(context, tx, ty, tz);
             if (!own && destOk(context, tx, ty + 1, tz) && !MovementHelper.fullyPassable(context, tx, ty, tz)) {
                 // (the cell of a stair the trail stood on the low step of: the top of it)
@@ -227,7 +230,17 @@ public final class TungstenJumps {
                     || ty - y > TRAIL_LEAP_UP || y - ty > context.maxFallHeightNoWater || !destOk(context, tx, ty, tz) || !own && offTrailFloor(context, tx, ty, tz)) {
                 continue; // (near enough for the jumps A* asks about anyway, or more than a leap)
             }
-            Jump j = context.tungsten().leap(context, src, new BetterBlockPos(tx, ty, tz));
+            BetterBlockPos to = new BetterBlockPos(tx, ty, tz);
+            Jump j = context.tungsten().leap(context, src, to);
+            if (j == null && dx * dx + dz * dz > WANTED_BEYOND * WANTED_BEYOND && plainCandidate(context, x, y, z, tx - x, ty - y, tz - z, false)) {
+                // further than any jump from standing and still one A* asks about (by way of slime beside the line, off a
+                // run of ice): asked now. the furthest of a node's jumps is the last one the search's budget gets to, and
+                // whether the net lets it through is a throw of the dice (Dam, nine blocks off the top of the first
+                // ladder: the search that finds it in half a second wasn't asked for until 42 seconds after the bot got
+                // there). only those: asked for every leap along the way it was a hundred more searches in the queue on
+                // the Lab's neo sections, and the one the bot stood waiting for came after a jump it shouldn't have taken
+                j = context.tungsten().jump(context, src, to, false, true);
+            }
             if (j != null) {
                 return j;
             }
@@ -251,7 +264,7 @@ public final class TungstenJumps {
 
     // how many cells on along the way a leap may go, and how far (across) it has to be to be one
     static final int TRAIL_LEAP = 6;
-    static final double TRAIL_LEAP_MIN = 4.5, TRAIL_LEAP_MAX = 12;
+    static final double TRAIL_LEAP_MIN = 4.5, TRAIL_LEAP_MAX = 12, WANTED_BEYOND = 6.3;
     // (two up: a hop off a block on the way, onto a stair's low step and up it, Chess (harder) after stop 2)
     static final int TRAIL_LEAP_UP = 2;
     static final boolean LEAP_DEBUG = System.getenv("SOPRANO_LEAP_DEBUG") != null;
@@ -451,7 +464,7 @@ public final class TungstenJumps {
                             // (and after every landing on something the trail stood on, one on something it never did:
                             // the oak post nearer across mustn't fill the bucket the ladder past it is in)
                             boolean off = offTrailFloor(context, x + dx, y + dy, z + dz);
-                            if (off && alongTheWay(context, context.routeGuide, x + dx, y + dy, z + dz) < 0) {
+                            if (off && standsAlongTheWay(context, context.routeGuide, x + dx, y + dy, z + dz) < 0) {
                                 continue; // (A* won't have it anyway)
                             }
                             todo.add(new int[]{dx, dy, dz, order(dx, dy, dz) + (off ? OFF_TRAIL_ORDER : 0)});
@@ -537,6 +550,12 @@ public final class TungstenJumps {
         }
 
         synchronized Jump jump(CalculationContext context, BetterBlockPos src, BetterBlockPos dest, boolean anyBudget) {
+            return jump(context, src, dest, anyBudget, false);
+        }
+
+        // wanted: a jump along the remembered way (trailLeap), asked about whatever the budget has left and whatever the
+        // net makes of it
+        synchronized Jump jump(CalculationContext context, BetterBlockPos src, BetterBlockPos dest, boolean anyBudget, boolean wanted) {
             Map<Long, Known> from = pairs.get(BetterBlockPos.longHash(src));
             Known known = from == null ? null : from.get(BetterBlockPos.longHash(dest));
             long now = System.currentTimeMillis();
@@ -549,7 +568,7 @@ public final class TungstenJumps {
             if (!anyBudget && System.currentTimeMillis() - searchStart > SEARCH_MS) {
                 budget = 0;
             }
-            if (budget <= 0 && !anyBudget && plainCandidate(context, src.x, src.y, src.z, dest.x - src.x, dest.y - src.y, dest.z - src.z, true)) {
+            if (budget <= 0 && !anyBudget && !wanted && plainCandidate(context, src.x, src.y, src.z, dest.x - src.x, dest.y - src.y, dest.z - src.z, true)) {
                 if (!warned) {
                     warned = true;
                     Helper.HELPER.logDebug("Tungsten jumps: out of sim budget for this search (tungstenPlannerBudget)");
@@ -567,7 +586,7 @@ public final class TungstenJumps {
                 feat = JumpNet.features(context, src.x, src.y, src.z, dest.x - src.x, dest.y - src.y, dest.z - src.z);
                 guess = JumpNetStore.net().predict(feat);
                 // (not out of water: the net learned on jumps from standing, and these are few and cheap)
-                if (!anyBudget && JumpNetStore.skip(guess) && !waterCell(context, src.x, src.y, src.z)) {
+                if (!anyBudget && !wanted && JumpNetStore.skip(guess) && !waterCell(context, src.x, src.y, src.z)) {
                     return null; // (not kept: asked again, it's asked of the net again, and now and then of the sim)
                 }
             }
@@ -613,8 +632,9 @@ public final class TungstenJumps {
         }
         // no rule about the block over our head: a ceiling there is a head hitter, and the sim knows how far one of those goes.
         // standing up on a fence or a wall puts the head in it though
+        // (a ladder or a vine there is no ceiling: the jump up into it is the way on, see destOk)
         if (!jumpFloor(context, x, y - 1, z) && !rimNode(context, x, y, z) || !MovementHelper.fullyPassable(context, x, y, z)
-                || !MovementHelper.fullyPassable(context, x, y + 1, z)
+                || !MovementHelper.fullyPassable(context, x, y + 1, z) && !MovementHelper.isClimbable(context.get(x, y + 1, z).getBlock())
                 || tall(context, x, y - 1, z) && !MovementHelper.fullyPassable(context, x, y + 2, z)) {
             return false;
         }
@@ -675,6 +695,47 @@ public final class TungstenJumps {
         return a;
     }
 
+    // the k-th cell of the way is one the trail only went through: the next one is two or more up from it, and nobody goes
+    // up two from standing (but off something bouncy, up a ladder or out of water). what's under it is whatever happened to
+    // be there, not somewhere the way stood (Dam's glass after the fence: a trail laid where nothing put you back has a
+    // cell down on it, between the wool before the glass walls and the wool a block up past them)
+    public static boolean flownThrough(CalculationContext context, baritone.behavior.RouteMemory.Guide guide, int k) {
+        long c = guide.cell(k), nc = guide.cell(k + 1);
+        if (c == Long.MIN_VALUE || nc == Long.MIN_VALUE || net.minecraft.core.BlockPos.getY(nc) - net.minecraft.core.BlockPos.getY(c) < 2) {
+            return false;
+        }
+        int x = net.minecraft.core.BlockPos.getX(c), y = net.minecraft.core.BlockPos.getY(c), z = net.minecraft.core.BlockPos.getZ(c);
+        BlockState in = context.get(x, y, z), under = context.get(x, y - 1, z);
+        return !bouncy(under) && !bouncy(in) && in.getFluidState().isEmpty() && !in.is(net.minecraft.tags.BlockTags.CLIMBABLE)
+                && !context.get(x, y + 1, z).is(net.minecraft.tags.BlockTags.CLIMBABLE);
+    }
+
+    // alongTheWay, or how far along the cell next door is when that one has nothing under it to stand on: the way stood on
+    // this block with the feet over its edge (the trail goes by the cell the feet are in). Dam's wool blocks between the
+    // glass walls, each jumped from its west rim: the trail's cells are the ones west of them, in the air, and a path a
+    // jump long onto the block itself was no path along the way, and too short to be one any other way
+    public static int alongOverEdge(CalculationContext context, baritone.behavior.RouteMemory.Guide guide, int x, int y, int z) {
+        int a = alongTheWay(context, guide, x, y, z);
+        if (a >= 0 || guide == null) {
+            return a;
+        }
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                int k = dx == 0 && dz == 0 ? -1 : guide.along(x + dx, y, z + dz);
+                if (k > a && !destOk(context, x + dx, y, z + dz) && !flownThrough(context, guide, k)) {
+                    a = k;
+                }
+            }
+        }
+        return a;
+    }
+
+    // alongTheWay, for somewhere to land: not a cell the way only went through
+    public static int standsAlongTheWay(CalculationContext context, baritone.behavior.RouteMemory.Guide guide, int x, int y, int z) {
+        int a = alongTheWay(context, guide, x, y, z);
+        return a >= 0 && guide.along(x, y, z) == a && flownThrough(context, guide, a) ? -1 : a;
+    }
+
     static final int OFF_TRAIL_ORDER = 1 << 20;
 
     // the jump's flight comes down on something on the way (a hop off the dam's glass floor up onto the ladder) that puts
@@ -703,8 +764,47 @@ public final class TungstenJumps {
             if (baritone.behavior.FallFloor.deadly(b, sx, feet, sz)) {
                 return true;
             }
-            if (floors != null && !floors.contains(b) && (context.routeGuide == null || context.routeGuide.alongNear(sx, sy + 1, sz) < 0)) {
+            if (floors != null && !floors.contains(b) && !stoodOn(context, context.routeGuide, sx, sy, sz)) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    // standing on the block at x y z puts us back, as far as we know: what touchesBadFloor goes by, for a block (a chain of
+    // ledges is told before it starts, Ledges: one by way of the dam's glass is a quarter of a minute's work thrown away)
+    static boolean badFloor(CalculationContext context, int x, int y, int z) {
+        BlockState bs = context.get(x, y, z);
+        if (bs.isAir() || bouncy(bs)) {
+            return false;
+        }
+        net.minecraft.world.level.block.Block b = bs.getBlock();
+        if (baritone.behavior.FallFloor.deadly(b, x, y + 1, z)) {
+            return true;
+        }
+        java.util.Set<net.minecraft.world.level.block.Block> floors = context.trailFloors;
+        if (floors == null || floors.contains(b)) {
+            return false;
+        }
+        return !stoodOn(context, context.routeGuide, x, y, z);
+    }
+
+    // the remembered way stood on the block at x y z: a cell of it right over the block, or one next to that with nothing
+    // under it (the feet over the block's edge) or with the same kind of block under it, and not a cell it only went
+    // through. (not any cell next door: the top of the glass wall beside Dam's wool is next to the wool's own cell, and a
+    // chain of ledges went by way of it)
+    static boolean stoodOn(CalculationContext context, baritone.behavior.RouteMemory.Guide g, int x, int y, int z) {
+        if (g == null) {
+            return false;
+        }
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                int a = g.along(x + dx, y + 1, z + dz);
+                // (or one next to it standing on the same stuff: the other half of the same pad)
+                if (a >= 0 && !flownThrough(context, g, a) && (dx == 0 && dz == 0 || !MovementHelper.canWalkOn(context, x + dx, y, z + dz)
+                        || context.get(x + dx, y, z + dz).getBlock() == context.get(x, y, z).getBlock())) {
+                    return true;
+                }
             }
         }
         return false;
@@ -972,8 +1072,11 @@ public final class TungstenJumps {
 
     // somewhere to stand in tx ty tz
     public static boolean destOk(CalculationContext context, int tx, int ty, int tz) {
+        // (a ladder or a vine where the head goes is room enough: it's a plate on one side of the cell. Dam's wool past the
+        // second glass wall, with the ladder up to the next block hung over it)
         return (jumpFloor(context, tx, ty - 1, tz) || rimNode(context, tx, ty, tz))
-                && MovementHelper.fullyPassable(context, tx, ty, tz) && MovementHelper.fullyPassable(context, tx, ty + 1, tz)
+                && MovementHelper.fullyPassable(context, tx, ty, tz)
+                && (MovementHelper.fullyPassable(context, tx, ty + 1, tz) || MovementHelper.isClimbable(context.get(tx, ty + 1, tz).getBlock()))
                 && (!tall(context, tx, ty - 1, tz) || MovementHelper.fullyPassable(context, tx, ty + 2, tz))
                 && context.get(tx, ty, tz).getFluidState().isEmpty();
     }
@@ -1428,7 +1531,7 @@ public final class TungstenJumps {
                     + " movementNeo " + (neo != null && movementNeoDoes(context, src, dest)));
         }
         if (schedule && context.trailFloors != null && offTrailFloor(context, dest.x, dest.y, dest.z)
-                && alongTheWay(context, context.routeGuide, dest.x, dest.y, dest.z) < 0) {
+                && standsAlongTheWay(context, context.routeGuide, dest.x, dest.y, dest.z) < 0) {
             // a landing A* is going to turn down whatever comes back (a floor the remembered trail never stood on, off the
             // trail: AStarPathFinder): no background search for it. each one that comes to nothing is seconds of the one
             // worker's time, with the jump the path is waiting on behind it (Lab 16's tuff brick pad: thirteen seconds)
@@ -1466,11 +1569,21 @@ public final class TungstenJumps {
             double cost = context.biasJump(Math.max(plan.ticks(), straight) * NEO_COST + context.jumpPenalty);
             return new Jump(src, dest, cost, JumpPolicy.Variant.EDGE, List.copyOf(plan.states()), plan);
         }
+        double[] bounce = land.grab() ? null : bounceBeside(context, src.x, src.y, src.z, dest.x - src.x, dest.z - src.z);
         if (onTrail && !land.water() && !movementNeo) { // (not one MovementNeo does: A* has it from there already)
             // a jump somebody's made (a remembered trail's) that the rule can't: the full search, in the background. it
             // finds the odd one the rule's straight runs never do (a hop up onto a wall top from a stair, a few blocks on)
             TungstenSearch.Plan plan = NeoSearches.lookup(world, src, floor, land, null, NeoSearches.NEO, schedule);
             if (plan == NeoSearches.WAIT) {
+                if (bounce != null) {
+                    // (the one by way of the slime asked for at the same time, not after this one's said no: twenty
+                    // seconds later, on Dam's nine blocks off the top of the first ladder, for half a second's search)
+                    TungstenSearch.Plan over = NeoSearches.lookup(world, src, floor, land, bounce, NeoSearches.BOUNCE, schedule);
+                    if (over != null && over != NeoSearches.WAIT) {
+                        double cost = context.biasJump(Math.max(over.ticks(), straight) * NEO_COST + context.jumpPenalty);
+                        return new Jump(src, dest, cost, JumpPolicy.Variant.EDGE, List.copyOf(over.states()), over);
+                    }
+                }
                 return PENDING;
             }
             if (plan != null) {
@@ -1478,7 +1591,6 @@ public final class TungstenJumps {
                 return new Jump(src, dest, cost, JumpPolicy.Variant.EDGE, List.copyOf(plan.states()), plan);
             }
         }
-        double[] bounce = land.grab() ? null : bounceBeside(context, src.x, src.y, src.z, dest.x - src.x, dest.z - src.z);
         if (bounce != null) {
             // by way of slime a block beside the line (a dam's, between two pillars): the rule steers straight at the
             // landing and goes past it, the background search goes out over it first
@@ -1533,7 +1645,15 @@ public final class TungstenJumps {
         if (land.grab() || !ledgeCandidate(context, src.x, src.y, src.z, dest.x - src.x, dest.y - src.y, dest.z - src.z)) {
             return null;
         }
-        TungstenSearch.Plan plan = NeoSearches.lookup(world, src, floor, land, null, NeoSearches.LEDGES, schedule);
+        TungstenSearch.Plan plan;
+        java.util.Set<net.minecraft.world.level.block.Block> floors = context.trailFloors;
+        NeoSearches.BAD.set(new NeoSearches.Bad((bx, by, bz) -> badFloor(context, bx, by, bz),
+                baritone.behavior.FallFloor.generation() * 1_000_003L + (floors == null ? 0 : floors.hashCode())));
+        try {
+            plan = NeoSearches.lookup(world, src, floor, land, null, NeoSearches.LEDGES, schedule);
+        } finally {
+            NeoSearches.BAD.remove();
+        }
         if (plan == NeoSearches.WAIT) {
             return PENDING;
         }

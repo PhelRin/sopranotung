@@ -316,7 +316,12 @@ public final class Ledges {
             List<Edge> played = new ArrayList<>();
             boolean arrived = false;
             for (int hop = 0; hop < 10 && !arrived; hop++) {
-                List<Edge> chain = route(world, place, ledges, at, new double[]{sim.x, sim.z}, land, landFloor, landLedge, refused, known, toLanding);
+                List<Edge> chain = route(world, place, ledges, at, new double[]{sim.x, sim.z}, land, landFloor, landLedge, refused, known, toLanding, false);
+                if (chain == null) {
+                    // (nothing by jumps, walks and shuffles: the one thing left, a second's search, so only now. tried for
+                    // every pair on every chain it made the Lab's neo chains take 71 s for v21's 31)
+                    chain = route(world, place, ledges, at, new double[]{sim.x, sim.z}, land, landFloor, landLedge, refused, known, toLanding, true);
+                }
                 if (chain == null) {
                     break;
                 }
@@ -348,6 +353,13 @@ public final class Ledges {
             boolean flies = NeoSearches.fliesEveryTime(world, src, floorY, land, plan, FLIGHTS);
             if (DEBUG) {
                 System.out.println("[ledges] " + src + " -> " + land + ": " + played.size() + " jumps, " + plan.ticks() + " ticks, flights " + flies);
+                if (!flies) {
+                    NeoSearches.START_SCALE.set(NeoSearches.CHAIN_SCALE);
+                    for (int i = 0; i < NeoSearches.flights(); i++) {
+                        System.out.println("[ledges]   flight " + i + ": " + NeoSearches.flight(world, src, floorY, land, plan, i));
+                    }
+                    NeoSearches.START_SCALE.set(1.0);
+                }
             }
             if (flies) {
                 return plan;
@@ -361,12 +373,13 @@ public final class Ledges {
     // the walk to the next run up counted from there. the chain of edges to the landing, or null
     private static List<Edge> route(CollisionProvider world, Place place, List<Ledge> ledges, Ledge from, double[] start, Landing land,
                                     double landFloor, Ledge landLedge, Set<Edge> refused, java.util.Map<Long, List<Edge>> known,
-                                    java.util.Map<Long, List<Edge>> toLanding) {
+                                    java.util.Map<Long, List<Edge>> toLanding, boolean edgeNeo) {
         int n = ledges.size();
         double[] cost = new double[n];
         double[][] pose = new double[n][];
         Edge[] via = new Edge[n];
         boolean[] done = new boolean[n];
+        byte[] badLedge = new byte[n];
         Arrays.fill(cost, Double.MAX_VALUE);
         cost[from.id()] = 0;
         pose[from.id()] = start;
@@ -415,8 +428,16 @@ public final class Ledges {
             List<Edge> onwards = new ArrayList<>(shotsFrom(world, place, a, land, landFloor, known));
             for (Ledge b : ledges) {
                 if (b != a && near(a, b)) {
+                    // (at the ones that put us back too: a hop aimed at the glass under a ladder is what catches the ladder)
                     onwards.addAll(known.computeIfAbsent(a.id() * 1000L + b.id(), k -> edges(world, place, a, b, land, landFloor)));
                 }
+            }
+            // (wherever it was aimed, not one that comes down on what puts us back)
+            onwards.removeIf(e -> e.to() != null && e.to() != landLedge && bad(world, e.to(), badLedge));
+            if (edgeNeo && a == from && landLedge != null && landLedge != a && near(a, landLedge) && onwards.stream().noneMatch(e -> e.to() == landLedge)) {
+                // from where we are straight to the ledge the landing's on, with nothing else that comes down there: round
+                // the end of a wall off the edge
+                onwards.addAll(known.computeIfAbsent(EDGE_NEO_KEY + a.id() * 1000L + landLedge.id(), k -> edgeNeo(world, a, landLedge)));
             }
             for (Edge e : onwards) {
                 if (refused.contains(e)) {
@@ -461,9 +482,38 @@ public final class Ledges {
         return top;
     }
 
+    // the ledge is mostly on what puts you back (CollisionProvider.badFloor): not somewhere a chain goes by way
+    // of. memo: 0 not looked at yet, 1 fine, 2 bad
+    private static boolean bad(CollisionProvider world, Ledge l, byte[] memo) {
+        if (memo[l.id()] == 0) {
+            RimWalk.Grid g = l.floor().grid;
+            int by = Mth.floor(l.floor().h - 1.0E-6);
+            int step = Math.max(1, l.cells().length / 64), badOnes = 0, fine = 0;
+            BoxList boxes = new BoxList();
+            for (int i = 0; i < l.cells().length; i += step) {
+                int c = l.cells()[i], bx = Mth.floor(g.x(c)), bz = Mth.floor(g.z(c));
+                if (world.badFloor(bx, by, bz)) {
+                    badOnes++;
+                } else {
+                    boxes.clear();
+                    world.boxes(bx, by, bz, boxes);
+                    if (boxes.size() > 0) {
+                        fine++;
+                    }
+                }
+            }
+            memo[l.id()] = (byte) (badOnes > fine ? 2 : 1);
+            if (DEBUG && memo[l.id()] == 2) {
+                System.out.println("[ledges]     ledge " + l.id() + " is on what puts us back");
+            }
+        }
+        return memo[l.id()] == 2;
+    }
+
     private static boolean near(Ledge a, Ledge b) {
         double dy = b.floor().h - a.floor().h;
-        if (dy > MAX_UP || dy < -MAX_DOWN) {
+        // (higher than a jump goes, up to what a shuffle climbs, counts too: by way of a ladder between the two)
+        if (dy > SHUFFLE_UP || dy < -MAX_DOWN) {
             return false;
         }
         // any two cells within a jump (checked on a coarse sample)
@@ -517,7 +567,11 @@ public final class Ledges {
             scored.sort((p, q) -> Double.compare(p[2], q[2]));
             for (double[] sc : scored) {
                 boolean close = false;
-                // onto a ledge right next to this one, a little up or down (a stair's low step, a slab, off the end of a block onto
+                if (b != null && b.floor().h - a.floor().h > MAX_UP) {
+            shuffleEdge(world, a, b, out);
+            return out;
+        }
+        // onto a ledge right next to this one, a little up or down (a stair's low step, a slab, off the end of a block onto
         // one below): walked onto, no jump
         if (b != null && b.floor().h - a.floor().h <= 0.6 && b.floor().h - a.floor().h >= -1.6) {
             for (double[] t : targets) {
@@ -710,12 +764,16 @@ public final class Ledges {
                     // same whichever way the camera looks), a long one at a sprint
                     boolean[] styles = pd < 2.0 ? new boolean[]{false, true} : new boolean[]{true};
                     for (boolean sprint : styles) {
-                        for (int k = 0; k < 2 * (sprint ? RUN_UPS : WALK_RUN_UPS).length; k++) {
-                            double r = (sprint ? RUN_UPS : WALK_RUN_UPS)[k / 2];
+                        for (int k = 0; k < 3 * (sprint ? RUN_UPS : WALK_RUN_UPS).length; k++) {
+                            double r = (sprint ? RUN_UPS : WALK_RUN_UPS)[k / 3];
+                            if (k % 3 == 2 && (!sprint || pd < 3.0)) {
+                                continue; // (the tick after the edge is for the long ones)
+                            }
                             // jump at the spot, or run on to the very edge of the floor first (off a narrow top, the last
                             // few hundredths of a block of footing are where the jump goes from)
-                            boolean late = k % 2 == 1;
-                            double jx = late ? px + ux * 3 : px, jz = late ? pz + uz * 3 : pz;
+                            // (or on off it, and the jump the tick after: jump's coyote)
+                            double on = k % 3 == 1 ? LATE_AHEAD : k % 3 == 2 ? COYOTE_AHEAD : 0;
+                            double jx = px + ux * on, jz = pz + uz * on;
                             double rx = px - ux * r, rz = pz - uz * r;
                             if (!lane(place, a.floor().h, rx, rz, px, pz)) {
                                 continue;
@@ -738,7 +796,9 @@ public final class Ledges {
                             // and from a little either side of the run up spot along the lane (the walk there never stops
                             // exactly on it): a jump that only works from the one spot isn't one to take
                             boolean holds = true;
-                            for (double off : new double[]{-0.08, 0.08}) {
+                            // (with the aim exact the chain is played from the spot it was worked out from or not at all,
+                            // and a jump at the very end of what a sprint does goes from nowhere else)
+                            for (double off : NeoSearches.exact() ? new double[]{-0.03, 0.03} : new double[]{-0.08, 0.08}) {
                                 double qx = rx - ux * off, qz = rz - uz * off;
                                 if (!lane(place, a.floor().h, qx, qz, px, pz) && off > 0) {
                                     continue;
@@ -776,6 +836,100 @@ public final class Ledges {
                     break;
                 }
             }
+        }
+        if (out.isEmpty() && b != null) {
+            shuffleEdge(world, a, b, out);
+        }
+        return out;
+    }
+
+    // a shuffle from a to b, when nothing else goes from one to the other
+    private static void shuffleEdge(CollisionProvider world, Ledge a, Ledge b, List<Edge> out) {
+        double up = b.floor().h - a.floor().h;
+        // (from a small foothold, a strip or a ladder's top, or a block's top when it's up a ladder from there: up a ladder
+        // from a floor is a climb, the grid's own)
+        if (up > SHUFFLE_UP || up < -SHUFFLE_DOWN || a.cells().length > (up > MAX_UP ? SHUFFLE_BLOCK : SHUFFLE_SMALL)
+                || b.cells().length > SHUFFLE_SMALL && up <= MAX_UP) {
+            return;
+        }
+        double[] pair = nearestPair(a, b, SHUFFLE_REACH);
+        if (pair == null) {
+            return;
+        }
+        double px = pair[0], pz = pair[1], tx = pair[2], tz = pair[3], best = pair[4];
+        if (up > MAX_UP && best > SHUFFLE_UP_REACH) {
+            return;
+        }
+        // only where there's a ladder or a vine between them to hang on or climb: with none a shuffle is a walk and a jump,
+        // and the jumps have said no already. (a wall two blocks high next to a floor was three seconds of search to say
+        // so again, for every such pair round the bot, with the one search it was waiting on behind them)
+        boolean climb = false;
+        int y0 = Mth.floor(Math.min(a.floor().h, b.floor().h)) - 1, y1 = Mth.floor(Math.max(a.floor().h, b.floor().h)) + 1;
+        for (int x = Mth.floor(Math.min(px, tx)) - 1; x <= Mth.floor(Math.max(px, tx)) + 1 && !climb; x++) {
+            for (int z = Mth.floor(Math.min(pz, tz)) - 1; z <= Mth.floor(Math.max(pz, tz)) + 1 && !climb; z++) {
+                for (int y = y0; y <= y1 && !climb; y++) {
+                    climb = world.climbable(x, y, z);
+                }
+            }
+        }
+        if (!climb) {
+            return;
+        }
+        PlayerSim sim = rest(world, px, a.floor().h, pz);
+        if (sim == null) {
+            return;
+        }
+        TungstenSearch.Plan plan = Shuffle.search(sim, onLedge(b), tx, tz, shuffleBudget(a, b));
+        if (DEBUG) {
+            System.out.printf("[ledges]       %.2f %.2f -> %.2f %.2f (shuffle, %.2f up): %s%n", px, pz, tx, tz, up, plan == null ? "none" : plan.ticks() + " ticks");
+        }
+        if (plan != null) {
+            SimState end = plan.states().get(plan.states().size() - 1);
+            out.add(new Edge(a, b, px, pz, px, pz, tx, tz, Double.NaN, Double.NaN, SHUFFLE, false, plan.ticks(), end.x, end.z));
+        }
+    }
+
+    // the two cells of a and b nearest each other, no further apart than reach (a's with room to stand): the spot on a, the
+    // spot on b, and how far. null for none
+    private static double[] nearestPair(Ledge a, Ledge b, double reach) {
+        RimWalk.Grid ga = a.floor().grid, gb = b.floor().grid;
+        int from = -1, to = -1;
+        double best = reach;
+        for (int cb : b.cells()) {
+            double bx = gb.x(cb), bz = gb.z(cb);
+            for (int ca : a.cells()) {
+                double d = hyp(ga.x(ca) - bx, ga.z(ca) - bz);
+                if (d < best && ga.room[ca] >= 1) {
+                    best = d;
+                    from = ca;
+                    to = cb;
+                }
+            }
+        }
+        return from < 0 ? null : new double[]{ga.x(from), ga.z(from), gb.x(to), gb.z(to), best};
+    }
+
+    // round the end of a wall from a to b, off a block with no room for a run (EdgeNeo): only from the ledge the bot is on to
+    // the one the landing is on, and only when there's no chain without it (a second of search each time it says no, and a
+    // course has single blocks with walls by them all over)
+    private static List<Edge> edgeNeo(CollisionProvider world, Ledge a, Ledge b) {
+        List<Edge> out = new ArrayList<>();
+        double up = b.floor().h - a.floor().h;
+        if (up > MAX_UP || up < -SHUFFLE_DOWN || a.cells().length > SHUFFLE_BLOCK) {
+            return out;
+        }
+        double[] pair = nearestPair(a, b, EDGE_NEO_REACH);
+        if (pair == null || !JumpPolicy.blocked(world, pair[0], a.floor().h, pair[1], pair[2], b.floor().h, pair[3])) {
+            return out;
+        }
+        PlayerSim sim = rest(world, pair[0], a.floor().h, pair[1]);
+        TungstenSearch.Plan plan = sim == null ? null : EdgeNeo.search(sim, roundTo(a, b), pair[2], pair[3]);
+        if (DEBUG) {
+            System.out.printf("[ledges]       %.2f %.2f -> %.2f %.2f (edge neo, %.2f up): %s%n", pair[0], pair[1], pair[2], pair[3], up, plan == null ? "none" : plan.ticks() + " ticks");
+        }
+        if (plan != null) {
+            SimState end = plan.states().get(plan.states().size() - 1);
+            out.add(new Edge(a, b, pair[0], pair[1], pair[0], pair[1], pair[2], pair[3], Double.NaN, Double.NaN, EDGE_NEO, true, plan.ticks(), end.x, end.z));
         }
         return out;
     }
@@ -956,7 +1110,70 @@ public final class Ledges {
 
     // with a via (vx, vz not NaN): the run and the first of the flight aimed at it, round whatever's between the takeoff and
     // the target, and only then at the target
-    static final int STEP = -1, HOP = -2;
+    static final int STEP = -1, HOP = -2, SHUFFLE = -3, EDGE_NEO = -4;
+    static final long EDGE_NEO_KEY = 1L << 40;
+    // a jump round the end of a wall off a block with no room for a run (EdgeNeo): this far between the two at most, and
+    // within this of the grid's cells counts as on them (the rim of a block the grid leaves a margin on)
+    static final double EDGE_NEO_REACH = 2.4, EDGE_NEO_ON = 0.12, EDGE_NEO_STAND = 0.3;
+    static final double LATE_AHEAD = 3, COYOTE_AHEAD = 30;
+    // a shuffle (Shuffle) between two ledges with no jump from one to the other: this near each other, the second no more
+    // than this much higher or lower. only between small ones (a ladder's top, a strip) or up further than a jump goes: a
+    // shuffle is a couple of seconds of search and big floors next to each other are everywhere
+    static final double SHUFFLE_REACH = 1.2, SHUFFLE_UP = 2.5, SHUFFLE_DOWN = 1.5, SHUFFLE_UP_REACH = 0.8;
+    // (a block's top is 1024 cells of the grid: from one of those too when it's up a ladder, Dam's wool with the ladder
+    // over it)
+    static final int SHUFFLE_SMALL = 400, SHUFFLE_BLOCK = 1100;
+
+    // (round something on the level, between two small footholds, is the long one: the fence post took forty thousand
+    // states. up a ladder next to us takes a quarter of that, and a wall two blocks high with nothing to climb takes
+    // whatever it's given to say no)
+    private static long shuffleBudget(Ledge a, Ledge b) {
+        return Math.abs(b.floor().h - a.floor().h) <= 0.6 ? Shuffle.BUDGET : Shuffle.BUDGET / 4;
+    }
+
+    // off a (anywhere on it to start from) and down on b
+    private static Shuffle.Goal roundTo(Ledge a, Ledge b) {
+        return new Shuffle.Goal() {
+            @Override
+            public double floor() {
+                return b.floor().h;
+            }
+
+            @Override
+            public boolean holds(double x, double y, double z) {
+                return nearestOfAll(b, x, z) <= EDGE_NEO_ON;
+            }
+
+            @Override
+            public boolean stand(double x, double y, double z) {
+                return nearestOfAll(a, x, z) <= EDGE_NEO_STAND;
+            }
+        };
+    }
+
+    // nearest(), every cell looked at
+    private static double nearestOfAll(Ledge a, double x, double z) {
+        RimWalk.Grid g = a.floor().grid;
+        double best = Double.MAX_VALUE;
+        for (int c : a.cells()) {
+            best = Math.min(best, hyp(g.x(c) - x, g.z(c) - z));
+        }
+        return best;
+    }
+
+    private static Shuffle.Goal onLedge(Ledge b) {
+        return new Shuffle.Goal() {
+            @Override
+            public double floor() {
+                return b.floor().h;
+            }
+
+            @Override
+            public boolean holds(double x, double y, double z) {
+                return nearest(b, x, z) <= 0.04;
+            }
+        };
+    }
     // a hop's steering: W (a walk, no sprint) at where the target is from where the speed we have is taking us, nothing
     // once that's on it. a hop up round the corner of a pillar onto a ladder's top is a fifth of a block of floor, and W
     // held at it all the way goes over the far side
@@ -974,6 +1191,10 @@ public final class Ledges {
         // viaTicks -1: a step, walked onto the next ledge with no jump
         // viaTicks -2: a hop up from standing right under the next ledge, steered to stop over the target (hopKeys)
         boolean step = viaTicks == STEP, hop = viaTicks == HOP;
+        // the jump point a long way past the takeoff: run on off the edge and jump the tick after, while the game still has
+        // us on the ground (the last block and a quarter of a long jump: the four blocks onto the ladder's top on Dam)
+        boolean coyote = !step && !hop && hyp(sim.x - px, sim.z - pz) > COYOTE_AHEAD - 5;
+        double targetH = b != null ? b.floor().h : landFloor;
         int offGround = 0;
         float lane = Keys.yaw(ux, uz);
         boolean jumped = false;
@@ -990,6 +1211,11 @@ public final class Ledges {
                 boolean edge = !place.footedNear(sim.y, sim.x + sim.vx * 1.1, sim.z + sim.vz * 1.1);
                 // (only off the ground: a tick of dropping down a stair's step on the way is no time to press it)
                 boolean press = sim.onGround && (ahead >= -0.03 || edge);
+                if (coyote) {
+                    // the last tick the game still has us on the ground: one more of running and it hasn't
+                    PlayerSim peek = sim.copy();
+                    press = sim.onGround && Keys.step(peek, new PlayerSim.Controls(1, 0, false, sprint, lane)) && !peek.onGround;
+                }
                 c = hop ? hopKeys(sim, tx, tz, true) : new PlayerSim.Controls(1, 0, press, sprint, lane);
             } else if (hop) {
                 c = hopKeys(sim, tx, tz, false);
@@ -1008,7 +1234,8 @@ public final class Ledges {
                 return false;
             }
             run.step(sim, c);
-            if (sim.horizontalCollision && sprint) {
+            // (down on the ledge it was going to and run into what's at the end of it: that's the stop, not a bump)
+            if (sim.horizontalCollision && sprint && !(jumped && sim.onGround && Math.abs(sim.y - targetH) < 1.0E-4)) {
                 why = !DEBUG ? "bumped" : String.format("bumped at %.2f %.2f %.2f%s (tick %d, from %.2f %.2f %.2f, yaw %.0f)", sim.x, sim.y, sim.z, jumped ? " in the air" : "",
                         t, ox, oy, oz, c.moveYaw());
                 return false;
@@ -1249,9 +1476,28 @@ public final class Ledges {
             }
             return true;
         }
+        if (e.viaTicks() == SHUFFLE || e.viaTicks() == EDGE_NEO) {
+            // searched again from where the walk there really stopped: it's a string of keys, good from one spot
+            TungstenSearch.Plan plan = e.viaTicks() == EDGE_NEO ? EdgeNeo.search(sim, roundTo(e.from(), e.to()), e.tx(), e.tz())
+                    : Shuffle.search(sim, onLedge(e.to()), e.tx(), e.tz(), shuffleBudget(e.from(), e.to()));
+            if (plan == null) {
+                why = e.viaTicks() == EDGE_NEO ? "no way round from here" : "no shuffle from here";
+                return false;
+            }
+            for (PlayerSim.Controls k : plan.keys()) {
+                Keys.step(sim, k);
+                run.step(sim, k);
+            }
+            ended[0] = e.to();
+            return true;
+        }
         double ax = Double.isNaN(e.vx()) ? e.tx() : e.vx(), az = Double.isNaN(e.vx()) ? e.tz() : e.vz();
-        double al = hyp(ax - e.px(), az - e.pz());
-        if (!jump(sim, place, e.from(), e.px(), e.pz(), (ax - e.px()) / al, (az - e.pz()) / al, e.tx(), e.tz(), e.vx(), e.vz(), e.viaTicks(), e.to(), land,
+        // (the lane is from the run up spot: the jump point of a run on to the edge is past the takeoff, and past the target
+        // too when that's near or the jump is the tick after the edge, which had the lane pointing back the way it came)
+        boolean ran = hyp(ax - e.rx(), az - e.rz()) > hyp(ax - e.px(), az - e.pz()) + 1.0E-6 || hyp(e.px() - e.rx(), e.pz() - e.rz()) > 1.0E-6;
+        double fx = ran ? e.rx() : e.px(), fz = ran ? e.rz() : e.pz();
+        double al = hyp(ax - fx, az - fz);
+        if (!jump(sim, place, e.from(), e.px(), e.pz(), (ax - fx) / al, (az - fz) / al, e.tx(), e.tz(), e.vx(), e.vz(), e.viaTicks(), e.to(), land,
                 landFloor, e.sprint(), run, ended)) {
             if (DEBUG) {
                 System.out.printf("[ledges]   jump from %.2f %.2f to %.2f %.2f fails (%s)%n", e.px(), e.pz(), e.tx(), e.tz(), why);

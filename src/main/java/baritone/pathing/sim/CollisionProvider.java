@@ -63,6 +63,13 @@ public interface CollisionProvider {
         return false;
     }
 
+    // standing on the block at x y z puts you back, as far as anybody knows (a parkour course's glass: what the fall floor
+    // learning has seen do it, or what the remembered trail never stood on). only a copy made for a search knows
+    // (SnapshotCollision.markBad)
+    default boolean badFloor(int x, int y, int z) {
+        return false;
+    }
+
     // water in the cell: how high its surface is in the cell (FluidState.getHeight: a source is 8/9, water with water over it
     // a whole block), or -1 for none. a provider that answers this can call water plain (PlayerSim swims), one that doesn't
     // must not
