@@ -789,6 +789,21 @@ public final class RouteMemory {
             whole = w;
             bestReaches = true;
         }
+        // and the few cells of the trail before where it starts. the start is the furthest along of the trail's cells next
+        // to where we stand, which can be a cell or two on from the block we're on or the one we have to go by: off the
+        // guide, that block got no leap asked from it and counted as off the way (the ladder top under Desert's pillar,
+        // the block before the stair on Chess (harder), where the bot then waited and wandered off)
+        LongArrayList trail = joinedCells != null && order == joinedBest ? joinedCells : bestCells;
+        int at = joinedCells != null && order == joinedBest ? joinedS : bestS;
+        int back = Math.min(GUIDE_BACK, at);
+        if (back > 0) {
+            long[] longer = new long[order.length + back];
+            for (int i = 0; i < back; i++) {
+                longer[i] = trail.getLong(at - back + i);
+            }
+            System.arraycopy(order, 0, longer, back, order.length);
+            order = longer;
+        }
         Long2IntOpenHashMap index = new Long2IntOpenHashMap();
         index.defaultReturnValue(-1);
         for (int i = 0; i < order.length; i++) {
@@ -800,6 +815,8 @@ public final class RouteMemory {
     // how many more trails a guide that stops short may go on along
     // (three: Chess (harder) is four recordings end to end, the start, the tower, the long one and the finish)
     static final int JOINS = 3;
+    // how many of the trail's cells before the guide's start are part of it
+    static final int GUIDE_BACK = 8;
 
     // way (from where we are) on along trails that cross it, as far as the goal: the shortest, or null. a trail crossing
     // it is one with a cell next to one of its own (a block either way, one up or down), after which it goes on
