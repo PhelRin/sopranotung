@@ -125,13 +125,11 @@ public final class NeoSearches {
     static final long QUICK_BUDGET = 100_000, QUICK_LEAP_BUDGET = 150_000;
     // how far back in the queue a whole budget search goes (blocks squared, the way priority measures)
     static final double DEEP_BACK = 150;
-    // from the block we're standing on, not nearly as far: after the quick looks from here and from the blocks next to it,
-    // before the chains and the leaps' full searches from here (a quarter of a minute each when they find nothing). and the
-    // quick look from here gets this many times the budget. (Dam, the top of the first ladder: the jump on is found in two
-    // thirds of a second by the search by way of the side, with its whole budget. the quick look just missed it, and the
-    // whole budget one waited more than a minute behind two leaps' searches that found nothing and everything else
-    // within twelve blocks: the bot stepped off)
-    static final double DEEP_BACK_HERE = 30;
+    // a quick look by way of slime (BOUNCE) from a block right round us gets this many times the budget: Dam, nine blocks off
+    // the top of the first ladder by way of the slime beside the line, is found in two thirds of a second, just past what
+    // a quick look has, and the whole-budget search for it waited its turn for a minute. (only those: every quick look
+    // from where we stand at three times the budget, and the whole-budget ones from here moved up the queue as well, made
+    // the Lab's neo sections twice as slow, 113 s for 15 and 16 where v21 took 54, with a fall waiting on a pad)
     static final int QUICK_HERE = 3;
     private static final ThreadLocal<Integer> QUICK_SCALE = ThreadLocal.withInitial(() -> 1);
 
@@ -145,8 +143,7 @@ public final class NeoSearches {
         return !Double.isNaN(dx + dy + dz) && dx * dx + dy * dy + dz * dz < sq;
     }
 
-    // (the bigger quick look for the blocks right round us too: the one off the top of a ladder is asked for from the
-    // rung under it, a second before we're standing there)
+    // (right round us: the one off the top of a ladder is asked for from the rung under it, a second before we're there)
     static final double QUICK_HERE_SQ = 6.25;
     private static final ThreadLocal<Boolean> QUICK = ThreadLocal.withInitial(() -> false);
 
@@ -318,7 +315,7 @@ public final class NeoSearches {
         double bestD = first ? Double.MAX_VALUE : -Double.MAX_VALUE;
         for (int i = 0; i < QUEUE.size(); i++) {
             Job j = QUEUE.get(i);
-            double d = priority(j.src(), j.land(), j.kind(), i) + (j.deep() ? here(j.src()) ? DEEP_BACK_HERE : DEEP_BACK : 0);
+            double d = priority(j.src(), j.land(), j.kind(), i) + (j.deep() ? DEEP_BACK : 0);
             if (first ? d < bestD : d >= bestD) {
                 bestD = d;
                 best = i;
@@ -343,7 +340,7 @@ public final class NeoSearches {
         // landing, and the kind that finds it, by way of the slime, went to the very back of the queue for it. Dam again)
         Long failed = !far && dx * dx + dy * dy + dz * dz < 1 ? null : FAILED_MS.get(BetterBlockPos.longHash(l.x(), l.y(), l.z()));
         double d = (failed == null ? 0 : failed / FAILED_MS_PER_SQ_BLOCK) + (kind == COMBO ? 1.0E9 : 0) + (far ? i + (kind == LEDGES ? 1.0E6 : 0) + (back ? 1.0E7 : 0)
-                : dx * dx + dy * dy + dz * dz + (kind == LEDGES ? (dx * dx + dy * dy + dz * dz < 1 ? LEDGES_HERE : 100) : 0) + (back ? 900 : 0));
+                : dx * dx + dy * dy + dz * dz + (kind == LEDGES ? 100 : 0) + (back ? 900 : 0));
         if (kind == LEAP && !far && !back) {
             // a leap along the remembered way (somebody went that way) near us: before the rest, it's the way on.
             // not one coming back towards us: that's A* looking behind itself along the trail, and a chess level's
@@ -363,11 +360,6 @@ public final class NeoSearches {
         return d;
     }
 
-    // a ledge chain from the block we're standing on: as if five blocks off, not ten. (with the queue full of quick searches
-    // from blocks six to eight away that A* kept asking about, the chain off the block the bot stood on waited a minute and
-    // was thrown out of the queue as the one to go last; the bot stepped off, Chess (harder) after stop 8)
-    static final double LEDGES_HERE = 25;
-
     // the player's too far from the job's start for it to be wanted now
     private static boolean gone(Job job) {
         double fx = job.src().x + 0.5 - focusX, fz = job.src().z + 0.5 - focusZ;
@@ -383,7 +375,7 @@ public final class NeoSearches {
             double worst = -Double.MAX_VALUE;
             for (int i = 0; i < QUEUE.size(); i++) {
                 Job j = QUEUE.get(i);
-                worst = Math.max(worst, priority(j.src(), j.land(), j.kind(), i) + (j.deep() ? here(j.src()) ? DEEP_BACK_HERE : DEEP_BACK : 0));
+                worst = Math.max(worst, priority(j.src(), j.land(), j.kind(), i) + (j.deep() ? DEEP_BACK : 0));
             }
             return priority(src, land, kind, QUEUE.size()) < worst;
         }
@@ -485,7 +477,7 @@ public final class NeoSearches {
             }
             boolean quick = !job.deep() && quickKind(job.kind());
             QUICK.set(quick);
-            QUICK_SCALE.set(quick && within(job.src(), QUICK_HERE_SQ) ? QUICK_HERE : 1);
+            QUICK_SCALE.set(quick && job.kind() == BOUNCE && within(job.src(), QUICK_HERE_SQ) ? QUICK_HERE : 1);
             try {
                 plan = job.kind() == COMBO ? solveCombo(job.world(), job.src(), job.floorY(), job.land(), job.region())
                         : job.kind() == LEAP_FULL ? solveLeapFull(job.world(), job.src(), job.floorY(), job.land(), job.region())
