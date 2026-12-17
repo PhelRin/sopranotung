@@ -199,14 +199,10 @@ public final class TungstenJumps {
             int tx = net.minecraft.core.BlockPos.getX(c), ty = net.minecraft.core.BlockPos.getY(c), tz = net.minecraft.core.BlockPos.getZ(c);
             // (the trail's own cell is fine to land in whatever it's on, the way A* has it: the stair it came down on once,
             // with dozens of them round it, is still where it went)
-            boolean own = destOk(context, tx, ty, tz);
-            if (own && k + 1 <= g.length()) {
-                // (unless the trail's next cell is two or more up from it: nobody goes up two from standing, that cell was
-                // flown through on the way down round something, and what's under it is whatever happened to be there.
-                // Dam's glass, a cell the recording dips through going round the glass wall after the fence)
-                long nc = g.cell(k + 1);
-                own = nc == Long.MIN_VALUE || net.minecraft.core.BlockPos.getY(nc) - ty < 2;
+            if (flownThrough(context, g, k)) {
+                continue;
             }
+            boolean own = destOk(context, tx, ty, tz);
             if (!own && destOk(context, tx, ty + 1, tz) && !MovementHelper.fullyPassable(context, tx, ty, tz)) {
                 // (the cell of a stair the trail stood on the low step of: the top of it)
                 ty++;
@@ -458,7 +454,7 @@ public final class TungstenJumps {
                             // (and after every landing on something the trail stood on, one on something it never did:
                             // the oak post nearer across mustn't fill the bucket the ladder past it is in)
                             boolean off = offTrailFloor(context, x + dx, y + dy, z + dz);
-                            if (off && alongTheWay(context, context.routeGuide, x + dx, y + dy, z + dz) < 0) {
+                            if (off && standsAlongTheWay(context, context.routeGuide, x + dx, y + dy, z + dz) < 0) {
                                 continue; // (A* won't have it anyway)
                             }
                             todo.add(new int[]{dx, dy, dz, order(dx, dy, dz) + (off ? OFF_TRAIL_ORDER : 0)});
@@ -680,6 +676,27 @@ public final class TungstenJumps {
             a = guide.along(x, y - 1, z);
         }
         return a;
+    }
+
+    // the k-th cell of the way is one the trail only went through: the next one is two or more up from it, and nobody goes
+    // up two from standing (but off something bouncy, up a ladder or out of water). what's under it is whatever happened to
+    // be there, not somewhere the way stood (Dam's glass after the fence: a trail laid where nothing put you back has a
+    // cell down on it, between the wool before the glass walls and the wool a block up past them)
+    public static boolean flownThrough(CalculationContext context, baritone.behavior.RouteMemory.Guide guide, int k) {
+        long c = guide.cell(k), nc = guide.cell(k + 1);
+        if (c == Long.MIN_VALUE || nc == Long.MIN_VALUE || net.minecraft.core.BlockPos.getY(nc) - net.minecraft.core.BlockPos.getY(c) < 2) {
+            return false;
+        }
+        int x = net.minecraft.core.BlockPos.getX(c), y = net.minecraft.core.BlockPos.getY(c), z = net.minecraft.core.BlockPos.getZ(c);
+        BlockState in = context.get(x, y, z), under = context.get(x, y - 1, z);
+        return !bouncy(under) && !bouncy(in) && in.getFluidState().isEmpty() && !in.is(net.minecraft.tags.BlockTags.CLIMBABLE)
+                && !context.get(x, y + 1, z).is(net.minecraft.tags.BlockTags.CLIMBABLE);
+    }
+
+    // alongTheWay, for somewhere to land: not a cell the way only went through
+    public static int standsAlongTheWay(CalculationContext context, baritone.behavior.RouteMemory.Guide guide, int x, int y, int z) {
+        int a = alongTheWay(context, guide, x, y, z);
+        return a >= 0 && guide.along(x, y, z) == a && flownThrough(context, guide, a) ? -1 : a;
     }
 
     static final int OFF_TRAIL_ORDER = 1 << 20;
@@ -1435,7 +1452,7 @@ public final class TungstenJumps {
                     + " movementNeo " + (neo != null && movementNeoDoes(context, src, dest)));
         }
         if (schedule && context.trailFloors != null && offTrailFloor(context, dest.x, dest.y, dest.z)
-                && alongTheWay(context, context.routeGuide, dest.x, dest.y, dest.z) < 0) {
+                && standsAlongTheWay(context, context.routeGuide, dest.x, dest.y, dest.z) < 0) {
             // a landing A* is going to turn down whatever comes back (a floor the remembered trail never stood on, off the
             // trail: AStarPathFinder): no background search for it. each one that comes to nothing is seconds of the one
             // worker's time, with the jump the path is waiting on behind it (Lab 16's tuff brick pad: thirteen seconds)
