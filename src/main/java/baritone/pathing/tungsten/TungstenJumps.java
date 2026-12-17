@@ -1046,8 +1046,11 @@ public final class TungstenJumps {
 
     // somewhere to stand in tx ty tz
     public static boolean destOk(CalculationContext context, int tx, int ty, int tz) {
+        // (a ladder or a vine where the head goes is room enough: it's a plate on one side of the cell. Dam's wool past the
+        // second glass wall, with the ladder up to the next block hung over it)
         return (jumpFloor(context, tx, ty - 1, tz) || rimNode(context, tx, ty, tz))
-                && MovementHelper.fullyPassable(context, tx, ty, tz) && MovementHelper.fullyPassable(context, tx, ty + 1, tz)
+                && MovementHelper.fullyPassable(context, tx, ty, tz)
+                && (MovementHelper.fullyPassable(context, tx, ty + 1, tz) || MovementHelper.isClimbable(context.get(tx, ty + 1, tz).getBlock()))
                 && (!tall(context, tx, ty - 1, tz) || MovementHelper.fullyPassable(context, tx, ty + 2, tz))
                 && context.get(tx, ty, tz).getFluidState().isEmpty();
     }
