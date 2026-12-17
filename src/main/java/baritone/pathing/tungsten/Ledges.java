@@ -804,7 +804,8 @@ public final class Ledges {
     // a shuffle from a to b, when nothing else goes from one to the other
     private static void shuffleEdge(CollisionProvider world, Ledge a, Ledge b, List<Edge> out) {
         double up = b.floor().h - a.floor().h;
-        if (up > SHUFFLE_UP || up < -SHUFFLE_DOWN || (a.cells().length > SHUFFLE_SMALL || b.cells().length > SHUFFLE_SMALL) && up <= MAX_UP) {
+        // (from a small foothold, a strip or a ladder's top: up a ladder from a floor is a climb, the grid's own)
+        if (up > SHUFFLE_UP || up < -SHUFFLE_DOWN || a.cells().length > SHUFFLE_SMALL || b.cells().length > SHUFFLE_SMALL && up <= MAX_UP) {
             return;
         }
         RimWalk.Grid ga = a.floor().grid, gb = b.floor().grid;
