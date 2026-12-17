@@ -63,6 +63,8 @@ public final class FallFloor {
     private static boolean standGoal;
     // a block that puts you back does it the moment you're on it, or near enough (a server can take a second): within this many ticks
     static final int JUST_STEPPED = 40;
+    // further than this across in one tick, and standing still after it, is being put somewhere (see tick)
+    static final double SHORT_PUT_BACK = 1.2;
     // the cells we've stood in lately: being put back is going somewhere we've already been (the start, the last checkpoint),
     // where finishing a course takes you somewhere new
     private static final long[] SEEN = new long[4096];
@@ -256,7 +258,12 @@ public final class FallFloor {
         }
         if (!Double.isNaN(lastZ)) {
             double dx = x - lastX, dy = y - lastY, dz = z - lastZ;
-            boolean across = dx * dx + dz * dz > 16;
+            // (or not as far, further than anything moves in a tick, and stopped dead: put back on a checkpoint a block or two
+            // from the block that did it. Dam's stop 8 is under two blocks from the glass wall's top, and three landings on
+            // it in a row went by unseen)
+            net.minecraft.world.phys.Vec3 v = p.getDeltaMovement();
+            boolean across = dx * dx + dz * dz > 16
+                    || dx * dx + dz * dz > SHORT_PUT_BACK * SHORT_PUT_BACK && v.x * v.x + v.z * v.z < 1.0E-4;
             boolean teleported = across || dy > 2.5;
             // put back: up from where the fall got to, or anywhere well away (a server that catches you a block under the
             // course puts you back on a checkpoint at the same height, somewhere else)

@@ -767,7 +767,7 @@ public final class TungstenJumps {
             if (baritone.behavior.FallFloor.deadly(b, sx, feet, sz)) {
                 return true;
             }
-            if (floors != null && !floors.contains(b) && (context.routeGuide == null || context.routeGuide.alongNear(sx, sy + 1, sz) < 0)) {
+            if (floors != null && !floors.contains(b) && !stoodOn(context, context.routeGuide, sx, sy, sz)) {
                 return true;
             }
         }
@@ -789,19 +789,25 @@ public final class TungstenJumps {
         if (floors == null || floors.contains(b)) {
             return false;
         }
-        baritone.behavior.RouteMemory.Guide g = context.routeGuide;
+        return !stoodOn(context, context.routeGuide, x, y, z);
+    }
+
+    // the remembered way stood on the block at x y z: a cell of it right over the block, or one next to that with nothing
+    // under it (the feet over the block's edge), and not a cell it only went through. (not any cell next door: the top
+    // of the glass wall beside Dam's wool is next to the wool's own cell, and a chain of ledges went by way of it)
+    static boolean stoodOn(CalculationContext context, baritone.behavior.RouteMemory.Guide g, int x, int y, int z) {
         if (g == null) {
-            return true;
+            return false;
         }
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 int a = g.along(x + dx, y + 1, z + dz);
-                if (a >= 0 && !flownThrough(context, g, a)) {
-                    return false; // (the way stood here, or right next to it)
+                if (a >= 0 && !flownThrough(context, g, a) && (dx == 0 && dz == 0 || !MovementHelper.canWalkOn(context, x + dx, y, z + dz))) {
+                    return true;
                 }
             }
         }
-        return true;
+        return false;
     }
 
     // down where the planner won't go anyway (Settings.avoidBelowY, FallFloor): no use taking up a bucket
