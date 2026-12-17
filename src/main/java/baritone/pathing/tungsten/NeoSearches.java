@@ -68,6 +68,35 @@ public final class NeoSearches {
 
     private static final Object PENDING = new Object(), NONE = new Object();
     private static final Map<Key, Object> RESULTS = new ConcurrentHashMap<>();
+    // every plan found, by where from and to alone. a plan's key has the generation of the chunks round it in it, and that
+    // moves when nothing the jump touches has: a level started over builds its blocks again, chunks unload behind us and
+    // load again. the same jump was then searched for from nothing (a minute, the second go at Chess (harder), with the
+    // bot giving up on the wait and wandering off). a plan that still flies in the blocks as they are now is still the plan
+    private record Old(long src, long dest, int kind) {}
+
+    private static final Map<Old, TungstenSearch.Plan> LAST = new ConcurrentHashMap<>();
+
+    private static void keep(Key key, TungstenSearch.Plan plan) {
+        if (LAST.size() > MAX_RESULTS) {
+            LAST.clear();
+        }
+        LAST.put(new Old(key.src(), key.dest(), key.kind()), plan);
+    }
+
+    // whether a plan found before still lands, flown the way it was tried when it was found
+    private static boolean stillFlies(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Plan plan, int kind) {
+        try {
+            if (kind == LEDGES) {
+                return fliesEveryTime(world, src, floorY, land, plan);
+            }
+            if (kind == LEAP || kind == LEAP_FULL) {
+                return landed(world, src, floorY, land, plan, false) >= leapLanded();
+            }
+            return landed(world, src, floorY, land, plan, true) == flights();
+        } catch (RuntimeException e) {
+            return false; // (blocks the sim won't do there now)
+        }
+    }
     private static final List<Job> QUEUE = new ArrayList<>();
     private static int workers;
     // at the lowest priority: these are seconds of work each, and the game needs the cores more. one on a small machine,
@@ -160,6 +189,20 @@ public final class NeoSearches {
         Object known = RESULTS.get(key);
         if (known instanceof TungstenSearch.Plan plan) {
             return plan;
+        }
+        if (known == null) {
+            Old oldKey = new Old(srcKey, destKey, kind);
+            TungstenSearch.Plan old = LAST.get(oldKey);
+            if (old != null) {
+                if (stillFlies(world, src, floorY, land, old, kind)) {
+                    RESULTS.put(key, old);
+                    if (LOG) {
+                        System.out.println("[neo search] " + src + " -> " + land + ": the plan from before still flies (" + old.ticks() + " ticks)");
+                    }
+                    return old;
+                }
+                LAST.remove(oldKey, old);
+            }
         }
         if (!schedule || known == NONE) {
             return null;
@@ -376,6 +419,7 @@ public final class NeoSearches {
                     System.out.println("[neo search] " + job.src() + " -> " + job.land() + ": " + hop.ticks() + " ticks by hops in " + (System.currentTimeMillis() - t0) + " ms, " + QUEUE.size() + " queued");
                 }
                 RESULTS.put(job.key(), hop);
+                keep(job.key(), hop);
                 PendingTables.found();
                 continue;
             }
@@ -418,6 +462,9 @@ public final class NeoSearches {
                 RESULTS.entrySet().removeIf(e -> e.getValue() != PENDING);
             }
             RESULTS.put(job.key(), plan == null ? NONE : plan);
+            if (plan != null) {
+                keep(job.key(), plan);
+            }
         }
     }
 

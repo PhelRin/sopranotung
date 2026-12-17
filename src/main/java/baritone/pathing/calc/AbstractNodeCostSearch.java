@@ -543,7 +543,7 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
             onTheWay = context.routeGuide.alongNear(startX, startY + dy, startZ) >= 0;
         }
         boolean waitOnTheWay = (waitHere || justAsked) && onTheWay;
-        if (WAIT_LOG) {
+        if (WAIT_LOG && numNodes > 0) {
             System.out.println("[wait] from " + startX + " " + startY + " " + startZ + ": nodes " + numNodes + " stuck for "
                     + baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) + " ms, pending near " + waitHere + ", just asked " + justAsked
                     + " (misses " + missesAtStart + " -> " + baritone.pathing.movement.movements.PendingTables.misses() + "), guide "

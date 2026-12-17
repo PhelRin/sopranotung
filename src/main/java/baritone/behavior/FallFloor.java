@@ -209,6 +209,16 @@ public final class FallFloor {
         tick(p, null);
     }
 
+    // a command the player sent themselves (/function to start a level over, /tp, a click on a chat line that runs one): a
+    // teleport this soon after it is the command's doing, not a put back after a fall. flying round a level in creative and
+    // then starting it again had "falling to y 46 put us back" learned, and every jump under y 47 for 64 blocks round refused
+    static final int OWN_COMMAND_TICKS = 40;
+    private static volatile int sinceCommand = OWN_COMMAND_TICKS;
+
+    public static void commandSent() {
+        sinceCommand = 0;
+    }
+
     public static void tick(LocalPlayer p, baritone.api.pathing.goals.Goal goal) {
         if (p == null) {
             return;
@@ -222,17 +232,39 @@ public final class FallFloor {
             sinceTeleport = 0;
         }
         sinceTeleport++;
+        if (sinceCommand < OWN_COMMAND_TICKS) {
+            sinceCommand++;
+        }
         double x = p.getX(), y = p.getY(), z = p.getZ();
+        if (p.getAbilities().flying || p.isSpectator() || p.isPassenger() || p.isFallFlying()) {
+            // flying (creative, spectator), riding or gliding: going down isn't falling and nothing puts us back for it
+            if (!Double.isNaN(lastZ)) {
+                double dx = x - lastX, dy = y - lastY, dz = z - lastZ;
+                if (dx * dx + dz * dz > 16 || dy > 2.5) {
+                    sinceTeleport = 0;
+                    landedSincePut = false;
+                }
+            }
+            topY = lowY = Double.NaN;
+            lowBlock = null;
+            standBlock = null;
+            groundTicks = 0;
+            lastX = x;
+            lastY = y;
+            lastZ = z;
+            return;
+        }
         if (!Double.isNaN(lastZ)) {
             double dx = x - lastX, dy = y - lastY, dz = z - lastZ;
             boolean across = dx * dx + dz * dz > 16;
             boolean teleported = across || dy > 2.5;
             // put back: up from where the fall got to, or anywhere well away (a server that catches you a block under the
             // course puts you back on a checkpoint at the same height, somewhere else)
-            boolean settling = sinceTeleport < SETTLE_TICKS;
+            boolean settling = sinceTeleport < SETTLE_TICKS || sinceCommand < OWN_COMMAND_TICKS;
             if (teleported) {
                 sinceTeleport = 0;
                 landedSincePut = false;
+                sinceCommand = OWN_COMMAND_TICKS; // (the one teleport that command gets; the next is something else)
             }
             boolean fell = !Double.isNaN(topY) && topY - lowY >= 0.5 && (y > lowY + 2.5 || across);
             // (and not far: going from one course to another, a level's start that we've stood on before, is a teleport too)

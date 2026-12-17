@@ -80,6 +80,17 @@ public abstract class MixinClientPlayNetHandler extends ClientCommonPacketListen
         super(arg, arg2, arg3);
     }
 
+    // (a teleport right after a command of the player's own is the command's doing, not a fall: FallFloor.commandSent)
+    @Inject(method = "sendCommand(Ljava/lang/String;)V", at = @At("HEAD"), require = 0)
+    private void ownCommand(String command, CallbackInfo ci) {
+        baritone.behavior.FallFloor.commandSent();
+    }
+
+    @Inject(method = "sendUnattendedCommand(Ljava/lang/String;Lnet/minecraft/client/gui/screens/Screen;)V", at = @At("HEAD"), require = 0)
+    private void ownClickedCommand(String command, net.minecraft.client.gui.screens.Screen screen, CallbackInfo ci) {
+        baritone.behavior.FallFloor.commandSent();
+    }
+
     @Inject(
             method = "sendChat(Ljava/lang/String;)V",
             at = @At("HEAD"),
