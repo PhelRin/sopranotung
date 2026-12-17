@@ -734,6 +734,36 @@ public final class TungstenJumps {
         return false;
     }
 
+    // standing on the block at x y z puts us back, as far as we know: what touchesBadFloor goes by, for a block (a chain of
+    // ledges is told before it starts, Ledges: one by way of the dam's glass is a quarter of a minute's work thrown away)
+    static boolean badFloor(CalculationContext context, int x, int y, int z) {
+        BlockState bs = context.get(x, y, z);
+        if (bs.isAir() || bouncy(bs)) {
+            return false;
+        }
+        net.minecraft.world.level.block.Block b = bs.getBlock();
+        if (baritone.behavior.FallFloor.deadly(b, x, y + 1, z)) {
+            return true;
+        }
+        java.util.Set<net.minecraft.world.level.block.Block> floors = context.trailFloors;
+        if (floors == null || floors.contains(b)) {
+            return false;
+        }
+        baritone.behavior.RouteMemory.Guide g = context.routeGuide;
+        if (g == null) {
+            return true;
+        }
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                int a = g.along(x + dx, y + 1, z + dz);
+                if (a >= 0 && !flownThrough(context, g, a)) {
+                    return false; // (the way stood here, or right next to it)
+                }
+            }
+        }
+        return true;
+    }
+
     // down where the planner won't go anyway (Settings.avoidBelowY, FallFloor): no use taking up a bucket
     static boolean belowTheFloor(CalculationContext context, int x, int y, int z, int dx, int dy, int dz) {
         return dy < 0 && (y + dy < context.avoidBelowY
@@ -1557,7 +1587,15 @@ public final class TungstenJumps {
         if (land.grab() || !ledgeCandidate(context, src.x, src.y, src.z, dest.x - src.x, dest.y - src.y, dest.z - src.z)) {
             return null;
         }
-        TungstenSearch.Plan plan = NeoSearches.lookup(world, src, floor, land, null, NeoSearches.LEDGES, schedule);
+        TungstenSearch.Plan plan;
+        java.util.Set<net.minecraft.world.level.block.Block> floors = context.trailFloors;
+        NeoSearches.BAD.set(new NeoSearches.Bad((bx, by, bz) -> badFloor(context, bx, by, bz),
+                baritone.behavior.FallFloor.deadlyCount() * 1_000_003L + (floors == null ? 0 : floors.hashCode())));
+        try {
+            plan = NeoSearches.lookup(world, src, floor, land, null, NeoSearches.LEDGES, schedule);
+        } finally {
+            NeoSearches.BAD.remove();
+        }
         if (plan == NeoSearches.WAIT) {
             return PENDING;
         }

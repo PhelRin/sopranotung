@@ -374,6 +374,7 @@ public final class Ledges {
         double[][] pose = new double[n][];
         Edge[] via = new Edge[n];
         boolean[] done = new boolean[n];
+        byte[] badLedge = new byte[n];
         Arrays.fill(cost, Double.MAX_VALUE);
         cost[from.id()] = 0;
         pose[from.id()] = start;
@@ -422,7 +423,18 @@ public final class Ledges {
             List<Edge> onwards = new ArrayList<>(shotsFrom(world, place, a, land, landFloor, known));
             for (Ledge b : ledges) {
                 if (b != a && near(a, b)) {
+                    // (at the ones that put us back too: a hop aimed at the glass under a ladder is what catches the ladder)
                     onwards.addAll(known.computeIfAbsent(a.id() * 1000L + b.id(), k -> edges(world, place, a, b, land, landFloor)));
+                }
+            }
+            // (wherever it was aimed, not one that comes down on what puts us back)
+            onwards.removeIf(e -> e.to() != null && e.to() != landLedge && bad(world, e.to(), badLedge));
+            if (a == from) {
+                // from where we are, with nothing else that comes down on b: round the end of a wall off the edge
+                for (Ledge b : ledges) {
+                    if (b != a && near(a, b) && (b == landLedge || !bad(world, b, badLedge)) && onwards.stream().noneMatch(e -> e.to() == b)) {
+                        onwards.addAll(known.computeIfAbsent(EDGE_NEO_KEY + a.id() * 1000L + b.id(), k -> edgeNeo(world, a, b)));
+                    }
                 }
             }
             for (Edge e : onwards) {
@@ -466,6 +478,34 @@ public final class Ledges {
             }
         }
         return top;
+    }
+
+    // the ledge is mostly on what puts you back (CollisionProvider.badFloor): not somewhere a chain goes by way
+    // of. memo: 0 not looked at yet, 1 fine, 2 bad
+    private static boolean bad(CollisionProvider world, Ledge l, byte[] memo) {
+        if (memo[l.id()] == 0) {
+            RimWalk.Grid g = l.floor().grid;
+            int by = Mth.floor(l.floor().h - 1.0E-6);
+            int step = Math.max(1, l.cells().length / 64), badOnes = 0, fine = 0;
+            BoxList boxes = new BoxList();
+            for (int i = 0; i < l.cells().length; i += step) {
+                int c = l.cells()[i], bx = Mth.floor(g.x(c)), bz = Mth.floor(g.z(c));
+                if (world.badFloor(bx, by, bz)) {
+                    badOnes++;
+                } else {
+                    boxes.clear();
+                    world.boxes(bx, by, bz, boxes);
+                    if (boxes.size() > 0) {
+                        fine++;
+                    }
+                }
+            }
+            memo[l.id()] = (byte) (badOnes > fine ? 2 : 1);
+            if (DEBUG && memo[l.id()] == 2) {
+                System.out.println("[ledges]     ledge " + l.id() + " is on what puts us back");
+            }
+        }
+        return memo[l.id()] == 2;
     }
 
     private static boolean near(Ledge a, Ledge b) {
@@ -804,28 +844,17 @@ public final class Ledges {
     // a shuffle from a to b, when nothing else goes from one to the other
     private static void shuffleEdge(CollisionProvider world, Ledge a, Ledge b, List<Edge> out) {
         double up = b.floor().h - a.floor().h;
-        // (from a small foothold, a strip or a ladder's top: up a ladder from a floor is a climb, the grid's own)
-        if (up > SHUFFLE_UP || up < -SHUFFLE_DOWN || a.cells().length > SHUFFLE_SMALL || b.cells().length > SHUFFLE_SMALL && up <= MAX_UP) {
+        // (from a small foothold, a strip or a ladder's top, or a block's top when it's up a ladder from there: up a ladder
+        // from a floor is a climb, the grid's own)
+        if (up > SHUFFLE_UP || up < -SHUFFLE_DOWN || a.cells().length > (up > MAX_UP ? SHUFFLE_BLOCK : SHUFFLE_SMALL)
+                || b.cells().length > SHUFFLE_SMALL && up <= MAX_UP) {
             return;
         }
-        RimWalk.Grid ga = a.floor().grid, gb = b.floor().grid;
-        int from = -1, to = -1;
-        double best = SHUFFLE_REACH;
-        for (int cb : b.cells()) {
-            double bx = gb.x(cb), bz = gb.z(cb);
-            for (int ca : a.cells()) {
-                double d = hyp(ga.x(ca) - bx, ga.z(ca) - bz);
-                if (d < best && ga.room[ca] >= 1) {
-                    best = d;
-                    from = ca;
-                    to = cb;
-                }
-            }
-        }
-        if (from < 0) {
+        double[] pair = nearestPair(a, b, SHUFFLE_REACH);
+        if (pair == null) {
             return;
         }
-        double px = ga.x(from), pz = ga.z(from), tx = gb.x(to), tz = gb.z(to);
+        double px = pair[0], pz = pair[1], tx = pair[2], tz = pair[3], best = pair[4];
         if (up > MAX_UP && best > SHUFFLE_UP_REACH) {
             return;
         }
@@ -856,6 +885,50 @@ public final class Ledges {
             SimState end = plan.states().get(plan.states().size() - 1);
             out.add(new Edge(a, b, px, pz, px, pz, tx, tz, Double.NaN, Double.NaN, SHUFFLE, false, plan.ticks(), end.x, end.z));
         }
+    }
+
+    // the two cells of a and b nearest each other, no further apart than reach (a's with room to stand): the spot on a, the
+    // spot on b, and how far. null for none
+    private static double[] nearestPair(Ledge a, Ledge b, double reach) {
+        RimWalk.Grid ga = a.floor().grid, gb = b.floor().grid;
+        int from = -1, to = -1;
+        double best = reach;
+        for (int cb : b.cells()) {
+            double bx = gb.x(cb), bz = gb.z(cb);
+            for (int ca : a.cells()) {
+                double d = hyp(ga.x(ca) - bx, ga.z(ca) - bz);
+                if (d < best && ga.room[ca] >= 1) {
+                    best = d;
+                    from = ca;
+                    to = cb;
+                }
+            }
+        }
+        return from < 0 ? null : new double[]{ga.x(from), ga.z(from), gb.x(to), gb.z(to), best};
+    }
+
+    // round the end of a wall from a to b, off a block with no room for a run (EdgeNeo): only from the ledge the bot is on
+    // (a second of search for each pair it says no to, and a course has single blocks with walls by them all over)
+    private static List<Edge> edgeNeo(CollisionProvider world, Ledge a, Ledge b) {
+        List<Edge> out = new ArrayList<>();
+        double up = b.floor().h - a.floor().h;
+        if (up > MAX_UP || up < -SHUFFLE_DOWN || a.cells().length > SHUFFLE_BLOCK) {
+            return out;
+        }
+        double[] pair = nearestPair(a, b, EDGE_NEO_REACH);
+        if (pair == null || !JumpPolicy.blocked(world, pair[0], a.floor().h, pair[1], pair[2], b.floor().h, pair[3])) {
+            return out;
+        }
+        PlayerSim sim = rest(world, pair[0], a.floor().h, pair[1]);
+        TungstenSearch.Plan plan = sim == null ? null : EdgeNeo.search(sim, roundTo(a, b), pair[2], pair[3]);
+        if (DEBUG) {
+            System.out.printf("[ledges]       %.2f %.2f -> %.2f %.2f (edge neo, %.2f up): %s%n", pair[0], pair[1], pair[2], pair[3], up, plan == null ? "none" : plan.ticks() + " ticks");
+        }
+        if (plan != null) {
+            SimState end = plan.states().get(plan.states().size() - 1);
+            out.add(new Edge(a, b, pair[0], pair[1], pair[0], pair[1], pair[2], pair[3], Double.NaN, Double.NaN, EDGE_NEO, true, plan.ticks(), end.x, end.z));
+        }
+        return out;
     }
 
     static final int SHOT_YAWS = 32;
@@ -1034,19 +1107,55 @@ public final class Ledges {
 
     // with a via (vx, vz not NaN): the run and the first of the flight aimed at it, round whatever's between the takeoff and
     // the target, and only then at the target
-    static final int STEP = -1, HOP = -2, SHUFFLE = -3;
+    static final int STEP = -1, HOP = -2, SHUFFLE = -3, EDGE_NEO = -4;
+    static final long EDGE_NEO_KEY = 1L << 40;
+    // a jump round the end of a wall off a block with no room for a run (EdgeNeo): this far between the two at most, and
+    // within this of the grid's cells counts as on them (the rim of a block the grid leaves a margin on)
+    static final double EDGE_NEO_REACH = 2.4, EDGE_NEO_ON = 0.12, EDGE_NEO_STAND = 0.3;
     static final double LATE_AHEAD = 3, COYOTE_AHEAD = 30;
     // a shuffle (Shuffle) between two ledges with no jump from one to the other: this near each other, the second no more
     // than this much higher or lower. only between small ones (a ladder's top, a strip) or up further than a jump goes: a
     // shuffle is a couple of seconds of search and big floors next to each other are everywhere
     static final double SHUFFLE_REACH = 1.2, SHUFFLE_UP = 2.5, SHUFFLE_DOWN = 1.5, SHUFFLE_UP_REACH = 0.8;
-    static final int SHUFFLE_SMALL = 400;
+    // (a block's top is 1024 cells of the grid: from one of those too when it's up a ladder, Dam's wool with the ladder
+    // over it)
+    static final int SHUFFLE_SMALL = 400, SHUFFLE_BLOCK = 1100;
 
     // (round something on the level, between two small footholds, is the long one: the fence post took forty thousand
     // states. up a ladder next to us takes a quarter of that, and a wall two blocks high with nothing to climb takes
     // whatever it's given to say no)
     private static long shuffleBudget(Ledge a, Ledge b) {
         return Math.abs(b.floor().h - a.floor().h) <= 0.6 ? Shuffle.BUDGET : Shuffle.BUDGET / 4;
+    }
+
+    // off a (anywhere on it to start from) and down on b
+    private static Shuffle.Goal roundTo(Ledge a, Ledge b) {
+        return new Shuffle.Goal() {
+            @Override
+            public double floor() {
+                return b.floor().h;
+            }
+
+            @Override
+            public boolean holds(double x, double y, double z) {
+                return nearestOfAll(b, x, z) <= EDGE_NEO_ON;
+            }
+
+            @Override
+            public boolean stand(double x, double y, double z) {
+                return nearestOfAll(a, x, z) <= EDGE_NEO_STAND;
+            }
+        };
+    }
+
+    // nearest(), every cell looked at
+    private static double nearestOfAll(Ledge a, double x, double z) {
+        RimWalk.Grid g = a.floor().grid;
+        double best = Double.MAX_VALUE;
+        for (int c : a.cells()) {
+            best = Math.min(best, hyp(g.x(c) - x, g.z(c) - z));
+        }
+        return best;
     }
 
     private static Shuffle.Goal onLedge(Ledge b) {
@@ -1364,11 +1473,12 @@ public final class Ledges {
             }
             return true;
         }
-        if (e.viaTicks() == SHUFFLE) {
+        if (e.viaTicks() == SHUFFLE || e.viaTicks() == EDGE_NEO) {
             // searched again from where the walk there really stopped: it's a string of keys, good from one spot
-            TungstenSearch.Plan plan = Shuffle.search(sim, onLedge(e.to()), e.tx(), e.tz(), shuffleBudget(e.from(), e.to()));
+            TungstenSearch.Plan plan = e.viaTicks() == EDGE_NEO ? EdgeNeo.search(sim, roundTo(e.from(), e.to()), e.tx(), e.tz())
+                    : Shuffle.search(sim, onLedge(e.to()), e.tx(), e.tz(), shuffleBudget(e.from(), e.to()));
             if (plan == null) {
-                why = "no shuffle from here";
+                why = e.viaTicks() == EDGE_NEO ? "no way round from here" : "no shuffle from here";
                 return false;
             }
             for (PlayerSim.Controls k : plan.keys()) {

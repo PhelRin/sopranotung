@@ -142,11 +142,32 @@ public class CubeDebug {
                     return Math.abs(y - sy) < 1.0E-6 && Math.abs(x - fsx) < 0.8 && Math.abs(z - fsz) < 0.8;
                 }
             }, l.centerX(), l.centerZ(), Long.parseLong(q[8]), true);
+            if (System.getenv("CUBE_EDGE_NEO") != null) {
+                // (CUBE_EDGE_NEO: the jump round the end of a wall instead, from the same spot to the same landing)
+                t0 = System.currentTimeMillis();
+                plan = baritone.pathing.tungsten.EdgeNeo.search(sim, new Shuffle.Goal() {
+                    @Override
+                    public double floor() {
+                        return l.floor();
+                    }
+
+                    @Override
+                    public boolean holds(double x, double y, double z) {
+                        return Math.abs(x - l.centerX()) < 0.79 && Math.abs(z - l.centerZ()) < 0.79;
+                    }
+
+                    @Override
+                    public boolean stand(double x, double y, double z) {
+                        return Math.abs(y - sy) < 1.0E-6 && Math.abs(x - fsx) < 0.8 && Math.abs(z - fsz) < 0.8;
+                    }
+                }, l.centerX(), l.centerZ());
+            }
             System.out.println("CUBE shuffle " + (plan == null ? "none" : plan.ticks() + " ticks, " + plan.nodes() + " looked at, " + plan.simTicks() + " sim ticks")
                     + " in " + (System.currentTimeMillis() - t0) + " ms");
             if (plan != null) {
-                for (int i = 0; i < plan.ticks(); i += 2) {
-                    SimState st = plan.states().get(i + 2);
+                int stride = System.getenv("CUBE_EDGE_NEO") != null ? 1 : 2;
+                for (int i = 0; i + stride <= plan.ticks(); i += stride) {
+                    SimState st = plan.states().get(i + stride);
                     PlayerSim.Controls c = plan.keys().get(i);
                     System.out.printf("CUBE t%d %.3f %.3f %.3f %s%s%s | f%d j%d yaw %.0f%n", i + 1, st.x, st.y, st.z, st.onGround ? "g" : "a", st.climbing ? " climb" : "",
                             st.horizontalCollision ? " H" : "", c.forward(), c.jump() ? 1 : 0, c.moveYaw());
@@ -417,7 +438,16 @@ public class CubeDebug {
             System.out.println("CUBE warm-up ledges in " + (System.currentTimeMillis() - tr) + " ms");
         }
         long t1 = System.currentTimeMillis();
-        TungstenSearch.Plan ledges = Ledges.plan(world, src, floorY, land);
+        baritone.pathing.sim.CollisionProvider forLedges = world;
+        if (System.getenv("CUBE_BAD") != null) {
+            // (CUBE_BAD=glass: blocks with that in their name put you back, the way the game tells a chain of ledges)
+            String bad = System.getenv("CUBE_BAD");
+            int r = (int) Ledges.REACH + 3;
+            SnapshotCollision snap = new SnapshotCollision(world, src.x - r, src.y - 6, src.z - r, src.x + r, src.y + 5, src.z + r);
+            snap.markBad((x, y, z) -> BuiltInRegistries.BLOCK.getKey(w.get0(x, y, z).getBlock()).getPath().contains(bad));
+            forLedges = snap;
+        }
+        TungstenSearch.Plan ledges = Ledges.plan(forLedges, src, floorY, land);
         System.out.println("CUBE ledges " + (ledges == null ? "none" : ledges.ticks() + " ticks") + " in " + (System.currentTimeMillis() - t1) + " ms");
         if (plan == null) {
             plan = ledges;

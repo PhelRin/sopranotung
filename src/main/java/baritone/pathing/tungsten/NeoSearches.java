@@ -172,6 +172,12 @@ public final class NeoSearches {
         return lookup(world, src, floorY, land, via, combo ? COMBO : NEO, schedule);
     }
 
+    /** What's known to put you back round here, for a ledge chain to keep off, and a number that changes when it does. */
+    record Bad(SnapshotCollision.BadFloor floor, long signature) {}
+
+    // set by whoever asks for a ledge chain (TungstenJumps.ledges), for the lookup it makes
+    static final ThreadLocal<Bad> BAD = new ThreadLocal<>();
+
     static TungstenSearch.Plan lookup(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, double[] via,
                                       int kind, boolean schedule) {
         // a ledge chain looks at everything round src (Ledges keeps that for every landing it's asked about)
@@ -184,6 +190,11 @@ public final class NeoSearches {
         // what A* spent its time on)
         long gen = baritone.utils.ChunkGens.of(Mth.floor(region.minX()) - 2, Mth.floor(region.minZ()) - 2,
                 Mth.floor(region.maxX()) + 2, Mth.floor(region.maxZ()) + 2);
+        Bad bad = kind == LEDGES ? BAD.get() : null;
+        if (bad != null) {
+            // (a chain of ledges goes by what's known to put you back, too: worked out again when that's changed)
+            gen = gen * 31 + bad.signature();
+        }
         SnapshotCollision snap = null;
         Key key = new Key(srcKey, destKey, gen, kind);
         Object known = RESULTS.get(key);
@@ -224,6 +235,9 @@ public final class NeoSearches {
             PendingTables.missed(key, () -> RESULTS.get(key) != PENDING);
             if (snap == null) {
                 snap = snapshot(world, src, land, region);
+            }
+            if (bad != null) {
+                snap.markBad(bad.floor());
             }
             synchronized (QUEUE) {
                 QUEUE.add(new Job(key, snap, src, floorY, land, region, via, kind, false));
