@@ -28,7 +28,7 @@ What else changed:
 - **Dam, nine blocks off the top of the first ladder** (by way of the slime beside the line) took 50 to 70 s to start, once past the minute, which is two falls by stepping off. Three causes: the search for it was only asked for after the plain search for the same jump had said no (15 s); a failed search for a landing sent every other kind of search for that landing to the back of the queue, the one that finds it in half a second included; and its quick look had just too little budget. Both kinds are asked for together now, a search from the block the bot stands on ignores the landing's failures, a quick look by way of slime near the bot gets three times the budget, and a jump along the way that is further than any from standing is asked about as soon as the block before it is looked at. Stop 3 to 4: 7 s.
 - **The Lab's level generator** put Dam's stop 7 in the air beside the ladder's plate (the ladder with the fence post over it): every fall after it began with another one. A stop next to a ladder now goes on the plate. If you built your world from the old datapack, `ParkourLab.zip` needs the two lines with `1140.82 28 1347.5` changed to `1140.82 28 1347.68` (`level/dam/cp/7` and `level/dam/fell`).
 
-**How v22 did, in game** (a fresh copy of your routes every restart, the settings of a real install; the build that was installed, d402e7943, unless it says otherwise):
+**How v22 did, in game** (a fresh copy of your routes every restart, the settings of a real install; build d402e7943 unless it says otherwise; the jar that was installed is built a few commits on, which add only a test, these notes and the harness scripts):
 
 | Level | v21, first try | v22, first try |
 |---|---|---|
