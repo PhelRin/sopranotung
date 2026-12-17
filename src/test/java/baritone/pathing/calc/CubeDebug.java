@@ -104,6 +104,32 @@ public class CubeDebug {
             }
             return;
         }
+        if (System.getenv("CUBE_SHUFFLE") != null) {
+            // a shuffle between two footholds: CUBE_SHUFFLE="x y z  cx cy cz  ax az  budget" (standing exactly at x y z, to
+            // rest in the cell cx cy cz, aimed at ax az of it)
+            baritone.api.BaritoneAPI.getSettings().considerPotionEffects.value = false;
+            String[] q = System.getenv("CUBE_SHUFFLE").trim().split("\\s+");
+            PlayerSim sim = new PlayerSim(PlayerSim.Params.vanilla(), new SafeCollision(w));
+            sim.x = Double.parseDouble(q[0]);
+            sim.y = Double.parseDouble(q[1]);
+            sim.z = Double.parseDouble(q[2]);
+            sim.vy = -0.0784;
+            sim.onGround = true;
+            Landing l = new Landing(Integer.parseInt(q[3]), Integer.parseInt(q[4]), Integer.parseInt(q[5])).aimed(Double.parseDouble(q[6]), Double.parseDouble(q[7]));
+            long t0 = System.currentTimeMillis();
+            TungstenSearch.Plan plan = Shuffle.search(sim, l, Long.parseLong(q[8]));
+            System.out.println("CUBE shuffle " + (plan == null ? "none" : plan.ticks() + " ticks, " + plan.nodes() + " looked at, " + plan.simTicks() + " sim ticks")
+                    + " in " + (System.currentTimeMillis() - t0) + " ms");
+            if (plan != null) {
+                for (int i = 0; i < plan.ticks(); i += 2) {
+                    SimState st = plan.states().get(i + 2);
+                    PlayerSim.Controls c = plan.keys().get(i);
+                    System.out.printf("CUBE t%d %.3f %.3f %.3f %s%s%s | f%d j%d yaw %.0f%n", i + 1, st.x, st.y, st.z, st.onGround ? "g" : "a", st.climbing ? " climb" : "",
+                            st.horizontalCollision ? " H" : "", c.forward(), c.jump() ? 1 : 0, c.moveYaw());
+                }
+            }
+            return;
+        }
         if (System.getenv("CUBE_LEG") != null) {
             // one leg of a way through cells the grid has no node for, searched key by key from standing exactly here:
             // CUBE_LEG="x y z  cx cy cz  ax az  stand|grab  budget [margin]" (the cell to end up at rest in, and where in it)

@@ -659,7 +659,10 @@ public final class NeoSearches {
         if (exact()) {
             START_SCALE.set(CHAIN_SCALE);
             try {
-                return landed(world, src, floorY, land, plan, true) == flights();
+                // (from the spot itself and all but one of the starts beside it, like a leap: the pilot tries a plan dry
+                // from where it stands before it goes (JumpPilot.fliesFrom), so a start that doesn't fly is one it doesn't
+                // go from, not a fall. Dam's chain over the fence post flies from four of the five)
+                return flight(world, src, floorY, land, plan, 0) == null && landed(world, src, floorY, land, plan, false) >= flights() - 1;
             } finally {
                 START_SCALE.set(1.0);
             }
