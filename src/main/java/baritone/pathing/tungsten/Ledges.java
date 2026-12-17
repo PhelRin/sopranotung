@@ -316,7 +316,12 @@ public final class Ledges {
             List<Edge> played = new ArrayList<>();
             boolean arrived = false;
             for (int hop = 0; hop < 10 && !arrived; hop++) {
-                List<Edge> chain = route(world, place, ledges, at, new double[]{sim.x, sim.z}, land, landFloor, landLedge, refused, known, toLanding);
+                List<Edge> chain = route(world, place, ledges, at, new double[]{sim.x, sim.z}, land, landFloor, landLedge, refused, known, toLanding, false);
+                if (chain == null) {
+                    // (nothing by jumps, walks and shuffles: the one thing left, a second's search, so only now. tried for
+                    // every pair on every chain it made the Lab's neo chains take 71 s for v21's 31)
+                    chain = route(world, place, ledges, at, new double[]{sim.x, sim.z}, land, landFloor, landLedge, refused, known, toLanding, true);
+                }
                 if (chain == null) {
                     break;
                 }
@@ -368,7 +373,7 @@ public final class Ledges {
     // the walk to the next run up counted from there. the chain of edges to the landing, or null
     private static List<Edge> route(CollisionProvider world, Place place, List<Ledge> ledges, Ledge from, double[] start, Landing land,
                                     double landFloor, Ledge landLedge, Set<Edge> refused, java.util.Map<Long, List<Edge>> known,
-                                    java.util.Map<Long, List<Edge>> toLanding) {
+                                    java.util.Map<Long, List<Edge>> toLanding, boolean edgeNeo) {
         int n = ledges.size();
         double[] cost = new double[n];
         double[][] pose = new double[n][];
@@ -429,13 +434,10 @@ public final class Ledges {
             }
             // (wherever it was aimed, not one that comes down on what puts us back)
             onwards.removeIf(e -> e.to() != null && e.to() != landLedge && bad(world, e.to(), badLedge));
-            if (a == from) {
-                // from where we are, with nothing else that comes down on b: round the end of a wall off the edge
-                for (Ledge b : ledges) {
-                    if (b != a && near(a, b) && (b == landLedge || !bad(world, b, badLedge)) && onwards.stream().noneMatch(e -> e.to() == b)) {
-                        onwards.addAll(known.computeIfAbsent(EDGE_NEO_KEY + a.id() * 1000L + b.id(), k -> edgeNeo(world, a, b)));
-                    }
-                }
+            if (edgeNeo && a == from && landLedge != null && landLedge != a && near(a, landLedge) && onwards.stream().noneMatch(e -> e.to() == landLedge)) {
+                // from where we are straight to the ledge the landing's on, with nothing else that comes down there: round
+                // the end of a wall off the edge
+                onwards.addAll(known.computeIfAbsent(EDGE_NEO_KEY + a.id() * 1000L + landLedge.id(), k -> edgeNeo(world, a, landLedge)));
             }
             for (Edge e : onwards) {
                 if (refused.contains(e)) {
@@ -907,8 +909,9 @@ public final class Ledges {
         return from < 0 ? null : new double[]{ga.x(from), ga.z(from), gb.x(to), gb.z(to), best};
     }
 
-    // round the end of a wall from a to b, off a block with no room for a run (EdgeNeo): only from the ledge the bot is on
-    // (a second of search for each pair it says no to, and a course has single blocks with walls by them all over)
+    // round the end of a wall from a to b, off a block with no room for a run (EdgeNeo): only from the ledge the bot is on to
+    // the one the landing is on, and only when there's no chain without it (a second of search each time it says no, and a
+    // course has single blocks with walls by them all over)
     private static List<Edge> edgeNeo(CollisionProvider world, Ledge a, Ledge b) {
         List<Edge> out = new ArrayList<>();
         double up = b.floor().h - a.floor().h;
