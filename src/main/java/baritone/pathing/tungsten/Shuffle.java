@@ -75,6 +75,11 @@ public final class Shuffle {
         double floor();
 
         boolean holds(double x, double y, double z);
+
+        /** Somewhere on the way that may be stood on (not the goal): false for ground that isn't the course's. */
+        default boolean stand(double x, double y, double z) {
+            return true;
+        }
     }
 
     /**
@@ -97,6 +102,14 @@ public final class Shuffle {
 
     /** The same to anywhere the goal holds, tx tz being about where that is. */
     public static TungstenSearch.Plan search(PlayerSim start, Goal land, double tx, double tz, long budget) {
+        return search(start, land, tx, tz, budget, false);
+    }
+
+    /**
+     * The same, with sprinting as well when sprint is set (twice the ways to hold the keys, so half as far for the budget):
+     * for a jump round the end of a wall from a block with no room for a run, where walking doesn't get far enough.
+     */
+    public static TungstenSearch.Plan search(PlayerSim start, Goal land, double tx, double tz, long budget, boolean sprint) {
         double ty = land.floor();
         double minX = Math.min(start.x, tx) - MARGIN, maxX = Math.max(start.x, tx) + MARGIN;
         double minZ = Math.min(start.z, tz) - MARGIN, maxZ = Math.max(start.z, tz) + MARGIN;
@@ -108,6 +121,10 @@ public final class Shuffle {
             float yaw = i * 360F / YAWS;
             actions.add(new PlayerSim.Controls(1, 0, false, false, yaw));
             actions.add(new PlayerSim.Controls(1, 0, true, false, yaw));
+            if (sprint) {
+                actions.add(new PlayerSim.Controls(1, 0, false, true, yaw));
+                actions.add(new PlayerSim.Controls(1, 0, true, true, yaw));
+            }
         }
         actions.add(new PlayerSim.Controls(0, 0, false, false, 0F));
         actions.add(new PlayerSim.Controls(0, 0, true, false, 0F));
@@ -144,7 +161,9 @@ public final class Shuffle {
                 n.state.write(sim);
                 boolean ok = true;
                 for (int t = 0; t < HOLD && ok; t++) {
-                    ok = Keys.step(sim, c) && sim.x > minX && sim.x < maxX && sim.z > minZ && sim.z < maxZ && sim.y > minY && sim.y < maxY;
+                    ok = Keys.step(sim, c) && sim.x > minX && sim.x < maxX && sim.z > minZ && sim.z < maxZ && sim.y > minY && sim.y < maxY
+                            // (touching down on what's not to be stood on, for a tick in the middle of a hold too)
+                            && (!sim.onGround || land.stand(sim.x, sim.y, sim.z) || Math.abs(sim.y - ty) < 1.0E-6 && land.holds(sim.x, sim.y, sim.z));
                     simTicks++;
                 }
                 if (!ok) {

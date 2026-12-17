@@ -117,7 +117,31 @@ public class CubeDebug {
             sim.onGround = true;
             Landing l = new Landing(Integer.parseInt(q[3]), Integer.parseInt(q[4]), Integer.parseInt(q[5])).aimed(Double.parseDouble(q[6]), Double.parseDouble(q[7]));
             long t0 = System.currentTimeMillis();
-            TungstenSearch.Plan plan = Shuffle.search(sim, l, Long.parseLong(q[8]));
+            // (SOPRANO_SHUFFLE_SPRINT: with sprinting, and only the block it starts on and the landing to stand on)
+            boolean sprint = System.getenv("SOPRANO_SHUFFLE_SPRINT") != null;
+            double sx = Math.floor(sim.x) + 0.5, sy = sim.y, sz = Math.floor(sim.z) + 0.5;
+            if (System.getenv("SOPRANO_SHUFFLE_FROM") != null) {
+                String[] f = System.getenv("SOPRANO_SHUFFLE_FROM").trim().split("\\s+");
+                sx = Integer.parseInt(f[0]) + 0.5;
+                sz = Integer.parseInt(f[1]) + 0.5;
+            }
+            double fsx = sx, fsz = sz;
+            TungstenSearch.Plan plan = !sprint ? Shuffle.search(sim, l, Long.parseLong(q[8])) : Shuffle.search(sim, new Shuffle.Goal() {
+                @Override
+                public double floor() {
+                    return l.floor();
+                }
+
+                @Override
+                public boolean holds(double x, double y, double z) {
+                    return l.holds(x, y, z);
+                }
+
+                @Override
+                public boolean stand(double x, double y, double z) {
+                    return Math.abs(y - sy) < 1.0E-6 && Math.abs(x - fsx) < 0.8 && Math.abs(z - fsz) < 0.8;
+                }
+            }, l.centerX(), l.centerZ(), Long.parseLong(q[8]), true);
             System.out.println("CUBE shuffle " + (plan == null ? "none" : plan.ticks() + " ticks, " + plan.nodes() + " looked at, " + plan.simTicks() + " sim ticks")
                     + " in " + (System.currentTimeMillis() - t0) + " ms");
             if (plan != null) {
