@@ -232,11 +232,13 @@ public final class TungstenJumps {
             }
             BetterBlockPos to = new BetterBlockPos(tx, ty, tz);
             Jump j = context.tungsten().leap(context, src, to);
-            if (j == null && plainCandidate(context, x, y, z, tx - x, ty - y, tz - z, false)) {
-                // the jump A* asks about anyway, asked now: the furthest of a node's jumps is the last one the search's
-                // budget gets to, and whether the net lets it through is a throw of the dice (Dam, nine blocks off the top
-                // of the first ladder: the search round the side that finds it in half a second wasn't asked for until
-                // 42 seconds after the bot got there, with the chain of hops and the full search long done saying no)
+            if (j == null && dx * dx + dz * dz > WANTED_BEYOND * WANTED_BEYOND && plainCandidate(context, x, y, z, tx - x, ty - y, tz - z, false)) {
+                // further than any jump from standing and still one A* asks about (by way of slime beside the line, off a
+                // run of ice): asked now. the furthest of a node's jumps is the last one the search's budget gets to, and
+                // whether the net lets it through is a throw of the dice (Dam, nine blocks off the top of the first
+                // ladder: the search that finds it in half a second wasn't asked for until 42 seconds after the bot got
+                // there). only those: asked for every leap along the way it was a hundred more searches in the queue on
+                // the Lab's neo sections, and the one the bot stood waiting for came after a jump it shouldn't have taken
                 j = context.tungsten().jump(context, src, to, false, true);
             }
             if (j != null) {
@@ -262,7 +264,7 @@ public final class TungstenJumps {
 
     // how many cells on along the way a leap may go, and how far (across) it has to be to be one
     static final int TRAIL_LEAP = 6;
-    static final double TRAIL_LEAP_MIN = 4.5, TRAIL_LEAP_MAX = 12;
+    static final double TRAIL_LEAP_MIN = 4.5, TRAIL_LEAP_MAX = 12, WANTED_BEYOND = 6.3;
     // (two up: a hop off a block on the way, onto a stair's low step and up it, Chess (harder) after stop 2)
     static final int TRAIL_LEAP_UP = 2;
     static final boolean LEAP_DEBUG = System.getenv("SOPRANO_LEAP_DEBUG") != null;
@@ -584,12 +586,7 @@ public final class TungstenJumps {
                 feat = JumpNet.features(context, src.x, src.y, src.z, dest.x - src.x, dest.y - src.y, dest.z - src.z);
                 guess = JumpNetStore.net().predict(feat);
                 // (not out of water: the net learned on jumps from standing, and these are few and cheap)
-                // (never a jump of the remembered trail's: somebody made it. the net had Dam's nine blocks off the top of the
-                // first ladder down as one nobody makes, so the search for it was only asked for on the odd look the net
-                // lets through anyway: straight away one run, after 43 seconds the next, after 70 the one after, by which
-                // time the bot had stepped off)
-                if (!anyBudget && !wanted && !baritone.behavior.RouteMemory.trailJump(src.x, src.y, src.z, dest.x, dest.y, dest.z)
-                        && JumpNetStore.skip(guess) && !waterCell(context, src.x, src.y, src.z)) {
+                if (!anyBudget && !wanted && JumpNetStore.skip(guess) && !waterCell(context, src.x, src.y, src.z)) {
                     return null; // (not kept: asked again, it's asked of the net again, and now and then of the sim)
                 }
             }
@@ -793,8 +790,9 @@ public final class TungstenJumps {
     }
 
     // the remembered way stood on the block at x y z: a cell of it right over the block, or one next to that with nothing
-    // under it (the feet over the block's edge), and not a cell it only went through. (not any cell next door: the top
-    // of the glass wall beside Dam's wool is next to the wool's own cell, and a chain of ledges went by way of it)
+    // under it (the feet over the block's edge) or with the same kind of block under it, and not a cell it only went
+    // through. (not any cell next door: the top of the glass wall beside Dam's wool is next to the wool's own cell, and a
+    // chain of ledges went by way of it)
     static boolean stoodOn(CalculationContext context, baritone.behavior.RouteMemory.Guide g, int x, int y, int z) {
         if (g == null) {
             return false;
@@ -802,7 +800,9 @@ public final class TungstenJumps {
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 int a = g.along(x + dx, y + 1, z + dz);
-                if (a >= 0 && !flownThrough(context, g, a) && (dx == 0 && dz == 0 || !MovementHelper.canWalkOn(context, x + dx, y, z + dz))) {
+                // (or one next to it standing on the same stuff: the other half of the same pad)
+                if (a >= 0 && !flownThrough(context, g, a) && (dx == 0 && dz == 0 || !MovementHelper.canWalkOn(context, x + dx, y, z + dz)
+                        || context.get(x + dx, y, z + dz).getBlock() == context.get(x, y, z).getBlock())) {
                     return true;
                 }
             }
