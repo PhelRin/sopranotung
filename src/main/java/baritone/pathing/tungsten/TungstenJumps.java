@@ -616,8 +616,9 @@ public final class TungstenJumps {
         }
         // no rule about the block over our head: a ceiling there is a head hitter, and the sim knows how far one of those goes.
         // standing up on a fence or a wall puts the head in it though
+        // (a ladder or a vine there is no ceiling: the jump up into it is the way on, see destOk)
         if (!jumpFloor(context, x, y - 1, z) && !rimNode(context, x, y, z) || !MovementHelper.fullyPassable(context, x, y, z)
-                || !MovementHelper.fullyPassable(context, x, y + 1, z)
+                || !MovementHelper.fullyPassable(context, x, y + 1, z) && !MovementHelper.isClimbable(context.get(x, y + 1, z).getBlock())
                 || tall(context, x, y - 1, z) && !MovementHelper.fullyPassable(context, x, y + 2, z)) {
             return false;
         }
