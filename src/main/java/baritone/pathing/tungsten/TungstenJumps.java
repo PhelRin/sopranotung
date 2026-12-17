@@ -230,7 +230,15 @@ public final class TungstenJumps {
                     || ty - y > TRAIL_LEAP_UP || y - ty > context.maxFallHeightNoWater || !destOk(context, tx, ty, tz) || !own && offTrailFloor(context, tx, ty, tz)) {
                 continue; // (near enough for the jumps A* asks about anyway, or more than a leap)
             }
-            Jump j = context.tungsten().leap(context, src, new BetterBlockPos(tx, ty, tz));
+            BetterBlockPos to = new BetterBlockPos(tx, ty, tz);
+            Jump j = context.tungsten().leap(context, src, to);
+            if (j == null && plainCandidate(context, x, y, z, tx - x, ty - y, tz - z, false)) {
+                // the jump A* asks about anyway, asked now: the furthest of a node's jumps is the last one the search's
+                // budget gets to, and whether the net lets it through is a throw of the dice (Dam, nine blocks off the top
+                // of the first ladder: the search round the side that finds it in half a second wasn't asked for until
+                // 42 seconds after the bot got there, with the chain of hops and the full search long done saying no)
+                j = context.tungsten().jump(context, src, to, false, true);
+            }
             if (j != null) {
                 return j;
             }
@@ -540,6 +548,12 @@ public final class TungstenJumps {
         }
 
         synchronized Jump jump(CalculationContext context, BetterBlockPos src, BetterBlockPos dest, boolean anyBudget) {
+            return jump(context, src, dest, anyBudget, false);
+        }
+
+        // wanted: a jump along the remembered way (trailLeap), asked about whatever the budget has left and whatever the
+        // net makes of it
+        synchronized Jump jump(CalculationContext context, BetterBlockPos src, BetterBlockPos dest, boolean anyBudget, boolean wanted) {
             Map<Long, Known> from = pairs.get(BetterBlockPos.longHash(src));
             Known known = from == null ? null : from.get(BetterBlockPos.longHash(dest));
             long now = System.currentTimeMillis();
@@ -552,7 +566,7 @@ public final class TungstenJumps {
             if (!anyBudget && System.currentTimeMillis() - searchStart > SEARCH_MS) {
                 budget = 0;
             }
-            if (budget <= 0 && !anyBudget && plainCandidate(context, src.x, src.y, src.z, dest.x - src.x, dest.y - src.y, dest.z - src.z, true)) {
+            if (budget <= 0 && !anyBudget && !wanted && plainCandidate(context, src.x, src.y, src.z, dest.x - src.x, dest.y - src.y, dest.z - src.z, true)) {
                 if (!warned) {
                     warned = true;
                     Helper.HELPER.logDebug("Tungsten jumps: out of sim budget for this search (tungstenPlannerBudget)");
@@ -574,7 +588,7 @@ public final class TungstenJumps {
                 // first ladder down as one nobody makes, so the search for it was only asked for on the odd look the net
                 // lets through anyway: straight away one run, after 43 seconds the next, after 70 the one after, by which
                 // time the bot had stepped off)
-                if (!anyBudget && !baritone.behavior.RouteMemory.trailJump(src.x, src.y, src.z, dest.x, dest.y, dest.z)
+                if (!anyBudget && !wanted && !baritone.behavior.RouteMemory.trailJump(src.x, src.y, src.z, dest.x, dest.y, dest.z)
                         && JumpNetStore.skip(guess) && !waterCell(context, src.x, src.y, src.z)) {
                     return null; // (not kept: asked again, it's asked of the net again, and now and then of the sim)
                 }
