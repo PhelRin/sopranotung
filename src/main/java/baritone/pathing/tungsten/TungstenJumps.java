@@ -1590,7 +1590,7 @@ public final class TungstenJumps {
         TungstenSearch.Plan plan;
         java.util.Set<net.minecraft.world.level.block.Block> floors = context.trailFloors;
         NeoSearches.BAD.set(new NeoSearches.Bad((bx, by, bz) -> badFloor(context, bx, by, bz),
-                baritone.behavior.FallFloor.deadlyCount() * 1_000_003L + (floors == null ? 0 : floors.hashCode())));
+                baritone.behavior.FallFloor.generation() * 1_000_003L + (floors == null ? 0 : floors.hashCode())));
         try {
             plan = NeoSearches.lookup(world, src, floor, land, null, NeoSearches.LEDGES, schedule);
         } finally {

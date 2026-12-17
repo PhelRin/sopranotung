@@ -44,11 +44,6 @@ public final class FallFloor {
     private record Deadly(net.minecraft.world.level.block.Block block, int x, int z, int maxFeetY) {}
 
     private static final java.util.List<Deadly> DEADLY = new java.util.concurrent.CopyOnWriteArrayList<>();
-
-    /** How many blocks are known to put us back at the moment: changes when one's learned or forgotten. */
-    public static int deadlyCount() {
-        return DEADLY.size();
-    }
     private static Level world;
     // since the last time on the ground at the top of a fall
     private static double lastX, lastY, lastZ = Double.NaN;

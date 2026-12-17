@@ -318,7 +318,7 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
     // not out of looks yet, whatever the count says. (ten looks are twenty seconds, a ledge chain can take longer than that
     // on its own, and with the step off next the bot walked off the top of Dam's ladder twice while the chain on from it
     // was a few seconds from done. what a player saw was a bot that wouldn't try the jump and jumped off instead)
-    private static final long STILL_WORKING_MS = 150_000, STEP_OFF_AFTER_MS = 60_000;
+    private static final long STILL_WORKING_MS = 150_000, STEP_OFF_AFTER_MS = 60_000, FOUND_GRACE_MS = 6_000;
     private long workingSince;
     private net.minecraft.world.phys.Vec3 workingAt = net.minecraft.world.phys.Vec3.ZERO;
 
@@ -336,7 +336,9 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
         // (a minute at the spot whatever's queued: the jump on from the top of Dam's ladder took the searches 36 seconds to
         // get round to, the looks were used up in five by the path planned ahead failing, and nothing was waiting within
         // eight blocks at that moment)
-        return waited < STEP_OFF_AFTER_MS || waited < STILL_WORKING_MS && NeoSearches.pendingNear(f.x, f.y, f.z, 8.0);
+        // (and after any search near came back with a plan: the next look is the first that can use it)
+        return waited < STEP_OFF_AFTER_MS || waited < STILL_WORKING_MS && NeoSearches.pendingNear(f.x, f.y, f.z, 8.0)
+                || NeoSearches.foundNear(f.x, f.y, f.z, 8.0, FOUND_GRACE_MS);
     }
 
     private boolean noProgress() {

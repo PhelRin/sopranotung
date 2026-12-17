@@ -318,7 +318,7 @@ public final class NeoSearches {
         boolean far = Double.isNaN(dx + dy + dz);
         Long failed = FAILED_MS.get(BetterBlockPos.longHash(l.x(), l.y(), l.z()));
         double d = (failed == null ? 0 : failed / FAILED_MS_PER_SQ_BLOCK) + (kind == COMBO ? 1.0E9 : 0) + (far ? i + (kind == LEDGES ? 1.0E6 : 0) + (back ? 1.0E7 : 0)
-                : dx * dx + dy * dy + dz * dz + (kind == LEDGES ? 100 : 0) + (back ? 900 : 0));
+                : dx * dx + dy * dy + dz * dz + (kind == LEDGES ? (dx * dx + dy * dy + dz * dz < 1 ? LEDGES_HERE : 100) : 0) + (back ? 900 : 0));
         if (kind == LEAP && !far && !back) {
             // a leap along the remembered way (somebody went that way) near us: before the rest, it's the way on.
             // not one coming back towards us: that's A* looking behind itself along the trail, and a chess level's
@@ -337,6 +337,11 @@ public final class NeoSearches {
         }
         return d;
     }
+
+    // a ledge chain from the block we're standing on: as if five blocks off, not ten. (with the queue full of quick searches
+    // from blocks six to eight away that A* kept asking about, the chain off the block the bot stood on waited a minute and
+    // was thrown out of the queue as the one to go last; the bot stepped off, Chess (harder) after stop 8)
+    static final double LEDGES_HERE = 25;
 
     // the player's too far from the job's start for it to be wanted now
     private static boolean gone(Job job) {
@@ -379,6 +384,22 @@ public final class NeoSearches {
             }
         }
         return false;
+    }
+
+    // the last search that came back with a plan: where from, and when
+    private static volatile BetterBlockPos foundAt;
+    private static volatile long foundMs;
+
+    // a search from within r of x y z came back with a plan in the last ms milliseconds: the path that was being planned
+    // while it was worked out hasn't seen it (the chain off the block the bot stood on came back, the path search already
+    // running came back empty a moment later with nothing else waiting, and the bot stepped off: Chess (harder) after stop 8)
+    public static boolean foundNear(int x, int y, int z, double r, long ms) {
+        BetterBlockPos at = foundAt;
+        if (at == null || System.currentTimeMillis() - foundMs > ms) {
+            return false;
+        }
+        double dx = at.x - x, dz = at.z - z;
+        return Math.abs(at.y - y) <= 2 && dx * dx + dz * dz <= r * r;
     }
 
     private static boolean near(Job j, int x, int y, int z, double r) {
@@ -462,6 +483,8 @@ public final class NeoSearches {
             }
             if (plan != null) {
                 PendingTables.found();
+                foundAt = job.src();
+                foundMs = System.currentTimeMillis();
             }
             if (plan == null && gone(job)) {
                 RESULTS.remove(job.key());
