@@ -570,7 +570,12 @@ public final class TungstenJumps {
                 feat = JumpNet.features(context, src.x, src.y, src.z, dest.x - src.x, dest.y - src.y, dest.z - src.z);
                 guess = JumpNetStore.net().predict(feat);
                 // (not out of water: the net learned on jumps from standing, and these are few and cheap)
-                if (!anyBudget && JumpNetStore.skip(guess) && !waterCell(context, src.x, src.y, src.z)) {
+                // (never a jump of the remembered trail's: somebody made it. the net had Dam's nine blocks off the top of the
+                // first ladder down as one nobody makes, so the search for it was only asked for on the odd look the net
+                // lets through anyway: straight away one run, after 43 seconds the next, after 70 the one after, by which
+                // time the bot had stepped off)
+                if (!anyBudget && !baritone.behavior.RouteMemory.trailJump(src.x, src.y, src.z, dest.x, dest.y, dest.z)
+                        && JumpNetStore.skip(guess) && !waterCell(context, src.x, src.y, src.z)) {
                     return null; // (not kept: asked again, it's asked of the net again, and now and then of the sim)
                 }
             }
