@@ -200,6 +200,13 @@ public final class TungstenJumps {
             // (the trail's own cell is fine to land in whatever it's on, the way A* has it: the stair it came down on once,
             // with dozens of them round it, is still where it went)
             boolean own = destOk(context, tx, ty, tz);
+            if (own && k + 1 <= g.length()) {
+                // (unless the trail's next cell is two or more up from it: nobody goes up two from standing, that cell was
+                // flown through on the way down round something, and what's under it is whatever happened to be there.
+                // Dam's glass, a cell the recording dips through going round the glass wall after the fence)
+                long nc = g.cell(k + 1);
+                own = nc == Long.MIN_VALUE || net.minecraft.core.BlockPos.getY(nc) - ty < 2;
+            }
             if (!own && destOk(context, tx, ty + 1, tz) && !MovementHelper.fullyPassable(context, tx, ty, tz)) {
                 // (the cell of a stair the trail stood on the low step of: the top of it)
                 ty++;
