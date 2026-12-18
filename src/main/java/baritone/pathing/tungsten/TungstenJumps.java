@@ -197,7 +197,7 @@ public final class TungstenJumps {
             System.out.println("[trail leap] from " + x + " " + y + " " + z + " (" + a + " of " + g.length() + ")");
         }
         BetterBlockPos src = new BetterBlockPos(x, y, z);
-        boolean stuck = stuckAt(x, y, z);
+        boolean stuck = stuckForMs(x, y, z) >= STUCK_ASK_MS;
         for (int k = Math.min(g.length(), a + TRAIL_LEAP); k >= a + 2; k--) {
             long c = g.cell(k);
             if (c == Long.MIN_VALUE) {
@@ -262,8 +262,10 @@ public final class TungstenJumps {
                 // near enough for the jumps A* asks about anyway. but not the ones the jump net is sure won't work, and
                 // it's sure of a few that do (Desert 2: two over and one down off a slab, round a fence hung at head
                 // height). where a search has just come up empty (the same sign the ledge chains go by), the way's own
-                // next jump is asked whatever the net makes of it. only there: asked everywhere it's a hundred more
-                // searches in the queue (see below)
+                // next jump is asked whatever the net makes of it, and worked out in full if the rule has nothing. only
+                // there, and only once searches from that very block have been coming up empty for STUCK_ASK_MS: asked
+                // everywhere it's a hundred more searches in the queue (see below), and a search comes up empty for a
+                // moment at every other block while the jump on is still being worked out
                 if (stuck && Math.max(Math.abs(dx), Math.abs(dz)) >= 2 && plainCandidate(context, x, y, z, dx, ty - y, dz, false)) {
                     Jump j = context.tungsten().jump(context, src, to, false, true);
                     if (NeoSearches.LOG) {
@@ -354,6 +356,7 @@ public final class TungstenJumps {
     static final double TRAIL_LEAP_MIN = 4.5, TRAIL_LEAP_MAX = 14, WANTED_BEYOND = 6.3;
     // by way of slime a long way under, further (Endurance 2: eleven down onto it and fourteen across, cell to cell)
     static final double BOUNCE_LEAP_MAX = 16.5;
+    static final long STUCK_ASK_MS = 4_000;
     // and off two of them one after the other, further again (Endurance 2: ten down, slime, slime, twenty across)
     static final double BOUNCE_TWICE_MAX = 22;
     // (two up: a hop off a block on the way, onto a stair's low step and up it, Chess (harder) after stop 2)
@@ -676,7 +679,8 @@ public final class TungstenJumps {
             Map<Long, Known> from = pairs.get(BetterBlockPos.longHash(src));
             Known known = from == null ? null : from.get(BetterBlockPos.longHash(dest));
             long now = System.currentTimeMillis();
-            if (known != null && (!anyBudget || now - known.at() < RECHECK_MS)) {
+            // (wanted, and a no from before: from an ask that wasn't, which gave up sooner. asked again, RECHECK_MS apart)
+            if (known != null && (!anyBudget || now - known.at() < RECHECK_MS) && !(wanted && known.jump() == NONE && now - known.at() >= RECHECK_MS)) {
                 return known.jump() == NONE || touchesBadFloor(context, known.jump()) ? null : known.jump();
             }
             // (a ledge chain is only ever looked up here, worked out in the background: no budget of the planner's to spend)
@@ -708,7 +712,7 @@ public final class TungstenJumps {
                 }
             }
             long before = PlayerSim.ticks();
-            Jump j = simulate(context, world, src, dest, !anyBudget);
+            Jump j = simulate(context, world, src, dest, !anyBudget, wanted);
             budget -= PlayerSim.ticks() - before;
             if (feat != null && j != PENDING) {
                 JumpNetStore.learn(feat, guess, j != null);
@@ -1027,17 +1031,6 @@ public final class TungstenJumps {
     // a search round here has come up empty lately
     public static boolean stuckAround(int x, int y, int z) {
         return ledgesWanted(x, y, z);
-    }
-
-    // a search came up empty from right here, not long ago (wantLedges)
-    static boolean stuckAt(int x, int y, int z) {
-        long now = System.currentTimeMillis();
-        for (LedgeSpot s : LEDGE_SPOTS) {
-            if (now < s.until() && Math.abs(x - s.x()) <= 1 && Math.abs(z - s.z()) <= 1 && Math.abs(y - s.y()) <= 1) {
-                return true;
-            }
-        }
-        return false;
     }
 
     static boolean ledgesWanted(int x, int y, int z) {
@@ -1551,6 +1544,13 @@ public final class TungstenJumps {
 
     // roll the rule out from a standing start in the middle of src
     private static Jump simulate(CalculationContext context, SafeCollision world, BetterBlockPos src, BetterBlockPos dest, boolean schedule) {
+        return simulate(context, world, src, dest, schedule, false);
+    }
+
+    // wanted: the way's own next jump from somewhere the bot is stuck (trailLeap): worked out the way a jump the trail made
+    // is, the full search if the rule has nothing, whether or not the trail's cells are these two exactly (off the edge of
+    // a slab and onto the edge of another they're the cells next door, and one lower)
+    private static Jump simulate(CalculationContext context, SafeCollision world, BetterBlockPos src, BetterBlockPos dest, boolean schedule, boolean wanted) {
         PlayerSim sim = new PlayerSim(PlayerSim.Params.vanilla(), world);
         Landing land = landing(context, dest);
         if (waterCell(context, src.x, src.y, src.z)) {
@@ -1636,7 +1636,7 @@ public final class TungstenJumps {
         // a walled map has rims round every post. a search spent minutes in them)
         // (unless somebody's made this one: a jump on a remembered trail is worth the rule's look, wall or no wall, and the
         // rule's last resort too, a jump that only just lands: the player made it)
-        boolean onTrail = baritone.behavior.RouteMemory.trailJump(src.x, src.y, src.z, dest.x, dest.y, dest.z);
+        boolean onTrail = wanted || baritone.behavior.RouteMemory.trailJump(src.x, src.y, src.z, dest.x, dest.y, dest.z);
         JumpPolicy.Rollout r = behindWall && !onTrail ? null : onTrail ? JumpPolicy.forgivingOrRisky(sim, land) : JumpPolicy.forgiving(sim, land);
         if (PROFILE) {
             boolean neoV = JumpPolicy.variants(sim, land) == JumpPolicy.NEO_VARIANTS;
