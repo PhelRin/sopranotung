@@ -118,6 +118,8 @@ public final class RouteMemory {
     static final double FLY_ACROSS = 4.0;
     // a loop that went is put back (Layer.uncut) only this many cells after it went: round the block it came back onto
     static final int UNCUT_SINCE = 4;
+    // on the ground for no more ticks than this and up again higher than a jump goes: a bounce
+    static final int BOUNCE_TICKS = 2;
     // the player, laying down trails as they go
     private static Layer live = new Layer();
 
@@ -146,6 +148,11 @@ public final class RouteMemory {
         // put back on if the player then flies to somewhere along it
         LongArrayList cutCells;
         int cutAt;
+        // pendingCut is from coming down by the trail after a fall (not a teleport), the cell that was, and the ticks on
+        // the ground since
+        boolean pendingByFall;
+        long pendingCell;
+        int pendingGrounded;
 
         // grounded: standing on something; floating: in water or on a ladder (swimming up a hanging water block, climbing):
         // both are cells of the way
@@ -178,6 +185,7 @@ public final class RouteMemory {
                         // (not cut yet: some servers put you back and then send you flying back up to where you got to,
                         // see the first cell stood on after)
                         pendingCut = at;
+                        pendingByFall = false;
                     } else {
                         pendingCut = -1;
                         newTrail();
@@ -190,6 +198,9 @@ public final class RouteMemory {
             lastZ = z;
             lastGrounded = grounded || floating;
             cellTicks++;
+            if (grounded || floating) {
+                pendingGrounded++;
+            }
             boolean flew = false, fell = false;
             boolean flown = false;
             if (!grounded && !floating) {
@@ -246,7 +257,19 @@ public final class RouteMemory {
                                 break;
                             }
                         }
-                        current.cells.size((on >= 0 ? on : pendingCut) + 1);
+                        // down onto slime the way has been over before, off the end of the way so far, and up off it
+                        // higher than the first time: a course that comes back round to the same slime from higher up
+                        // for the bigger bounce (Endurance 2). what's between is the way, not a miss: it stays, and the
+                        // slime is on it twice
+                        boolean again = pendingByFall && on < 0 && flew && !flewFlying && pendingGrounded <= BOUNCE_TICKS + 1
+                                && pendingCut + 1 < current.cells.size() && fy > net.minecraft.core.BlockPos.getY(current.cells.getLong(pendingCut + 1));
+                        if (again) {
+                            if (current.cells.indexOf(pendingCell) < 0 && current.cells.size() < MAX_CELLS) {
+                                current.cells.add(pendingCell);
+                            }
+                        } else {
+                            current.cells.size((on >= 0 ? on : pendingCut) + 1);
+                        }
                         pendingCut = -1;
                         dirty = true;
                     }
@@ -259,6 +282,9 @@ public final class RouteMemory {
                             if (near(current.cells.getLong(i), fx, fy, fz, 1)) {
                                 if (i < current.cells.size() - 2) {
                                     pendingCut = i;
+                                    pendingByFall = true;
+                                    pendingCell = cell;
+                                    pendingGrounded = 0;
                                     return;
                                 }
                                 back = true;

@@ -246,7 +246,7 @@ public final class TungstenJumps {
                     }
                 }
             }
-            double max = slime != null ? BOUNCE_LEAP_MAX : TRAIL_LEAP_MAX;
+            double max = slime == null ? TRAIL_LEAP_MAX : slime.length < 4 ? BOUNCE_LEAP_MAX : BOUNCE_TWICE_MAX;
             if (LEAP_DEBUG) {
                 System.out.println("[trail leap]   " + k + ": " + tx + " " + ty + " " + tz + " own " + own + " d2 " + (dx * dx + dz * dz) + " up " + (ty - y)
                         + " destOk " + destOk(context, tx, ty, tz) + " offFloor " + offTrailFloor(context, tx, ty, tz));
@@ -315,7 +315,8 @@ public final class TungstenJumps {
         }
         int dx = dest.x - src.x, dz = dest.z - src.z;
         double[] slime = BOUNCED.get(src.x + " " + src.y + " " + src.z + " " + dest.x + " " + dest.y + " " + dest.z);
-        if (dx * dx + dz * dz <= TRAIL_LEAP_MIN * TRAIL_LEAP_MIN || dx * dx + dz * dz > (slime != null ? BOUNCE_LEAP_MAX * BOUNCE_LEAP_MAX : TRAIL_LEAP_MAX * TRAIL_LEAP_MAX)) {
+        double max = slime == null ? TRAIL_LEAP_MAX : slime.length < 4 ? BOUNCE_LEAP_MAX : BOUNCE_TWICE_MAX;
+        if (dx * dx + dz * dz <= TRAIL_LEAP_MIN * TRAIL_LEAP_MIN || dx * dx + dz * dz > max * max) {
             return null;
         }
         // (one by way of slime is its own search, with the slime it was by way of: asked as a plain leap it's ten seconds of
@@ -334,6 +335,8 @@ public final class TungstenJumps {
     static final double TRAIL_LEAP_MIN = 4.5, TRAIL_LEAP_MAX = 14, WANTED_BEYOND = 6.3;
     // by way of slime a long way under, further (Endurance 2: eleven down onto it and fourteen across, cell to cell)
     static final double BOUNCE_LEAP_MAX = 16.5;
+    // and off two of them one after the other, further again (Endurance 2: ten down, slime, slime, twenty across)
+    static final double BOUNCE_TWICE_MAX = 22;
     // (two up: a hop off a block on the way, onto a stair's low step and up it, Chess (harder) after stop 2)
     static final int TRAIL_LEAP_UP = 2;
     static final boolean LEAP_DEBUG = System.getenv("SOPRANO_LEAP_DEBUG") != null;

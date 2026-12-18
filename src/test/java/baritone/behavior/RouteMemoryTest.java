@@ -147,6 +147,50 @@ public class RouteMemoryTest {
     }
 
     @Test
+    public void aLoopFlownBackOntoIsStillTheWay() throws Exception {
+        // round a loop and up it, a jump down the wrong side onto a block already on the way, and a fly back to where that
+        // was (Endurance 2's recording): the loop is the way, not a walk back
+        Path dir = Files.createTempDirectory("routes");
+        Object level = new Object();
+        for (int i = 0; i < 70; i++) {
+            stand(level, dir, 0, 64, 0);
+        }
+        for (int x = 1; x <= 10; x++) {
+            stand(level, dir, x, 64, 0);
+        }
+        for (int z = 1; z <= 4; z++) {
+            stand(level, dir, 10, 64, z);
+        }
+        stand(level, dir, 9, 65, 4);
+        stand(level, dir, 8, 66, 4);
+        stand(level, dir, 7, 66, 4);
+        stand(level, dir, 6, 66, 3);
+        // the jump down the wrong side, onto the block at 5 64 0
+        double[] fall = {66.4, 66.6, 66.5, 66.2, 65.7, 65.0, 64.2};
+        for (int i = 0; i < fall.length; i++) {
+            RouteMemory.tick(level, dir, 6.4 - 0.12 * i, fall[i], 2.6 - 0.3 * i, new BetterBlockPos(5, (int) fall[i], 1), false);
+        }
+        for (int i = 0; i < 5; i++) {
+            stand(level, dir, 5, 64, 0);
+        }
+        // and flown back up to the loop
+        for (int i = 1; i <= 8; i++) {
+            double y = Math.min(66.5, 64 + 0.5 * i);
+            RouteMemory.tick(level, dir, 5.5 + 0.25 * i, y, 0.5 + 0.5 * i, new BetterBlockPos(5, (int) y, 1), false);
+        }
+        stand(level, dir, 7, 66, 4);
+        for (int z = 5; z <= 8; z++) {
+            stand(level, dir, 7, 66, z);
+        }
+        RouteMemory.Guide g = RouteMemory.guide(new BetterBlockPos(0, 64, 0), new BetterBlockPos(7, 66, 8));
+        assertNotNull(g);
+        assertTrue(g.reachesGoal());
+        assertTrue(g.along(10, 64, 2) > g.along(5, 64, 0)); // round the loop
+        assertTrue(g.along(7, 66, 6) > g.along(10, 64, 2));
+        assertEquals(-1, g.along(6, 66, 3)); // (not the end of it the jump down went from)
+    }
+
+    @Test
     public void restartingTheLevelKeepsTheWay() throws Exception {
         Path dir = Files.createTempDirectory("routes");
         Object level = new Object();
