@@ -225,16 +225,10 @@ public final class TungstenJumps {
                     }
                 }
             }
+            if (!own && bouncy(context.get(tx, ty - 1, tz))) {
+                continue; // (the next block of the slime it bounced off)
+            }
             int dx = tx - x, dz = tz - z;
-            if (LEAP_DEBUG) {
-                System.out.println("[trail leap]   " + k + ": " + tx + " " + ty + " " + tz + " own " + own + " d2 " + (dx * dx + dz * dz) + " up " + (ty - y)
-                        + " destOk " + destOk(context, tx, ty, tz) + " offFloor " + offTrailFloor(context, tx, ty, tz));
-            }
-            if (dx * dx + dz * dz <= TRAIL_LEAP_MIN * TRAIL_LEAP_MIN || dx * dx + dz * dz > TRAIL_LEAP_MAX * TRAIL_LEAP_MAX
-                    || ty - y > TRAIL_LEAP_UP || y - ty > context.maxFallHeightNoWater || !destOk(context, tx, ty, tz) || !own && offTrailFloor(context, tx, ty, tz)) {
-                continue; // (near enough for the jumps A* asks about anyway, or more than a leap)
-            }
-            BetterBlockPos to = new BetterBlockPos(tx, ty, tz);
             // the way went down onto slime between here and there: a bounce, however far under and however far off the
             // straight line the slime is (the recorded player's, not the rule's guess at one)
             double[] slime = null;
@@ -247,6 +241,16 @@ public final class TungstenJumps {
                     }
                 }
             }
+            double max = slime != null ? BOUNCE_LEAP_MAX : TRAIL_LEAP_MAX;
+            if (LEAP_DEBUG) {
+                System.out.println("[trail leap]   " + k + ": " + tx + " " + ty + " " + tz + " own " + own + " d2 " + (dx * dx + dz * dz) + " up " + (ty - y)
+                        + " destOk " + destOk(context, tx, ty, tz) + " offFloor " + offTrailFloor(context, tx, ty, tz));
+            }
+            if (dx * dx + dz * dz <= TRAIL_LEAP_MIN * TRAIL_LEAP_MIN || dx * dx + dz * dz > max * max
+                    || ty - y > TRAIL_LEAP_UP || y - ty > context.maxFallHeightNoWater || !destOk(context, tx, ty, tz) || !own && offTrailFloor(context, tx, ty, tz)) {
+                continue; // (near enough for the jumps A* asks about anyway, or more than a leap)
+            }
+            BetterBlockPos to = new BetterBlockPos(tx, ty, tz);
             Jump j = slime != null ? null : context.tungsten().leap(context, src, to);
             if (slime != null) {
                 if (plainCandidate(context, x, y, z, tx - x, ty - y, tz - z, false)) {
@@ -254,6 +258,12 @@ public final class TungstenJumps {
                 }
                 if (j == null) {
                     j = context.tungsten().bounce(context, src, to, slime);
+                    if (j != null) {
+                        if (BOUNCED.size() > 256) {
+                            BOUNCED.clear();
+                        }
+                        BOUNCED.put(src.x + " " + src.y + " " + src.z + " " + to.x + " " + to.y + " " + to.z, slime);
+                    }
                 }
             }
             if (j == null && slime == null && dx * dx + dz * dz > WANTED_BEYOND * WANTED_BEYOND && plainCandidate(context, x, y, z, tx - x, ty - y, tz - z, false)) {
@@ -280,15 +290,26 @@ public final class TungstenJumps {
             return null;
         }
         int dx = dest.x - src.x, dz = dest.z - src.z;
-        if (dx * dx + dz * dz <= TRAIL_LEAP_MIN * TRAIL_LEAP_MIN || dx * dx + dz * dz > TRAIL_LEAP_MAX * TRAIL_LEAP_MAX) {
+        double[] slime = BOUNCED.get(src.x + " " + src.y + " " + src.z + " " + dest.x + " " + dest.y + " " + dest.z);
+        if (dx * dx + dz * dz <= TRAIL_LEAP_MIN * TRAIL_LEAP_MIN || dx * dx + dz * dz > (slime != null ? BOUNCE_LEAP_MAX * BOUNCE_LEAP_MAX : TRAIL_LEAP_MAX * TRAIL_LEAP_MAX)) {
             return null;
+        }
+        // (one by way of slime is its own search, with the slime it was by way of: asked as a plain leap it's ten seconds of
+        // the background finding nothing, and the bot standing at the top of Desert 2's with the plan in its hand)
+        if (slime != null) {
+            return context.tungsten().bounce(context, src, dest, slime);
         }
         return context.tungsten().leap(context, src, dest);
     }
 
+    // the leaps along the way that went by way of slime, and the slime (trailLeap found them: leapBetween has no way to look)
+    private static final java.util.Map<String, double[]> BOUNCED = new java.util.concurrent.ConcurrentHashMap<>();
+
     // how many cells on along the way a leap may go, and how far (across) it has to be to be one
     static final int TRAIL_LEAP = 6;
     static final double TRAIL_LEAP_MIN = 4.5, TRAIL_LEAP_MAX = 14, WANTED_BEYOND = 6.3;
+    // by way of slime a long way under, further (Endurance 2: eleven down onto it and fourteen across, cell to cell)
+    static final double BOUNCE_LEAP_MAX = 16.5;
     // (two up: a hop off a block on the way, onto a stair's low step and up it, Chess (harder) after stop 2)
     static final int TRAIL_LEAP_UP = 2;
     static final boolean LEAP_DEBUG = System.getenv("SOPRANO_LEAP_DEBUG") != null;
@@ -1041,10 +1062,12 @@ public final class TungstenJumps {
         // out of the top of a water block a jump goes up to two (its surface is near the top of the cell, and the jump out
         // is a whole jump)
         boolean fromWater = waterCell(context, x, y, z), intoWater = waterCell(context, x + dx, y + dy, z + dz);
-        boolean waterUp = fromWater && dy <= 2;
         // into a column of water, it's enough for the top of us to get into its bottom block: that's how high the jump
         // really has to go (from beside a column two high, it's a jump on the level)
         int climb = intoWater ? Math.min(dy, waterBottom(context, x + dx, y + dy, z + dz) - 1 - y) : dy;
+        // (and out of one water block up into a column, it's the column's bottom block that's up to two up, wherever its top
+        // is: Aqua 3, a block and the one it ran down into, three up and next door)
+        boolean waterUp = fromWater && (intoWater ? climb + 1 : dy) <= 2;
         if (Math.max(Math.abs(dx), Math.abs(dz)) < 2) {
             // next door is the grid moves' business, but for a step up onto (or off) something they won't stand on
             if ((fromWater || intoWater) && (dx != 0 || dz != 0) && dy >= -2 && (dy <= MAX_UP || waterUp) && context.isLoaded(x + dx, z + dz)) {
@@ -1111,10 +1134,18 @@ public final class TungstenJumps {
     }
 
     // the lowest block of the column of water whose top is tx ty tz
+    // (on down through a gap of one block of air in it: we're taller than that, the top of us is in the water over the gap
+    // before the feet are out of the water under it, and it's one swim up. Aqua 3's column with every other block missing)
     static int waterBottom(CalculationContext context, int tx, int ty, int tz) {
         int by = ty;
-        while (by > ty - 8 && water(context.get(tx, by - 1, tz))) {
-            by--;
+        while (by > ty - 8) {
+            if (water(context.get(tx, by - 1, tz))) {
+                by--;
+            } else if (water(context.get(tx, by - 2, tz)) && MovementHelper.fullyPassable(context, tx, by - 1, tz)) {
+                by -= 2;
+            } else {
+                break;
+            }
         }
         return by;
     }
@@ -1369,7 +1400,7 @@ public final class TungstenJumps {
             return grabLanding(context.get(dest.x, dest.y, dest.z), dest.x, dest.y, dest.z);
         }
         if (waterCell(context, dest.x, dest.y, dest.z)) {
-            return Landing.swim(dest.x, dest.y, dest.z, water(context.get(dest.x, dest.y - 1, dest.z)));
+            return Landing.swim(dest.x, dest.y, dest.z, waterBottom(context, dest.x, dest.y, dest.z) < dest.y);
         }
         BlockState floor = context.get(dest.x, dest.y - 1, dest.z);
         Landing land = MovementHelper.isHalfFloor(floor) ? Landing.slab(dest.x, dest.y, dest.z)

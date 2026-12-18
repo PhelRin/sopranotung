@@ -175,6 +175,43 @@ public class CubeDebug {
             }
             return;
         }
+        if (System.getenv("CUBE_WATER") != null) {
+            // CUBE_WATER="x y z  tx ty tz": out of the water block x y z to the landing tx ty tz, the way the planner tries it
+            // (treading, and the rule from each moment of the bob), with what the rule says of each
+            String[] q = System.getenv("CUBE_WATER").trim().split("\\s+");
+            baritone.api.BaritoneAPI.getSettings().considerPotionEffects.value = false;
+            baritone.api.BaritoneAPI.getSettings().maxFallHeightNoWater.value = 20;
+            VineLogPathTest.Ctx ctx = new VineLogPathTest.Ctx(w);
+            SafeCollision sw = new SafeCollision(w);
+            BetterBlockPos a = new BetterBlockPos(Integer.parseInt(q[0]), Integer.parseInt(q[1]), Integer.parseInt(q[2]));
+            Landing l = TungstenJumps.landing(ctx, new BetterBlockPos(Integer.parseInt(q[3]), Integer.parseInt(q[4]), Integer.parseInt(q[5])));
+            System.out.println("CUBE water: " + l);
+            for (int spot = 0; spot < 2; spot++) {
+                double[] at = JumpPolicy.treadSpot(spot, a.x + 0.5, a.z + 0.5, l);
+                PlayerSim ws = new PlayerSim(PlayerSim.Params.vanilla(), sw);
+                ws.x = at[0];
+                ws.y = a.y + 0.2;
+                ws.z = at[1];
+                for (int t = 0; t < JumpPolicy.TREAD_SETTLE + JumpPolicy.TREAD_SWING; t++) {
+                    if (t >= JumpPolicy.TREAD_SETTLE) {
+                        JumpPolicy.Rollout r = JumpPolicy.rollout(ws.copy(), l, JumpPolicy.Variant.EDGE);
+                        SimState e = r.states().get(r.states().size() - 1);
+                        System.out.printf("CUBE   spot %d t%d from y %.3f vy %.3f: %s in %d ticks, ends %.3f %.3f %.3f %s%n", spot, t, ws.y, ws.vy,
+                                r.ok() ? "ok" : r.why(), r.states().size() - 1, e.x, e.y, e.z, e.inWater ? "in water" : "");
+                        if (System.getenv("CUBE_WATER_PATH") != null && t == Integer.parseInt(System.getenv("CUBE_WATER_PATH")) && spot == 0) {
+                            for (int i = 0; i < r.states().size(); i += 2) {
+                                SimState st = r.states().get(i);
+                                System.out.printf("CUBE     %d %.3f %.3f %.3f v %.3f %.3f %.3f %s%n", i, st.x, st.y, st.z, st.vx, st.vy, st.vz, st.inWater ? "W" : "-");
+                            }
+                        }
+                    }
+                    if (!Keys.step(ws, JumpPolicy.tread(ws, at[0], at[1], l))) {
+                        break;
+                    }
+                }
+            }
+            return;
+        }
         if (System.getenv("CUBE_BOUNCE") != null) {
             // CUBE_BOUNCE="x y z  cx cy cz  sx sz": standing at x y z (feet), by way of the slime at sx sz, to the cell cx cy cz
             String[] q = System.getenv("CUBE_BOUNCE").trim().split("\\s+");

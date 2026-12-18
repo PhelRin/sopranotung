@@ -889,9 +889,11 @@ def chunk_ranges(lo, hi, step):
         a += step
 
 
-def still(box, fluids):
+def still(box, fluids, keep=()):
     """fills that take out the water or lava that has run from the sources (CubeCraft has fluids turned off: a lone water
-    block or a lava fall stays put there). strict, so the sources aren't told and don't run again"""
+    block or a lava fall stays put there). strict, so the sources aren't told and don't run again. keep: the blocks of
+    running water the level itself has (x, y, z, state), put back after: one under a source that was running when they
+    turned the fluids off is a column two high to swim up, not a block hanging on its own (Aqua 3's water part)"""
     x0, y0, z0, x1, y1, z1 = box
     lines = []
     for fluid in fluids:
@@ -900,6 +902,8 @@ def still(box, fluids):
                 for d, e in chunk_ranges(z0, z1, 16):
                     for ya, yb in chunk_ranges(y0, y1, 120):
                         lines.append(f"fill {a} {ya} {d} {b} {yb} {e} air replace minecraft:{fluid}[level={lvl}] strict")
+    for x, y, z, st in keep:
+        lines.append(f"setblock {x} {y} {z} {st} strict")
     return lines
 
 
@@ -1200,7 +1204,8 @@ def level_functions(fn, levels, tellraw):
         f_ = lv.checkpoints[-1]
         last = f_["id"]
         lfl = fluids_in(lv.blocks)
-        fn[f"still/{lv.name}"] = still(lv_bbox(lv), lfl)
+        fn[f"still/{lv.name}"] = still(lv_bbox(lv), lfl, sorted((p[0], p[1], p[2], st) for p, st in lv.blocks.items()
+                                                          if st.startswith(("water", "lava")) and "level=0" not in st))
         fn[f"level/{lv.name}"] = ([f"function {PACK}:still/{lv.name}", f"schedule function {PACK}:still/{lv.name} 200t"] if lfl else []) + [
             f"function {PACK}:leave",
             "tag @s add pl_lvrun",
