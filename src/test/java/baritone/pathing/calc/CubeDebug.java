@@ -104,6 +104,156 @@ public class CubeDebug {
             }
             return;
         }
+        if (System.getenv("CUBE_SHUFFLE") != null) {
+            // a shuffle between two footholds: CUBE_SHUFFLE="x y z  cx cy cz  ax az  budget" (standing exactly at x y z, to
+            // rest in the cell cx cy cz, aimed at ax az of it)
+            baritone.api.BaritoneAPI.getSettings().considerPotionEffects.value = false;
+            String[] q = System.getenv("CUBE_SHUFFLE").trim().split("\\s+");
+            PlayerSim sim = new PlayerSim(PlayerSim.Params.vanilla(), new SafeCollision(w));
+            sim.x = Double.parseDouble(q[0]);
+            sim.y = Double.parseDouble(q[1]);
+            sim.z = Double.parseDouble(q[2]);
+            sim.vy = -0.0784;
+            sim.onGround = true;
+            Landing l = new Landing(Integer.parseInt(q[3]), Integer.parseInt(q[4]), Integer.parseInt(q[5])).aimed(Double.parseDouble(q[6]), Double.parseDouble(q[7]));
+            long t0 = System.currentTimeMillis();
+            // (SOPRANO_SHUFFLE_SPRINT: with sprinting, and only the block it starts on and the landing to stand on)
+            boolean sprint = System.getenv("SOPRANO_SHUFFLE_SPRINT") != null;
+            double sx = Math.floor(sim.x) + 0.5, sy = sim.y, sz = Math.floor(sim.z) + 0.5;
+            if (System.getenv("SOPRANO_SHUFFLE_FROM") != null) {
+                String[] f = System.getenv("SOPRANO_SHUFFLE_FROM").trim().split("\\s+");
+                sx = Integer.parseInt(f[0]) + 0.5;
+                sz = Integer.parseInt(f[1]) + 0.5;
+            }
+            double fsx = sx, fsz = sz;
+            TungstenSearch.Plan plan = !sprint ? Shuffle.search(sim, l, Long.parseLong(q[8])) : Shuffle.search(sim, new Shuffle.Goal() {
+                @Override
+                public double floor() {
+                    return l.floor();
+                }
+
+                @Override
+                public boolean holds(double x, double y, double z) {
+                    return l.holds(x, y, z);
+                }
+
+                @Override
+                public boolean stand(double x, double y, double z) {
+                    return Math.abs(y - sy) < 1.0E-6 && Math.abs(x - fsx) < 0.8 && Math.abs(z - fsz) < 0.8;
+                }
+            }, l.centerX(), l.centerZ(), Long.parseLong(q[8]), true);
+            if (System.getenv("CUBE_EDGE_NEO") != null) {
+                // (CUBE_EDGE_NEO: the jump round the end of a wall instead, from the same spot to the same landing)
+                t0 = System.currentTimeMillis();
+                plan = baritone.pathing.tungsten.EdgeNeo.search(sim, new Shuffle.Goal() {
+                    @Override
+                    public double floor() {
+                        return l.floor();
+                    }
+
+                    @Override
+                    public boolean holds(double x, double y, double z) {
+                        return Math.abs(x - l.centerX()) < 0.79 && Math.abs(z - l.centerZ()) < 0.79;
+                    }
+
+                    @Override
+                    public boolean stand(double x, double y, double z) {
+                        return Math.abs(y - sy) < 1.0E-6 && Math.abs(x - fsx) < 0.8 && Math.abs(z - fsz) < 0.8;
+                    }
+                }, l.centerX(), l.centerZ());
+            }
+            System.out.println("CUBE shuffle " + (plan == null ? "none" : plan.ticks() + " ticks, " + plan.nodes() + " looked at, " + plan.simTicks() + " sim ticks")
+                    + " in " + (System.currentTimeMillis() - t0) + " ms");
+            if (plan != null) {
+                int stride = System.getenv("CUBE_EDGE_NEO") != null ? 1 : 2;
+                for (int i = 0; i + stride <= plan.ticks(); i += stride) {
+                    SimState st = plan.states().get(i + stride);
+                    PlayerSim.Controls c = plan.keys().get(i);
+                    System.out.printf("CUBE t%d %.3f %.3f %.3f %s%s%s | f%d j%d yaw %.0f%n", i + 1, st.x, st.y, st.z, st.onGround ? "g" : "a", st.climbing ? " climb" : "",
+                            st.horizontalCollision ? " H" : "", c.forward(), c.jump() ? 1 : 0, c.moveYaw());
+                }
+            }
+            return;
+        }
+        if (System.getenv("CUBE_WATER") != null) {
+            // CUBE_WATER="x y z  tx ty tz": out of the water block x y z to the landing tx ty tz, the way the planner tries it
+            // (treading, and the rule from each moment of the bob), with what the rule says of each
+            String[] q = System.getenv("CUBE_WATER").trim().split("\\s+");
+            baritone.api.BaritoneAPI.getSettings().considerPotionEffects.value = false;
+            baritone.api.BaritoneAPI.getSettings().maxFallHeightNoWater.value = 20;
+            VineLogPathTest.Ctx ctx = new VineLogPathTest.Ctx(w);
+            SafeCollision sw = new SafeCollision(w);
+            BetterBlockPos a = new BetterBlockPos(Integer.parseInt(q[0]), Integer.parseInt(q[1]), Integer.parseInt(q[2]));
+            Landing l = TungstenJumps.landing(ctx, new BetterBlockPos(Integer.parseInt(q[3]), Integer.parseInt(q[4]), Integer.parseInt(q[5])));
+            System.out.println("CUBE water: " + l);
+            for (int spot = 0; spot < 2; spot++) {
+                double[] at = JumpPolicy.treadSpot(spot, a.x + 0.5, a.z + 0.5, l);
+                PlayerSim ws = new PlayerSim(PlayerSim.Params.vanilla(), sw);
+                ws.x = at[0];
+                ws.y = a.y + 0.2;
+                ws.z = at[1];
+                for (int t = 0; t < JumpPolicy.TREAD_SETTLE + JumpPolicy.TREAD_SWING; t++) {
+                    if (t >= JumpPolicy.TREAD_SETTLE) {
+                        JumpPolicy.Rollout r = JumpPolicy.rollout(ws.copy(), l, JumpPolicy.Variant.EDGE);
+                        SimState e = r.states().get(r.states().size() - 1);
+                        System.out.printf("CUBE   spot %d t%d from y %.3f vy %.3f: %s in %d ticks, ends %.3f %.3f %.3f %s%n", spot, t, ws.y, ws.vy,
+                                r.ok() ? "ok" : r.why(), r.states().size() - 1, e.x, e.y, e.z, e.inWater ? "in water" : "");
+                        if (System.getenv("CUBE_WATER_PATH") != null && t == Integer.parseInt(System.getenv("CUBE_WATER_PATH")) && spot == 0) {
+                            for (int i = 0; i < r.states().size(); i += 2) {
+                                SimState st = r.states().get(i);
+                                System.out.printf("CUBE     %d %.3f %.3f %.3f v %.3f %.3f %.3f %s%n", i, st.x, st.y, st.z, st.vx, st.vy, st.vz, st.inWater ? "W" : "-");
+                            }
+                        }
+                    }
+                    if (!Keys.step(ws, JumpPolicy.tread(ws, at[0], at[1], l))) {
+                        break;
+                    }
+                }
+            }
+            return;
+        }
+        if (System.getenv("CUBE_BOUNCE") != null) {
+            // CUBE_BOUNCE="x y z  cx cy cz  sx sz": standing at x y z (feet), by way of the slime at sx sz, to the cell cx cy cz
+            String[] q = System.getenv("CUBE_BOUNCE").trim().split("\\s+");
+            baritone.api.BaritoneAPI.getSettings().considerPotionEffects.value = false;
+            PlayerSim sim = new PlayerSim(PlayerSim.Params.vanilla(), new SafeCollision(w));
+            sim.x = Double.parseDouble(q[0]);
+            sim.y = Double.parseDouble(q[1]);
+            sim.z = Double.parseDouble(q[2]);
+            sim.vy = -0.0784;
+            sim.onGround = true;
+            int cx = Integer.parseInt(q[3]), cy = Integer.parseInt(q[4]), cz = Integer.parseInt(q[5]);
+            double sy = sim.y, bx = Math.floor(sim.x) + 0.5, bz = Math.floor(sim.z) + 0.5;
+            double floorY = System.getenv("CUBE_BOUNCE_FLOOR") != null ? Double.parseDouble(System.getenv("CUBE_BOUNCE_FLOOR")) : cy;
+            Shuffle.Goal goal = new Shuffle.Goal() {
+                @Override
+                public double floor() {
+                    return floorY;
+                }
+
+                @Override
+                public boolean holds(double x, double y, double z) {
+                    return Math.abs(x - (cx + 0.5)) < 0.79 && Math.abs(z - (cz + 0.5)) < 0.79;
+                }
+
+                @Override
+                public boolean stand(double x, double y, double z) {
+                    return Math.abs(y - sy) < 1.0E-6 && Math.abs(x - bx) < 2.6 && Math.abs(z - bz) < 2.6;
+                }
+            };
+            long t0 = System.currentTimeMillis();
+            // (two more numbers: the slime the second bounce is off)
+            TungstenSearch.Plan plan = baritone.pathing.tungsten.BounceLeap.search(sim, goal, Double.parseDouble(q[6]), Double.parseDouble(q[7]), cx + 0.5, cz + 0.5,
+                    q.length >= 10 ? new double[]{Double.parseDouble(q[8]), Double.parseDouble(q[9])} : null);
+            System.out.println("CUBE bounce: " + (plan == null ? "none" : plan.ticks() + " ticks") + " in " + (System.currentTimeMillis() - t0) + " ms");
+            if (plan != null) {
+                for (int i = 0; i + 4 <= plan.ticks(); i += 4) {
+                    SimState st = plan.states().get(i + 4);
+                    System.out.printf("CUBE   t%d %.3f %.3f %.3f %s%n", i + 4, st.x, st.y, st.z, st.onGround ? "ground" : "air");
+                }
+            }
+            return;
+        }
         if (System.getenv("CUBE_LEG") != null) {
             // one leg of a way through cells the grid has no node for, searched key by key from standing exactly here:
             // CUBE_LEG="x y z  cx cy cz  ax az  stand|grab  budget [margin]" (the cell to end up at rest in, and where in it)
@@ -193,8 +343,10 @@ public class CubeDebug {
                     long t0 = System.currentTimeMillis();
                     double[] via = System.getenv("CUBE_VIA") == null ? null
                             : java.util.Arrays.stream(System.getenv("CUBE_VIA").trim().split("\\s+")).mapToDouble(Double::parseDouble).toArray();
-                    baritone.pathing.tungsten.TungstenSearch.Plan plan = baritone.pathing.tungsten.NeoSearches.solve(sw, a, st[2], l,
-                            baritone.pathing.tungsten.NeoSearches.region(a, l), via);
+                    // (CUBE_BY_SLIME: via is slime, one or two of them, the way a leap along the remembered way asks)
+                    baritone.pathing.tungsten.TungstenSearch.Plan plan = System.getenv("CUBE_BY_SLIME") != null
+                            ? baritone.pathing.tungsten.NeoSearches.solveBounce(sw, a, st[2], l, baritone.pathing.tungsten.NeoSearches.region(a, l), via)
+                            : baritone.pathing.tungsten.NeoSearches.solve(sw, a, st[2], l, baritone.pathing.tungsten.NeoSearches.region(a, l), via);
                     System.out.println(head + " full search " + (plan == null ? "none" : plan.ticks() + " ticks") + " in " + (System.currentTimeMillis() - t0) + " ms");
                 }
                 if (q.length >= 8) {
@@ -367,7 +519,16 @@ public class CubeDebug {
             System.out.println("CUBE warm-up ledges in " + (System.currentTimeMillis() - tr) + " ms");
         }
         long t1 = System.currentTimeMillis();
-        TungstenSearch.Plan ledges = Ledges.plan(world, src, floorY, land);
+        baritone.pathing.sim.CollisionProvider forLedges = world;
+        if (System.getenv("CUBE_BAD") != null) {
+            // (CUBE_BAD=glass: blocks with that in their name put you back, the way the game tells a chain of ledges)
+            String bad = System.getenv("CUBE_BAD");
+            int r = (int) Ledges.REACH + 3;
+            SnapshotCollision snap = new SnapshotCollision(world, src.x - r, src.y - 6, src.z - r, src.x + r, src.y + 5, src.z + r);
+            snap.markBad((x, y, z) -> BuiltInRegistries.BLOCK.getKey(w.get0(x, y, z).getBlock()).getPath().contains(bad));
+            forLedges = snap;
+        }
+        TungstenSearch.Plan ledges = Ledges.plan(forLedges, src, floorY, land);
         System.out.println("CUBE ledges " + (ledges == null ? "none" : ledges.ticks() + " ticks") + " in " + (System.currentTimeMillis() - t1) + " ms");
         if (plan == null) {
             plan = ledges;

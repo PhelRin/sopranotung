@@ -889,9 +889,11 @@ def chunk_ranges(lo, hi, step):
         a += step
 
 
-def still(box, fluids):
+def still(box, fluids, keep=()):
     """fills that take out the water or lava that has run from the sources (CubeCraft has fluids turned off: a lone water
-    block or a lava fall stays put there). strict, so the sources aren't told and don't run again"""
+    block or a lava fall stays put there). strict, so the sources aren't told and don't run again. keep: the blocks of
+    running water the level itself has (x, y, z, state), put back after: one under a source that was running when they
+    turned the fluids off is a column two high to swim up, not a block hanging on its own (Aqua 3's water part)"""
     x0, y0, z0, x1, y1, z1 = box
     lines = []
     for fluid in fluids:
@@ -900,6 +902,8 @@ def still(box, fluids):
                 for d, e in chunk_ranges(z0, z1, 16):
                     for ya, yb in chunk_ranges(y0, y1, 120):
                         lines.append(f"fill {a} {ya} {d} {b} {yb} {e} air replace minecraft:{fluid}[level={lvl}] strict")
+    for x, y, z, st in keep:
+        lines.append(f"setblock {x} {y} {z} {st} strict")
     return lines
 
 
@@ -917,6 +921,9 @@ def datapack(c, outdir, levels=()):
     fn["load"] = [
         # like CubeCraft: no fall damage (a fall in the Lab or a level only puts you back, it never kills you)
         "gamerule fall_damage false",
+        # (no fire: a level with lava under wool and leaves burns down otherwise, a block here and a block there, and the
+        # jump that's gone is "no path" with nothing to show why. Endurance 2 lost one of a row of single blocks that way)
+        "gamerule fire_spread_radius_around_player 0",
         "scoreboard objectives add pl_cp dummy",
         "scoreboard objectives add pl_t dummy",
         "scoreboard objectives add pl_split dummy",
@@ -1161,7 +1168,10 @@ def level_functions(fn, levels, tellraw):
         for a, b in chunk_ranges(x0, x1, 16):
             for d, e in chunk_ranges(z0, z1, 16):
                 for ya, yb in chunk_ranges(y0, y1, 120):
-                    lines.append(f"fill {a} {ya} {d} {b} {yb} {e} air")
+                    # (strict: no block updates. cleared the ordinary way, the sand and concrete powder of what was built
+                    # there before is told its neighbour has gone, and falls: onto the level as it's built again, where
+                    # it stays, a block that isn't in the recording on top of one that is)
+                    lines.append(f"fill {a} {ya} {d} {b} {yb} {e} air strict")
         for (xa, y, z, xb, st) in sorted(runs(lv.blocks), key=lambda r: (r[1], r[2], r[0])):
             # strict: no block updates, so a ladder or a head with nothing to hang on (CubeCraft's are like that) stays put
             lines.append(f"setblock {xa} {y} {z} {st} strict" if xa == xb else f"fill {xa} {y} {z} {xb} {y} {z} {st} strict")
@@ -1200,7 +1210,8 @@ def level_functions(fn, levels, tellraw):
         f_ = lv.checkpoints[-1]
         last = f_["id"]
         lfl = fluids_in(lv.blocks)
-        fn[f"still/{lv.name}"] = still(lv_bbox(lv), lfl)
+        fn[f"still/{lv.name}"] = still(lv_bbox(lv), lfl, sorted((p[0], p[1], p[2], st) for p, st in lv.blocks.items()
+                                                          if st.startswith(("water", "lava")) and "level=0" not in st))
         fn[f"level/{lv.name}"] = ([f"function {PACK}:still/{lv.name}", f"schedule function {PACK}:still/{lv.name} 200t"] if lfl else []) + [
             f"function {PACK}:leave",
             "tag @s add pl_lvrun",
@@ -1278,18 +1289,27 @@ def cp_xz(lv, cp):
     def solid(st):
         return st and not st.split("[")[0] in ("water", "lava", "air") and "pressure_plate" not in st and "torch" not in st
     below = lv.blocks.get((x, y - 1, z), "")
+    side = {"south": (0, -1), "north": (0, 1), "east": (-1, 0), "west": (1, 0)}
     if below.split("[")[0] == "ladder" and not solid(lv.blocks.get((x, y, z), "")):
         # the top of a ladder: it's only a sixteenth or three thick, along the side it hangs on (opposite the way it faces).
         # in the middle of the cell you'd be off it, and slide down it and out of the bottom
-        side = {"south": (0, -1), "north": (0, 1), "east": (-1, 0), "west": (1, 0)}
         for f, (dx, dz) in side.items():
             if f"facing={f}" in below:
                 return x + 0.5 + dx * 0.18, z + 0.5 + dz * 0.18
     if solid(below) or solid(lv.blocks.get((x, y, z), "")):
         return x + 0.5, z + 0.5
     for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
-        if solid(lv.blocks.get((x + dx, y - 1, z + dz), "")):
-            return x + 0.5 + dx * 0.32, z + 0.5 + dz * 0.32
+        near = lv.blocks.get((x + dx, y - 1, z + dz), "")
+        if solid(near):
+            px, pz = x + 0.5 + dx * 0.32, z + 0.5 + dz * 0.32
+            if near.split("[")[0] == "ladder":
+                # the top of a ladder next door: over its edge, and along it only the plate's side of the cell holds you
+                # (Dam's stop 7, on a ladder with a fence post over it: in the middle you were beside the plate, in the
+                # air, and every fall after it started with another one)
+                for f, (sx, sz) in side.items():
+                    if f"facing={f}" in near:
+                        px, pz = px + (sx * 0.18 if dx == 0 else 0), pz + (sz * 0.18 if dz == 0 else 0)
+            return px, pz
     return x + 0.5, z + 0.5
 
 

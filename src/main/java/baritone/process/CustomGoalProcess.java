@@ -17,6 +17,7 @@
 
 package baritone.process;
 
+import baritone.pathing.tungsten.NeoSearches;
 import baritone.behavior.FallFloor;
 import baritone.behavior.RouteMemory;
 import baritone.pathing.movement.movements.PendingTables;
@@ -212,7 +213,7 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
                     this.state = State.WAITING_FOR_TABLES;
                     return new PathingCommand(this.goal, PathingCommandType.REQUEST_PAUSE);
                 }
-                if (calcFailed && groundRetries < Baritone.settings().noPathRetries.value) {
+                if (calcFailed && (groundRetries < Baritone.settings().noPathRetries.value || stillWorking())) {
                     // nothing from here, this time: stood still a moment, ask again (Settings.noPathRetries)
                     groundRetries++;
                     RouteMemory.failedFrom(ctx.playerFeet());
@@ -247,6 +248,7 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
                     return new PathingCommand(this.goal, PathingCommandType.CANCEL_AND_SET_GOAL);
                 }
                 if (baritone.getPathingBehavior().getCurrent() != null) {
+                    workingSince = 0;
                     airRetries = 0; // (a plan came through: the retries start over)
                     groundRetries = 0;
                     waterRetries = 0;
@@ -312,6 +314,33 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
     private double bestH = Double.MAX_VALUE;
     private net.minecraft.world.phys.Vec3 stillAt = net.minecraft.world.phys.Vec3.ZERO;
 
+    // jumps from round where we stand are still being worked out in the background, and haven't been for longer than this:
+    // not out of looks yet, whatever the count says. (ten looks are twenty seconds, a ledge chain can take longer than that
+    // on its own, and with the step off next the bot walked off the top of Dam's ladder twice while the chain on from it
+    // was a few seconds from done. what a player saw was a bot that wouldn't try the jump and jumped off instead)
+    private static final long STILL_WORKING_MS = 150_000, STEP_OFF_AFTER_MS = 60_000, FOUND_GRACE_MS = 6_000;
+    private long workingSince;
+    private net.minecraft.world.phys.Vec3 workingAt = net.minecraft.world.phys.Vec3.ZERO;
+
+    private boolean stillWorking() {
+        if (ctx.player() == null || ctx.world() == null) {
+            return false;
+        }
+        long now = ctx.world().getGameTime() * 50;
+        if (workingSince == 0 || ctx.player().position().distanceToSqr(workingAt) > 9) {
+            workingSince = now;
+            workingAt = ctx.player().position();
+        }
+        var f = ctx.playerFeet();
+        long waited = now - workingSince;
+        // (a minute at the spot whatever's queued: the jump on from the top of Dam's ladder took the searches 36 seconds to
+        // get round to, the looks were used up in five by the path planned ahead failing, and nothing was waiting within
+        // eight blocks at that moment)
+        // (and after any search near came back with a plan: the next look is the first that can use it)
+        return waited < STEP_OFF_AFTER_MS || waited < STILL_WORKING_MS && NeoSearches.pendingNear(f.x, f.y, f.z, 8.0)
+                || NeoSearches.foundNear(f.x, f.y, f.z, 8.0, FOUND_GRACE_MS);
+    }
+
     private boolean noProgress() {
         net.minecraft.client.player.LocalPlayer p = ctx.player();
         if (p == null || this.goal == null) {
@@ -374,6 +403,7 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
 
     @Override
     public void onLostControl() {
+        workingSince = 0;
         this.stillSince = 0;
         this.bestH = Double.MAX_VALUE;
         this.tableRetries = 0;
