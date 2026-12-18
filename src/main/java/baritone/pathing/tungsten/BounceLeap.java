@@ -231,7 +231,11 @@ public final class BounceLeap {
                             }
                         }
                         if (ok && sim.onGround) {
-                            landed = !sim.bounced && Math.abs(sim.y - floor) < 1.0E-6 && goal.holds(sim.x, sim.y, sim.z);
+                            // (down with the edge of the feet on the edge of the block counts: it's the block, and the
+                            // speed it came in with or a step at the middle takes the rest of us onto it, see settle)
+                            double ex = tx - sim.x, ez = tz - sim.z, el = Math.max(1.0E-6, Math.hypot(ex, ez));
+                            landed = !sim.bounced && Math.abs(sim.y - floor) < 1.0E-6
+                                    && (goal.holds(sim.x, sim.y, sim.z) || goal.holds(sim.x + ex / el * EDGE, sim.y, sim.z + ez / el * EDGE));
                             ok = landed;
                         } else if (ok && sim.vy < 0 && sim.y < floor - 1.0E-6) {
                             ok = false;
@@ -240,7 +244,7 @@ public final class BounceLeap {
                     if (!landed) {
                         continue;
                     }
-                    List<PlayerSim.Controls> stop = EdgeNeo.settle(sim, probe, goal, tx, tz);
+                    List<PlayerSim.Controls> stop = settle(sim, probe, goal, tx, tz);
                     if (stop == null) {
                         continue;
                     }
@@ -260,6 +264,46 @@ public final class BounceLeap {
         }
         return null;
     }
+
+    // down on the landing (or on the edge of it, the middle of us not over it yet) with the flight's speed: the keys that
+    // bring it to a stop on it, let go or a few ticks of walking at the middle of it first. by EDGE_TICKS it has to be on it
+    // properly, and stay. null if it goes off; sim is left stopped
+    private static List<PlayerSim.Controls> settle(PlayerSim sim, PlayerSim probe, Shuffle.Goal goal, double tx, double tz) {
+        SimState down = SimState.of(sim);
+        PlayerSim.Controls none = new PlayerSim.Controls(0, 0, false, false, 0F);
+        for (int walk = 0; walk <= LAND_WALK; walk++) {
+            down.write(probe);
+            List<PlayerSim.Controls> keys = new ArrayList<>();
+            boolean ok = true;
+            for (int t = 0; t < walk && ok; t++) {
+                PlayerSim.Controls c = new PlayerSim.Controls(1, 0, false, false, EdgeNeo.yawTo(probe.x, probe.z, tx, tz));
+                ok = on(probe, c, goal, keys.size());
+                keys.add(c);
+            }
+            for (int t = 0; t < STOP_TICKS && ok && (probe.vx * probe.vx + probe.vz * probe.vz > STILL * STILL || !goal.holds(probe.x, probe.y, probe.z)); t++) {
+                ok = on(probe, none, goal, keys.size());
+                keys.add(none);
+            }
+            for (int t = 0; t < 4 && ok; t++) {
+                ok = on(probe, none, goal, EDGE_TICKS);
+                keys.add(none);
+            }
+            if (ok && probe.vx * probe.vx + probe.vz * probe.vz <= STILL * STILL) {
+                SimState.of(probe).write(sim);
+                return keys;
+            }
+        }
+        return null;
+    }
+
+    private static boolean on(PlayerSim sim, PlayerSim.Controls c, Shuffle.Goal goal, int tick) {
+        return Keys.step(sim, c) && sim.onGround && Math.abs(sim.y - goal.floor()) < 1.0E-6 && (tick < EDGE_TICKS || goal.holds(sim.x, sim.y, sim.z));
+    }
+
+    // how far outside the landing the middle of us may come down (the feet are 0.3 either side of it), for how many ticks
+    // after that it may still be outside it, and how many ticks of walking at the middle of the landing are tried
+    static final double EDGE = 0.25;
+    static final int EDGE_TICKS = 5, LAND_WALK = 6;
 
     private static long cell(double x, double z, double vx, double vz, double vy) {
         long h = Math.round(x / CELL) * 0x9E3779B97F4A7C15L ^ Math.round(z / CELL) * 0xC2B2AE3D27D4EB4FL;
