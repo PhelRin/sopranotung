@@ -636,7 +636,7 @@ public final class TungstenJumps {
             if (land.grab() || land.water()) {
                 return null;
             }
-            TungstenSearch.Plan plan = NeoSearches.lookup(world, src, at[2], land, via, NeoSearches.BOUNCE, true);
+            TungstenSearch.Plan plan = NeoSearches.lookup(world, src, at[2], land, via, NeoSearches.BOUNCE_LEAP, true);
             if (plan == null || plan == NeoSearches.WAIT || plan.ticks() == 0) {
                 return null;
             }

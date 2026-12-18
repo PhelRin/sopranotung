@@ -62,6 +62,11 @@ public final class NeoSearches {
     static final int NEO = 0, COMBO = 1, LEDGES = 2, LEAP = 3, BOUNCE = 4;
     // (a leap's full search, after its hop chains came to nothing: see work)
     static final int LEAP_FULL = 5;
+    // a leap along the remembered way by way of the slime it came down on (one, or two one after the other): BounceLeap,
+    // once and whole (half a second to a few, and a quick look's budget cuts it off before it has got anywhere). a kind of
+    // its own: asked as BOUNCE it shared its answer with whatever A* had asked about the same two blocks by way of the
+    // slime it guessed at, and the first of the two to be asked was the only one worked out
+    static final int BOUNCE_LEAP = 6;
 
     static final boolean LOG = System.getenv("SOPRANO_NEO_LOG") != null;
     static final boolean FLY_DEBUG = System.getenv("SOPRANO_FLY_DEBUG") != null;
@@ -253,7 +258,7 @@ public final class NeoSearches {
         }
         if (RESULTS.putIfAbsent(key, PENDING) == null) {
             PendingTables.missed(key, () -> RESULTS.get(key) != PENDING);
-            if (snap == null || kind == BOUNCE) {
+            if (snap == null || kind == BOUNCE || kind == BOUNCE_LEAP) {
                 snap = snapshot(world, src, land, region, kind);
             }
             if (bad != null) {
@@ -285,7 +290,7 @@ public final class NeoSearches {
 
     private static SnapshotCollision snapshot(CollisionProvider world, BetterBlockPos src, Landing land, TungstenSearch.Region region, int kind) {
         int minY = Math.min(src.y, land.y()) - 5, maxY = Math.max(src.y, land.y()) + 4;
-        if (kind == BOUNCE) {
+        if (kind == BOUNCE || kind == BOUNCE_LEAP) {
             // (the slime can be a long way under both ends, and the bounce goes over the takeoff's height on the way)
             minY = Math.min(minY, src.y - TungstenJumps.BOUNCE_DEPTH - 2);
             maxY += 2;
@@ -491,7 +496,7 @@ public final class NeoSearches {
                 plan = job.kind() == COMBO ? solveCombo(job.world(), job.src(), job.floorY(), job.land(), job.region())
                         : job.kind() == LEAP_FULL ? solveLeapFull(job.world(), job.src(), job.floorY(), job.land(), job.region())
                         : job.kind() == LEDGES ? Ledges.plan(job.world(), job.src(), job.floorY(), job.land())
-                        : job.kind() == BOUNCE ? solveBounce(job.world(), job.src(), job.floorY(), job.land(), job.region(), job.via())
+                        : job.kind() == BOUNCE || job.kind() == BOUNCE_LEAP ? solveBounce(job.world(), job.src(), job.floorY(), job.land(), job.region(), job.via())
                         : solve(job.world(), job.src(), job.floorY(), job.land(), job.region(), job.via());
             } catch (Throwable t) {
                 // a search that fell over is a search that found nothing
