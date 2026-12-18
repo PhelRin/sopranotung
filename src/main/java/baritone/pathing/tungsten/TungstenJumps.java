@@ -197,6 +197,7 @@ public final class TungstenJumps {
             System.out.println("[trail leap] from " + x + " " + y + " " + z + " (" + a + " of " + g.length() + ")");
         }
         BetterBlockPos src = new BetterBlockPos(x, y, z);
+        boolean stuck = stuckAt(x, y, z);
         for (int k = Math.min(g.length(), a + TRAIL_LEAP); k >= a + 2; k--) {
             long c = g.cell(k);
             if (c == Long.MIN_VALUE) {
@@ -251,11 +252,29 @@ public final class TungstenJumps {
                 System.out.println("[trail leap]   " + k + ": " + tx + " " + ty + " " + tz + " own " + own + " d2 " + (dx * dx + dz * dz) + " up " + (ty - y)
                         + " destOk " + destOk(context, tx, ty, tz) + " offFloor " + offTrailFloor(context, tx, ty, tz));
             }
-            if (dx * dx + dz * dz <= TRAIL_LEAP_MIN * TRAIL_LEAP_MIN || dx * dx + dz * dz > max * max
+            boolean near = dx * dx + dz * dz <= TRAIL_LEAP_MIN * TRAIL_LEAP_MIN;
+            if (!near && dx * dx + dz * dz > max * max
                     || ty - y > TRAIL_LEAP_UP || y - ty > context.maxFallHeightNoWater || !destOk(context, tx, ty, tz) || !own && offTrailFloor(context, tx, ty, tz)) {
-                continue; // (near enough for the jumps A* asks about anyway, or more than a leap)
+                continue; // (more than a leap)
             }
             BetterBlockPos to = new BetterBlockPos(tx, ty, tz);
+            if (near) {
+                // near enough for the jumps A* asks about anyway. but not the ones the jump net is sure won't work, and
+                // it's sure of a few that do (Desert 2: two over and one down off a slab, round a fence hung at head
+                // height). where a search has just come up empty (the same sign the ledge chains go by), the way's own
+                // next jump is asked whatever the net makes of it. only there: asked everywhere it's a hundred more
+                // searches in the queue (see below)
+                if (stuck && Math.max(Math.abs(dx), Math.abs(dz)) >= 2 && plainCandidate(context, x, y, z, dx, ty - y, dz, false)) {
+                    Jump j = context.tungsten().jump(context, src, to, false, true);
+                    if (NeoSearches.LOG) {
+                        System.out.println("[trail leap]   stuck here, the way's next jump to " + tx + " " + ty + " " + tz + ": " + (j == null ? "none (yet)" : "there is one"));
+                    }
+                    if (j != null) {
+                        return j;
+                    }
+                }
+                continue;
+            }
             Jump j = slime != null ? null : context.tungsten().leap(context, src, to);
             if (slime != null) {
                 if (plainCandidate(context, x, y, z, tx - x, ty - y, tz - z, false)) {
@@ -1008,6 +1027,17 @@ public final class TungstenJumps {
     // a search round here has come up empty lately
     public static boolean stuckAround(int x, int y, int z) {
         return ledgesWanted(x, y, z);
+    }
+
+    // a search came up empty from right here, not long ago (wantLedges)
+    static boolean stuckAt(int x, int y, int z) {
+        long now = System.currentTimeMillis();
+        for (LedgeSpot s : LEDGE_SPOTS) {
+            if (now < s.until() && Math.abs(x - s.x()) <= 1 && Math.abs(z - s.z()) <= 1 && Math.abs(y - s.y()) <= 1) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean ledgesWanted(int x, int y, int z) {
