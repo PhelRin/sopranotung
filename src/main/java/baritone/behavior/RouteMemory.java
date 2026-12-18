@@ -116,6 +116,8 @@ public final class RouteMemory {
     static final double FLY_DVY = 0.04;
     static final int FLY_TICKS = 3;
     static final double FLY_ACROSS = 4.0;
+    // a loop that went is put back (Layer.uncut) only this many cells after it went: round the block it came back onto
+    static final int UNCUT_SINCE = 4;
     // the player, laying down trails as they go
     private static Layer live = new Layer();
 
@@ -140,6 +142,10 @@ public final class RouteMemory {
         int flatTicks;
         double standX, standZ, takeoffX, takeoffZ;
         double lastVy = Double.NaN;
+        // what the last walk back onto the trail took off the end of it (a loop, see below), and where it was taken off:
+        // put back on if the player then flies to somewhere along it
+        LongArrayList cutCells;
+        int cutAt;
 
         // grounded: standing on something; floating: in water or on a ladder (swimming up a hanging water block, climbing):
         // both are cells of the way
@@ -263,6 +269,9 @@ public final class RouteMemory {
                         for (int i = current.cells.size() - 1; flying && !back && i >= 0; i--) {
                             back = near(current.cells.getLong(i), fx, fy, fz, 2);
                         }
+                        if (flying && !back && uncut(fx, fy, fz)) {
+                            back = true;
+                        }
                         if (flying && !back && !current.cells.isEmpty()) {
                             // flown on somewhere new (across a gap, or up off the floor under a course and onto a part of it
                             // not on the way yet): the way so far stops where we took off, and a new one starts here
@@ -271,7 +280,19 @@ public final class RouteMemory {
                     }
                     int seen = current.cells.indexOf(cell);
                     if (seen >= 0) {
-                        current.cells.size(seen + 1); // back where we were: the loop since then goes
+                        // back where we were: the loop since then goes. kept by: a course that winds round and comes back
+                        // past a block it has been on is one jump away from being a loop (Endurance 2: all the way round
+                        // and up, a jump down the wrong side onto the checkpoint, and a fly back to where that was)
+                        LongArrayList cut = new LongArrayList(current.cells.subList(seen + 1, current.cells.size()));
+                        if (cutCells != null && cutAt > seen && cutAt <= current.cells.size()) {
+                            cut.size(cutAt - seen - 1);
+                            cut.addAll(cutCells);
+                        }
+                        if (!cut.isEmpty()) {
+                            cutCells = cut;
+                            cutAt = seen + 1;
+                        }
+                        current.cells.size(seen + 1);
                     } else if (current.cells.size() < MAX_CELLS) {
                         current.cells.add(cell);
                         dirty = true;
@@ -280,7 +301,25 @@ public final class RouteMemory {
             }
         }
 
+        // flown to (by) a cell of the loop that went: that much of the loop is the way after all, and it's back
+        boolean uncut(int fx, int fy, int fz) {
+            if (cutCells == null || current == null || current.cells.size() < cutAt || current.cells.size() > cutAt + UNCUT_SINCE) {
+                return false;
+            }
+            for (int j = cutCells.size() - 1; j >= 0; j--) {
+                if (near(cutCells.getLong(j), fx, fy, fz, 1)) {
+                    current.cells.size(cutAt);
+                    current.cells.addAll(cutCells.subList(0, j + 1));
+                    cutCells = null;
+                    dirty = true;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         void newTrail() {
+            cutCells = null;
             if (current != null && current.cells.size() < MIN_CELLS) {
                 TRAILS.remove(current);
             }

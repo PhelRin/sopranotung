@@ -184,6 +184,10 @@ public final class TungstenJumps {
             return null;
         }
         int a = g.alongNear(x, y, z);
+        if (a < 0 && !MovementHelper.fullyPassable(context, x, y - 1, z)) {
+            // (standing on a slab: the way's cell is the slab's own, half a block up it. Desert 2, off one down onto slime)
+            a = g.alongNear(x, y - 1, z);
+        }
         if (a < 0) {
             return null;
         }
