@@ -921,6 +921,9 @@ def datapack(c, outdir, levels=()):
     fn["load"] = [
         # like CubeCraft: no fall damage (a fall in the Lab or a level only puts you back, it never kills you)
         "gamerule fall_damage false",
+        # (no fire: a level with lava under wool and leaves burns down otherwise, a block here and a block there, and the
+        # jump that's gone is "no path" with nothing to show why. Endurance 2 lost one of a row of single blocks that way)
+        "gamerule fire_spread_radius_around_player 0",
         "scoreboard objectives add pl_cp dummy",
         "scoreboard objectives add pl_t dummy",
         "scoreboard objectives add pl_split dummy",
@@ -1165,7 +1168,10 @@ def level_functions(fn, levels, tellraw):
         for a, b in chunk_ranges(x0, x1, 16):
             for d, e in chunk_ranges(z0, z1, 16):
                 for ya, yb in chunk_ranges(y0, y1, 120):
-                    lines.append(f"fill {a} {ya} {d} {b} {yb} {e} air")
+                    # (strict: no block updates. cleared the ordinary way, the sand and concrete powder of what was built
+                    # there before is told its neighbour has gone, and falls: onto the level as it's built again, where
+                    # it stays, a block that isn't in the recording on top of one that is)
+                    lines.append(f"fill {a} {ya} {d} {b} {yb} {e} air strict")
         for (xa, y, z, xb, st) in sorted(runs(lv.blocks), key=lambda r: (r[1], r[2], r[0])):
             # strict: no block updates, so a ladder or a head with nothing to hang on (CubeCraft's are like that) stays put
             lines.append(f"setblock {xa} {y} {z} {st} strict" if xa == xb else f"fill {xa} {y} {z} {xb} {y} {z} {st} strict")
