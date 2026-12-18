@@ -1,10 +1,38 @@
-# Parkour Lab v8 (bot v22)
+# Parkour Lab v8 (bot v23)
 
 A test course for Soprano's parkour: 26 sections, each aimed at one kind of jump, ending in a finale that strings a bit of every section together. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
 
 The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs east (+x) for about 890 blocks. Gold pads are checkpoints. Fall below y 140, or into lava, and you're put back on your last one.
 
-## What's new in bot v22 (same course, v8)
+## What's new in bot v23 (same course, v8, and six more levels)
+
+Six more recordings (17 December: Desert 2, Endurance 2, Snow, the water part of Aqua 3, Wheat, River) are levels in the Lab now, fifteen in all. v22 finished two of the six (River, Snow). What stopped it on the other four, and what v23 does about it:
+
+- **A long way down onto slime and up onto the next block** (Wheat: 9 down and 11 across; Endurance 2: 15 down and 13 across, and 11 down and 14 across; Desert 2: 4 down onto slime two blocks beside the straight line, off a slab). Further down and further across than any jump A* asks about, and the world a search was handed stopped five blocks under the lower end. New `BounceLeap`, a search with a handful of numbers: where on the block to start the run, which way, which tick to jump (or none: off the edge at a run), forward held to the bounce; then from each different bounce a yaw, and how long to go on holding forward. Half a second each. It is asked for wherever the remembered way came down on slime between two of its cells (`trailLeap`), the slime the recorded player's own, under the cell or under the cell next door (caught with the edge of the feet). The rule's own bounce candidates go out to 14 across and 16 down as well, which is enough for Wheat's without the search.
+- **Two bounces in a row** (Desert 2: off the top of a ladder, slime, slime, onto the top of the next ladder; Endurance 2: ten down, slime, slime, twenty blocks across). The same search with a stage in the middle: from each first bounce a yaw at the second slime.
+- **The landing may be the edge of the block.** Endurance 2's eleven-down bounce comes down with the feet on the edge of a single block and the middle of the player half a block outside it. Counted as a miss before; now a few ticks of the speed it came in with, or a step at the middle of the block, take the rest of the player onto it.
+- **The executor threw the plan away.** A movement is asked again what it costs before it is played, and a leap was asked as a plain leap: ten seconds of search, nothing, and the bot standing at the top of Desert 2's first slime with the plan in its hand. The leaps by way of slime are remembered with their slime, and are a search kind of their own (`BOUNCE_LEAP`): asked as `BOUNCE` they shared their answer with whatever A* had asked about the same two blocks by way of the slime it guessed at, and only the first of the two was ever worked out.
+- **The water part of Aqua 3**: single blocks of water hanging in the air, swum through one to the next. Three things were missing. Out of one block *up* into a column whose bottom block is two up (the jump only looked two up for the column's *top*). *Down* into the side of a column further off than a hop out of the top of a water block goes: the rule now lets go and sinks to the bottom of its own water first, then swims up and out of the side of it, the way the recorded player did (a block or two less of a fall, so the column catches the top of the player higher up and slower); caught with the feet under the column it holds space and swims up into it. And a column with every other block missing is one column: the player is taller than the gap, so space held in one block swims on up into the next.
+- **A loop in a recording.** Endurance 2 goes all the way round and up, and then back over the same slime from higher for the bigger bounce; and the recorded player once jumped down the wrong side onto a checkpoint block and flew back to where that was. Both were learned as "walked back, what's between goes", which left a way with a hole in it (the bot was asked to bounce to somewhere the first bounce doesn't reach). A loop that is flown back onto is put back, and down onto slime the way has been over before and up off it higher than the first time keeps what's between.
+- **"Basic" jumps the bot wouldn't take.** Desert 2: two over and one down off a slab, round a fence hung at head height. The jump net (the one that learned which jumps aren't worth simulating) is sure it won't work, so the sim was never asked, and the full search is only run for a jump the trail made cell to cell, which off the edge of one slab and onto the edge of another it isn't (the cells are the ones next door, one lower). Where searches from the very block the bot stands on have been coming up empty for four seconds, the way's own next jump is now asked whatever the net makes of it, and worked out in full. Only there: v22 tried asking early everywhere and it cost a fall on the Lab.
+- **A slab as the takeoff** for a leap along the way (the way's cell is the slab's own, half a block up it).
+
+**Three things wrong with the Lab itself**, found on the way, which is why a rebuilt level is worth more than the numbers of the first evening:
+
+- *Fire.* The world's fire spread was on. A level with lava under wool and leaves burns down a block at a time: Endurance 2 lost one of a row of single blocks, and the bot stood in front of the gap for two minutes with "no path" three runs running. `load` now sets `fire_spread_radius_around_player 0`. **If your world has the levels built already, Hell has lava too: build the levels again** (`/function parkourlab:build_levels`).
+- *Sand falls.* Building a level again cleared the old one with block updates, so its sand and concrete powder fell, and landed on the level as it was rebuilt. Wheat got a block of yellow concrete powder on top of one of its jumps. The clear is `strict` now (no updates).
+- *Water that was running when the server froze it.* Aqua 3 has one block of falling water under a source: a column two high to swim up. The clean-up that takes out water that has run took that one too. A level's own running water is put back after.
+
+For the six new levels **standing on a kind of whole block the recorded way never stood on is a fall** in the Lab (the real server does that for most of what is under a course, and a fallen bot wandering about on the floor tells nothing). The nine older levels are as they were.
+
+**How v23 did, in game** (test client, the settings of a real install, a fresh copy of the routes every restart; the levels rebuilt with the three fixes above):
+
+RESULTS_TABLE
+
+**What's left.**
+LEFT_LIST
+
+## What was new in bot v22 (same course, v8)
 
 **All nine recorded levels, start to finish, no falls**, Dam included for the first time (it stopped at checkpoint 6 of 10 before). Chess (harder) is done three goes running in one game, 72 to 74 s, no falls and no stepping off.
 

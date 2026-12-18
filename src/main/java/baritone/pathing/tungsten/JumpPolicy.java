@@ -141,6 +141,8 @@ public final class JumpPolicy {
         // down into the side of a column of water under ours: sinking to sinkTo first, and sunk when that's done (swimTick)
         boolean sinking, sunk;
         double sinkTo;
+        // the hop out of the top gets there (tried, see swimTick), or this is that try
+        boolean noSink;
         // space has been pressed on the run (a hop counts): off the ground after that is the jump
         boolean jumped;
 
@@ -171,6 +173,7 @@ public final class JumpPolicy {
             m.sinking = sinking;
             m.sunk = sunk;
             m.sinkTo = sinkTo;
+            m.noSink = noSink;
             m.jumped = jumped;
             return m;
         }
@@ -270,15 +273,16 @@ public final class JumpPolicy {
         }
         memo.peakY = now.y;
         float toward = Keys.yaw(land.centerX() - now.x, land.centerZ() - now.z);
-        if (land.water() && (memo.sinking || waterUnder(sim, now, land) <= Landing.feetY(now.y) - WATER_DROP)) {
-            // down into the side of a column of water whose top is two or more under the block we're in (Aqua 3): there's no
-            // jumping out of the top of this one and coming down that far over in it. the way a player does it: let go and
-            // sink to the bottom of our own water first, then forward and space, up and out of the side of it. out from
-            // down there it's a block or two less of a fall, so less of a drop to stop when the column catches the top of
-            // us, and caught higher up it
-            // (sprint doesn't take in the water, but the tick we're out of the side of it it does, and it's the speed across
-            // in the air that gets us over to the column before we're past the bottom of it)
-            if (!memo.sinking) {
+        if (land.water() && !memo.noSink && !memo.sinking && waterUnder(sim, now, land) <= Landing.feetY(now.y) - WATER_DROP) {
+            // (only where the hop out of the top doesn't get there: played out first, once. old Desert's three across and two
+            // down into a single block of water is a hop that works, and sinking out of the side for it instead took
+            // twice as long, so A* went the other way round, by a four block fall into that block that goes straight
+            // through it)
+            Memo hop = new Memo();
+            hop.noSink = true;
+            if (rollout(sim.copy(), land, Variant.EDGE, hop).ok()) {
+                memo.noSink = true;
+            } else {
                 memo.sinking = true;
                 int cx = (int) Math.floor(memo.columnX), cz = (int) Math.floor(memo.columnZ), by = Landing.feetY(now.y);
                 while (by > Landing.feetY(now.y) - 3 && sim.world().water(cx, by - 1, cz) >= 0) {
@@ -286,6 +290,15 @@ public final class JumpPolicy {
                 }
                 memo.sinkTo = by + SINK_OVER;
             }
+        }
+        if (land.water() && memo.sinking) {
+            // down into the side of a column of water whose top is two or more under the block we're in (Aqua 3): there's no
+            // jumping out of the top of this one and coming down that far over in it. the way a player does it: let go and
+            // sink to the bottom of our own water first, then forward and space, up and out of the side of it. out from
+            // down there it's a block or two less of a fall, so less of a drop to stop when the column catches the top of
+            // us, and caught higher up it
+            // (sprint doesn't take in the water, but the tick we're out of the side of it it does, and it's the speed across
+            // in the air that gets us over to the column before we're past the bottom of it)
             if (!memo.sunk && now.y > memo.sinkTo) {
                 double gx = memo.columnX - now.x - 2 * now.vx, gz = memo.columnZ - now.z - 2 * now.vz;
                 boolean over = gx * gx + gz * gz > 0.05 * 0.05;
