@@ -175,6 +175,46 @@ public class CubeDebug {
             }
             return;
         }
+        if (System.getenv("CUBE_BOUNCE") != null) {
+            // CUBE_BOUNCE="x y z  cx cy cz  sx sz": standing at x y z (feet), by way of the slime at sx sz, to the cell cx cy cz
+            String[] q = System.getenv("CUBE_BOUNCE").trim().split("\\s+");
+            baritone.api.BaritoneAPI.getSettings().considerPotionEffects.value = false;
+            PlayerSim sim = new PlayerSim(PlayerSim.Params.vanilla(), new SafeCollision(w));
+            sim.x = Double.parseDouble(q[0]);
+            sim.y = Double.parseDouble(q[1]);
+            sim.z = Double.parseDouble(q[2]);
+            sim.vy = -0.0784;
+            sim.onGround = true;
+            int cx = Integer.parseInt(q[3]), cy = Integer.parseInt(q[4]), cz = Integer.parseInt(q[5]);
+            double sy = sim.y, bx = Math.floor(sim.x) + 0.5, bz = Math.floor(sim.z) + 0.5;
+            double floorY = System.getenv("CUBE_BOUNCE_FLOOR") != null ? Double.parseDouble(System.getenv("CUBE_BOUNCE_FLOOR")) : cy;
+            Shuffle.Goal goal = new Shuffle.Goal() {
+                @Override
+                public double floor() {
+                    return floorY;
+                }
+
+                @Override
+                public boolean holds(double x, double y, double z) {
+                    return Math.abs(x - (cx + 0.5)) < 0.79 && Math.abs(z - (cz + 0.5)) < 0.79;
+                }
+
+                @Override
+                public boolean stand(double x, double y, double z) {
+                    return Math.abs(y - sy) < 1.0E-6 && Math.abs(x - bx) < 2.6 && Math.abs(z - bz) < 2.6;
+                }
+            };
+            long t0 = System.currentTimeMillis();
+            TungstenSearch.Plan plan = baritone.pathing.tungsten.BounceLeap.search(sim, goal, Double.parseDouble(q[6]), Double.parseDouble(q[7]), cx + 0.5, cz + 0.5);
+            System.out.println("CUBE bounce: " + (plan == null ? "none" : plan.ticks() + " ticks") + " in " + (System.currentTimeMillis() - t0) + " ms");
+            if (plan != null) {
+                for (int i = 0; i + 4 <= plan.ticks(); i += 4) {
+                    SimState st = plan.states().get(i + 4);
+                    System.out.printf("CUBE   t%d %.3f %.3f %.3f %s%n", i + 4, st.x, st.y, st.z, st.onGround ? "ground" : "air");
+                }
+            }
+            return;
+        }
         if (System.getenv("CUBE_LEG") != null) {
             // one leg of a way through cells the grid has no node for, searched key by key from standing exactly here:
             // CUBE_LEG="x y z  cx cy cz  ax az  stand|grab  budget [margin]" (the cell to end up at rest in, and where in it)

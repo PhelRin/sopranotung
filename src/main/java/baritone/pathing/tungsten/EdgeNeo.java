@@ -212,13 +212,13 @@ public final class EdgeNeo {
     static final boolean LOG = System.getenv("SOPRANO_SHUFFLE_LOG") != null;
 
     // one tick of keys that stays on the foothold: on the ground, at its height, where it may be stood on
-    private static boolean on(PlayerSim sim, PlayerSim.Controls c, Shuffle.Goal goal, double y0) {
+    static boolean on(PlayerSim sim, PlayerSim.Controls c, Shuffle.Goal goal, double y0) {
         return Keys.step(sim, c) && sim.onGround && Math.abs(sim.y - y0) < 1.0E-6 && goal.stand(sim.x, sim.y, sim.z);
     }
 
     // down on the landing with the flight's speed: the keys that bring it to a stop there (let go, or a few ticks of walking at
     // the middle of it first), null if it goes off. sim is left stopped
-    private static List<PlayerSim.Controls> settle(PlayerSim sim, PlayerSim probe, Shuffle.Goal goal, double tx, double tz) {
+    static List<PlayerSim.Controls> settle(PlayerSim sim, PlayerSim probe, Shuffle.Goal goal, double tx, double tz) {
         SimState down = SimState.of(sim);
         PlayerSim.Controls none = new PlayerSim.Controls(0, 0, false, false, 0F);
         for (int walk = 0; walk <= LAND_WALK; walk++) {
@@ -260,7 +260,7 @@ public final class EdgeNeo {
         return Math.round(x / CELL) * 0x9E3779B97F4A7C15L ^ Math.round(z / CELL);
     }
 
-    private static TungstenSearch.Plan plan(PlayerSim start, List<PlayerSim.Controls> keys, long looked, long simTicks) {
+    static TungstenSearch.Plan plan(PlayerSim start, List<PlayerSim.Controls> keys, long looked, long simTicks) {
         // played back tick by tick from the start: the states are what the pilot follows
         PlayerSim sim = start.copy();
         List<SimState> states = new ArrayList<>();

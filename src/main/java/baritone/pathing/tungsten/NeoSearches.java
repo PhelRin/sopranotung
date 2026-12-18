@@ -253,8 +253,8 @@ public final class NeoSearches {
         }
         if (RESULTS.putIfAbsent(key, PENDING) == null) {
             PendingTables.missed(key, () -> RESULTS.get(key) != PENDING);
-            if (snap == null) {
-                snap = snapshot(world, src, land, region);
+            if (snap == null || kind == BOUNCE) {
+                snap = snapshot(world, src, land, region, kind);
             }
             if (bad != null) {
                 snap.markBad(bad.floor());
@@ -280,7 +280,16 @@ public final class NeoSearches {
     }
 
     private static SnapshotCollision snapshot(CollisionProvider world, BetterBlockPos src, Landing land, TungstenSearch.Region region) {
+        return snapshot(world, src, land, region, NEO);
+    }
+
+    private static SnapshotCollision snapshot(CollisionProvider world, BetterBlockPos src, Landing land, TungstenSearch.Region region, int kind) {
         int minY = Math.min(src.y, land.y()) - 5, maxY = Math.max(src.y, land.y()) + 4;
+        if (kind == BOUNCE) {
+            // (the slime can be a long way under both ends, and the bounce goes over the takeoff's height on the way)
+            minY = Math.min(minY, src.y - TungstenJumps.BOUNCE_DEPTH - 2);
+            maxY += 2;
+        }
         return new SnapshotCollision(world, Mth.floor(region.minX()) - 2, minY, Mth.floor(region.minZ()) - 2,
                 Mth.floor(region.maxX()) + 2, maxY, Mth.floor(region.maxZ()) + 2);
     }
@@ -482,6 +491,7 @@ public final class NeoSearches {
                 plan = job.kind() == COMBO ? solveCombo(job.world(), job.src(), job.floorY(), job.land(), job.region())
                         : job.kind() == LEAP_FULL ? solveLeapFull(job.world(), job.src(), job.floorY(), job.land(), job.region())
                         : job.kind() == LEDGES ? Ledges.plan(job.world(), job.src(), job.floorY(), job.land())
+                        : job.kind() == BOUNCE ? solveBounce(job.world(), job.src(), job.floorY(), job.land(), job.region(), job.via())
                         : solve(job.world(), job.src(), job.floorY(), job.land(), job.region(), job.via());
             } catch (Throwable t) {
                 // a search that fell over is a search that found nothing
@@ -528,6 +538,59 @@ public final class NeoSearches {
     public static TungstenSearch.Plan solve(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Region region) {
         return solve(world, src, floorY, land, region, null);
     }
+
+    // a bounce further along than the full search has ever found one, or off slime this far down: BounceLeap's
+    static final double LEAP_BOUNCE_BEYOND = 9.5;
+    static final int LEAP_BOUNCE_DOWN = 4;
+
+    // by way of slime (via, the middle of the slime's top). near and shallow, the full search by way of it as before (Dam's);
+    // far, or a long way down, or when that has nothing with its whole budget: BounceLeap
+    static TungstenSearch.Plan solveBounce(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Region region,
+                                           double[] via) {
+        if (via == null) {
+            return solve(world, src, floorY, land, region, null);
+        }
+        double dx = land.centerX() - (src.x + 0.5), dz = land.centerZ() - (src.z + 0.5);
+        int down = 0;
+        while (down <= TungstenJumps.BOUNCE_DEPTH + 1 && world.bounce(Mth.floor(via[0]), Mth.floor(floorY) - 1 - down, Mth.floor(via[1])) <= 0) {
+            down++;
+        }
+        boolean far = dx * dx + dz * dz > LEAP_BOUNCE_BEYOND * LEAP_BOUNCE_BEYOND || down >= LEAP_BOUNCE_DOWN && down <= TungstenJumps.BOUNCE_DEPTH + 1;
+        TungstenSearch.Plan plan = far ? null : solve(world, src, floorY, land, region, via);
+        if (plan == null && (far || !QUICK.get())) {
+            PlayerSim sim = new PlayerSim(PlayerSim.Params.vanilla(), world);
+            sim.x = src.x + 0.5;
+            sim.y = floorY;
+            sim.z = src.z + 0.5;
+            sim.vy = -0.0784;
+            sim.onGround = true;
+            long t0 = System.currentTimeMillis();
+            plan = BounceLeap.search(sim, new Shuffle.Goal() {
+                @Override
+                public double floor() {
+                    return land.floor();
+                }
+
+                @Override
+                public boolean holds(double x, double y, double z) {
+                    return land.holds(x, y, z);
+                }
+
+                @Override
+                public boolean stand(double x, double y, double z) {
+                    return Math.abs(x - (src.x + 0.5)) < BOUNCE_RUN && Math.abs(z - (src.z + 0.5)) < BOUNCE_RUN;
+                }
+            }, via[0], via[1], land.centerX(), land.centerZ());
+            if (LOG) {
+                System.out.println("[neo search]   bounce leap, the slime " + down + " down: " + (plan == null ? "nothing" : plan.ticks() + " ticks")
+                        + " in " + (System.currentTimeMillis() - t0) + " ms");
+            }
+        }
+        return plan;
+    }
+
+    // how far from the middle of the takeoff block a bounce leap's run may start
+    static final double BOUNCE_RUN = 2.6;
 
     public static TungstenSearch.Plan solve(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Region region,
                                             double[] via) {

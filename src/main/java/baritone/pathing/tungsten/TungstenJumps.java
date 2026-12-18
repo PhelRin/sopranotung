@@ -78,9 +78,9 @@ public final class TungstenJumps {
     // with something bouncy (slime) under the way across, a jump comes down on it and goes up again: further than any
     // standing start, never higher than it started (a ladder is caught on the way up, that can be). how far the rule has
     // made one of those go, middle to middle
-    static final double BOUNCE_REACH = 9.5;
+    static final double BOUNCE_REACH = 14;
     // how far under the line to look for it
-    static final int BOUNCE_DEPTH = 10;
+    static final int BOUNCE_DEPTH = 16;
 
     // what a bucket offers: a landing and what getting there costs
     // plan is the full search's answer when the rule had none (a ladder neo), null otherwise
@@ -199,8 +199,8 @@ public final class TungstenJumps {
             int tx = net.minecraft.core.BlockPos.getX(c), ty = net.minecraft.core.BlockPos.getY(c), tz = net.minecraft.core.BlockPos.getZ(c);
             // (the trail's own cell is fine to land in whatever it's on, the way A* has it: the stair it came down on once,
             // with dozens of them round it, is still where it went)
-            if (flownThrough(context, g, k)) {
-                continue;
+            if (flownThrough(context, g, k) || bouncy(context.get(tx, ty - 1, tz))) {
+                continue; // (nor the slime it bounced off: that's on the way to the one after)
             }
             boolean own = destOk(context, tx, ty, tz);
             if (!own && destOk(context, tx, ty + 1, tz) && !MovementHelper.fullyPassable(context, tx, ty, tz)) {
@@ -231,8 +231,28 @@ public final class TungstenJumps {
                 continue; // (near enough for the jumps A* asks about anyway, or more than a leap)
             }
             BetterBlockPos to = new BetterBlockPos(tx, ty, tz);
-            Jump j = context.tungsten().leap(context, src, to);
-            if (j == null && dx * dx + dz * dz > WANTED_BEYOND * WANTED_BEYOND && plainCandidate(context, x, y, z, tx - x, ty - y, tz - z, false)) {
+            // the way went down onto slime between here and there: a bounce, however far under and however far off the
+            // straight line the slime is (the recorded player's, not the rule's guess at one)
+            double[] slime = null;
+            for (int i = a + 1; i < k && slime == null; i++) {
+                long sc = g.cell(i);
+                if (sc != Long.MIN_VALUE) {
+                    int bx = net.minecraft.core.BlockPos.getX(sc), by = net.minecraft.core.BlockPos.getY(sc), bz = net.minecraft.core.BlockPos.getZ(sc);
+                    if (bouncy(context.get(bx, by - 1, bz))) {
+                        slime = new double[]{bx + 0.5, bz + 0.5};
+                    }
+                }
+            }
+            Jump j = slime != null ? null : context.tungsten().leap(context, src, to);
+            if (slime != null) {
+                if (plainCandidate(context, x, y, z, tx - x, ty - y, tz - z, false)) {
+                    j = context.tungsten().jump(context, src, to, false, true);
+                }
+                if (j == null) {
+                    j = context.tungsten().bounce(context, src, to, slime);
+                }
+            }
+            if (j == null && slime == null && dx * dx + dz * dz > WANTED_BEYOND * WANTED_BEYOND && plainCandidate(context, x, y, z, tx - x, ty - y, tz - z, false)) {
                 // further than any jump from standing and still one A* asks about (by way of slime beside the line, off a
                 // run of ice): asked now. the furthest of a node's jumps is the last one the search's budget gets to, and
                 // whether the net lets it through is a throw of the dice (Dam, nine blocks off the top of the first
@@ -264,7 +284,7 @@ public final class TungstenJumps {
 
     // how many cells on along the way a leap may go, and how far (across) it has to be to be one
     static final int TRAIL_LEAP = 6;
-    static final double TRAIL_LEAP_MIN = 4.5, TRAIL_LEAP_MAX = 12, WANTED_BEYOND = 6.3;
+    static final double TRAIL_LEAP_MIN = 4.5, TRAIL_LEAP_MAX = 14, WANTED_BEYOND = 6.3;
     // (two up: a hop off a block on the way, onto a stair's low step and up it, Chess (harder) after stop 2)
     static final int TRAIL_LEAP_UP = 2;
     static final boolean LEAP_DEBUG = System.getenv("SOPRANO_LEAP_DEBUG") != null;
@@ -539,6 +559,31 @@ public final class TungstenJumps {
                 return null;
             }
             TungstenSearch.Plan plan = NeoSearches.lookup(world, src, at[2], land, null, NeoSearches.LEAP, true);
+            if (plan == null || plan == NeoSearches.WAIT || plan.ticks() == 0) {
+                return null;
+            }
+            double dx = dest.x - src.x, dz = dest.z - src.z;
+            double straight = Math.sqrt(dx * dx + dz * dz) * ActionCosts.SPRINT_ONE_BLOCK_COST;
+            double cost = context.biasJump(Math.max(plan.ticks(), straight) * LEAP_COST + context.jumpPenalty);
+            Jump j = new Jump(src, dest, cost, JumpPolicy.Variant.EDGE, List.copyOf(plan.states()), plan);
+            return touchesBadFloor(context, j) ? null : j;
+        }
+
+        // by way of slime at via (its top's middle), wherever that is between the two: worked out in the background
+        // (NeoSearches.solveBounce)
+        synchronized Jump bounce(CalculationContext context, BetterBlockPos src, BetterBlockPos dest, double[] via) {
+            if (world == null) {
+                world = new SafeCollision(context.bsi);
+            }
+            double[] at = standAt(world, src.x, src.y, src.z);
+            if (Double.isNaN(at[2]) || !rimNode(context, src.x, src.y, src.z) && !destOk(context, src.x, src.y, src.z)) {
+                return null;
+            }
+            Landing land = landing(context, dest);
+            if (land.grab() || land.water()) {
+                return null;
+            }
+            TungstenSearch.Plan plan = NeoSearches.lookup(world, src, at[2], land, via, NeoSearches.BOUNCE, true);
             if (plan == null || plan == NeoSearches.WAIT || plan.ticks() == 0) {
                 return null;
             }
