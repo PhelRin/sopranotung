@@ -60,6 +60,8 @@ public final class TungstenJumps {
     // little to spare
     static final double[] REACH = {4.9 /* -3 */, 3.5 /* -2 */, 6.3 /* -1 */, 6.2 /* 0 */, 4.7 /* +1 */};
     static final int MAX_UP = 1, MAX_DOWN = 3, RANGE = 9;
+    // how far up from a water block the top of a column of water it swims up into is looked for
+    static final int WATER_TOP = 4;
     // where falls don't hurt (maxFallHeightNoWater over 3: a parkour server with fall damage off), a jump's peak is free to come
     // down a long way, and the further down the landing the further the jump goes: -8 to +1
     static final double[] FREE_REACH = {7.9, 7.8, 7.6, 7.4, 7.2, 7.0, 6.8, 6.5, 6.2, 4.7};
@@ -502,7 +504,8 @@ public final class TungstenJumps {
             // nearest first in each bucket: the first that works is the one it offers
             List<int[]> todo = new ArrayList<>();
             boolean posts = ledgesWanted(x, y, z);
-            for (int dy = posts ? LEDGE_UP : MAX_UP + 1; dy >= -Math.min(maxDown(context), context.maxFallHeightNoWater); dy--) {
+            // (out of water, up to the top of a column of it that starts two up: WATER_TOP, see plainCandidate's waterUp)
+            for (int dy = waterCell(context, x, y, z) ? WATER_TOP : posts ? LEDGE_UP : MAX_UP + 1; dy >= -Math.min(maxDown(context), context.maxFallHeightNoWater); dy--) {
                 for (int dx = -RANGE; dx <= RANGE; dx++) {
                     for (int dz = -RANGE; dz <= RANGE; dz++) {
                         if (!belowTheFloor(context, x, y, z, dx, dy, dz) && candidate(context, x, y, z, dx, dy, dz, false)) {
