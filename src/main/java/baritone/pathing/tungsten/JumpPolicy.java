@@ -223,15 +223,16 @@ public final class JumpPolicy {
             case RUN:
                 return runTick(now, probe, toward + variant.aim(), variant, memo);
             case AIR:
+                if (land.water() && now.inWater && Landing.feetY(now.y) < land.y() - (land.low() ? 2 : 1)
+                        && Math.abs(now.x - land.centerX()) < 0.8 && Math.abs(now.z - land.centerZ()) < 0.8 && ++memo.swimTicks < 2 * MAX_SWIM + MAX_SINK) {
+                    // come down past the column with the top of us in the bottom of it: that's caught (it stops the fall),
+                    // and space swims up into it from there, the way a player catches one from a block higher up and over
+                    // (as far up it as it takes: a swim, not time in the air)
+                    return new PlayerSim.Controls(Math.abs(now.x - land.centerX()) > 0.15 || Math.abs(now.z - land.centerZ()) > 0.15 ? 1 : 0, 0, true, false, toward);
+                }
                 if (++memo.airTicks > MAX_AIR) {
                     memo.fail("too long in the air");
                     return Keys.release(toward);
-                }
-                if (land.water() && now.inWater && Landing.feetY(now.y) < land.y() - (land.low() ? 2 : 1)
-                        && Math.abs(now.x - land.centerX()) < 0.8 && Math.abs(now.z - land.centerZ()) < 0.8) {
-                    // come down past the column with the top of us in the bottom of it: that's caught (it stops the fall),
-                    // and space swims up into it from there, the way a player catches one from a block higher up and over
-                    return new PlayerSim.Controls(Math.abs(now.x - land.centerX()) > 0.15 || Math.abs(now.z - land.centerZ()) > 0.15 ? 1 : 0, 0, true, false, toward);
                 }
                 if (memo.neo) {
                     return neoAirTick(sim, probe, land, toward);
@@ -327,19 +328,24 @@ public final class JumpPolicy {
         if (dx * dx + dz * dz < WATER_HOP * WATER_HOP) {
             return Integer.MAX_VALUE;
         }
+        return columnBottom(sim.world(), land);
+    }
+
+    // the lowest block of the column of water a landing is the top of
+    static int columnBottom(baritone.pathing.sim.CollisionProvider world, Landing land) {
         if (!land.low()) {
             return land.y();
         }
         baritone.pathing.sim.BoxList boxes = baritone.pathing.sim.BoxList.temp();
         int by = land.y();
         while (by > land.y() - 8) {
-            if (sim.world().water(land.x(), by - 1, land.z()) >= 0) {
+            if (world.water(land.x(), by - 1, land.z()) >= 0) {
                 by--;
                 continue;
             }
             boxes.clear();
-            sim.world().boxes(land.x(), by - 1, land.z(), boxes);
-            if (boxes.size() == 0 && sim.world().water(land.x(), by - 2, land.z()) >= 0) {
+            world.boxes(land.x(), by - 1, land.z(), boxes);
+            if (boxes.size() == 0 && world.water(land.x(), by - 2, land.z()) >= 0) {
                 by -= 2;
                 continue;
             }
@@ -890,8 +896,8 @@ public final class JumpPolicy {
         List<SimState> states = new ArrayList<>();
         states.add(SimState.of(sim));
         // (a column of water catches us with the feet as far under it as we're tall, near enough)
-        double floor = Math.min(sim.y, land.water() ? land.y() - (land.low() ? 2 : 1) - 1.5 : land.floor()) - 1.0;
-        int cap = ICE_BACK_TICKS + ICE_HOP_RUN + MAX_AIR + MAX_SETTLE + 4;
+        double floor = Math.min(sim.y, land.water() ? Math.min(land.y() - 1, columnBottom(sim.world(), land)) - 1.5 : land.floor()) - 1.0;
+        int cap = ICE_BACK_TICKS + ICE_HOP_RUN + MAX_AIR + MAX_SETTLE + 4 + (land.water() ? 2 * MAX_SWIM + 2 * MAX_SINK : 0);
         for (int i = 0; i < cap; i++) {
             PlayerSim.Controls c = decide(sim, probe, land, variant, memo);
             if (memo.phase == Phase.DONE) {

@@ -39,7 +39,7 @@ public final class BounceLeap {
 
     static final int SPOT_YAWS = 16, SPOT_TICKS = 10, STOP_TICKS = 12, SPOTS = 100, RUN_MAX = 14, DOWN_MAX = 60, UP_MAX = 70, BOUNCES = 1200;
     static final float[] RUN_OFF = {0F, -3F, 3F, -6F, 6F, -10F, 10F}, TURN_OFF = {0F, -10F, 10F, -20F, 20F, -32F, 32F};
-    static final int[] HOLD = {70, 0, 3, 6, 9, 12, 16, 20, 26};
+    static final int[] HOLD = {70, 0, 3, 6, 9, 12, 16, 20, 26}, HOLD_ACROSS = {70, 0, 5, 10, 16};
     static final double STILL = 0.012, CELL = 0.04;
     static final boolean LOG = System.getenv("SOPRANO_SHUFFLE_LOG") != null;
 
@@ -52,6 +52,14 @@ public final class BounceLeap {
      * goal.holds(), tx tz being the middle of that. null for none.
      */
     public static TungstenSearch.Plan search(PlayerSim start, Shuffle.Goal goal, double sx, double sz, double tx, double tz) {
+        return search(start, goal, sx, sz, tx, tz, null);
+    }
+
+    /**
+     * The same, and after the first slime a second bounce off the slime at next[0] next[1] before the landing (Desert 2: off
+     * a ladder's top, slime, slime, and up onto the next ladder's top). next null for one bounce.
+     */
+    public static TungstenSearch.Plan search(PlayerSim start, Shuffle.Goal goal, double sx, double sz, double tx, double tz, double[] next) {
         long simTicks = 0;
         java.util.function.BooleanSupplier cancelled = TungstenSearch.CANCELLED.get();
         double y0 = start.y, floor = goal.floor();
@@ -133,10 +141,10 @@ public final class BounceLeap {
                     for (double v = sim.vy; v > 0; v = (v - 0.08) * 0.98) {
                         apex += v;
                     }
-                    if (apex < floor || !seen.add(cell(sim.x, sim.z, sim.vx, sim.vz, sim.vy))) {
+                    if (apex < floor && next == null || !seen.add(cell(sim.x, sim.z, sim.vx, sim.vz, sim.vy))) {
                         continue;
                     }
-                    double hx = tx - sim.x, hz = tz - sim.z, hl = Math.hypot(hx, hz), vl = Math.hypot(sim.vx, sim.vz);
+                    double hx = (next == null ? tx : next[0]) - sim.x, hz = (next == null ? tz : next[1]) - sim.z, hl = Math.hypot(hx, hz), vl = Math.hypot(sim.vx, sim.vz);
                     // how far off the way to the landing it's heading, as a sideways speed
                     double off = hl < 1.0E-6 || vl < 1.0E-6 ? 0 : Math.abs(sim.vx * hz - sim.vz * hx) / hl;
                     bounces.add(new Bounce(keys, SimState.of(sim), off));
@@ -146,6 +154,55 @@ public final class BounceLeap {
         bounces.sort((a, b) -> Double.compare(a.off, b.off));
         if (LOG) {
             System.out.println("[bounce leap] " + spots.size() + " spots, " + bounces.size() + " bounces, " + simTicks + " sim ticks");
+        }
+        if (next != null) {
+            // across: from each bounce off the first slime a yaw at the second, forward held all the way or let go early,
+            // until it's down on that and up off it. those are the bounces the way up starts from
+            List<Bounce> second = new ArrayList<>();
+            seen.clear();
+            for (int n = 0; n < bounces.size() && n < BOUNCES && second.size() < BOUNCES; n++) {
+                if (cancelled != null && cancelled.getAsBoolean()) {
+                    return null;
+                }
+                Bounce b = bounces.get(n);
+                float to = EdgeNeo.yawTo(b.state.x, b.state.z, next[0], next[1]);
+                for (float d : TURN_OFF) {
+                    PlayerSim.Controls fly = new PlayerSim.Controls(1, 0, false, true, to + d), coast = new PlayerSim.Controls(0, 0, false, false, to + d);
+                    for (int hold : HOLD_ACROSS) {
+                        b.state.write(sim);
+                        List<PlayerSim.Controls> keys = new ArrayList<>(b.keys);
+                        boolean ok = true, bounced = false;
+                        for (int t = 0; t < UP_MAX && ok && !bounced; t++) {
+                            PlayerSim.Controls c = t < hold ? fly : coast;
+                            ok = Keys.step(sim, c);
+                            keys.add(c);
+                            simTicks++;
+                            bounced = ok && sim.bounced;
+                            if (ok && sim.onGround && !bounced) {
+                                ok = false; // (down on something that isn't slime)
+                            }
+                        }
+                        if (!ok || !bounced || sim.vy <= 0) {
+                            continue;
+                        }
+                        double apex = sim.y;
+                        for (double v = sim.vy; v > 0; v = (v - 0.08) * 0.98) {
+                            apex += v;
+                        }
+                        if (apex < floor || !seen.add(cell(sim.x, sim.z, sim.vx, sim.vz, sim.vy))) {
+                            continue;
+                        }
+                        double hx = tx - sim.x, hz = tz - sim.z, hl = Math.hypot(hx, hz), vl = Math.hypot(sim.vx, sim.vz);
+                        double off = hl < 1.0E-6 || vl < 1.0E-6 ? 0 : Math.abs(sim.vx * hz - sim.vz * hx) / hl;
+                        second.add(new Bounce(keys, SimState.of(sim), off));
+                    }
+                }
+            }
+            second.sort((a, b) -> Double.compare(a.off, b.off));
+            if (LOG) {
+                System.out.println("[bounce leap] " + second.size() + " second bounces, " + simTicks + " sim ticks");
+            }
+            bounces = second;
         }
 
         // up: from each bounce a yaw, and forward held for so many ticks and then let go

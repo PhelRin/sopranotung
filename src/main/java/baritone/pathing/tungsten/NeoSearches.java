@@ -545,7 +545,7 @@ public final class NeoSearches {
 
     // by way of slime (via, the middle of the slime's top). near and shallow, the full search by way of it as before (Dam's);
     // far, or a long way down, or when that has nothing with its whole budget: BounceLeap
-    static TungstenSearch.Plan solveBounce(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Region region,
+    public static TungstenSearch.Plan solveBounce(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Region region,
                                            double[] via) {
         if (via == null) {
             return solve(world, src, floorY, land, region, null);
@@ -555,13 +555,17 @@ public final class NeoSearches {
         while (down <= TungstenJumps.BOUNCE_DEPTH + 1 && world.bounce(Mth.floor(via[0]), Mth.floor(floorY) - 1 - down, Mth.floor(via[1])) <= 0) {
             down++;
         }
-        boolean far = dx * dx + dz * dz > LEAP_BOUNCE_BEYOND * LEAP_BOUNCE_BEYOND || down >= LEAP_BOUNCE_DOWN && down <= TungstenJumps.BOUNCE_DEPTH + 1;
+        // (two of them, one bounce after the other: the leap's, the full search has one point to go by way of)
+        double[] next = via.length >= 4 ? new double[]{via[2], via[3]} : null;
+        boolean far = next != null || dx * dx + dz * dz > LEAP_BOUNCE_BEYOND * LEAP_BOUNCE_BEYOND || down >= LEAP_BOUNCE_DOWN && down <= TungstenJumps.BOUNCE_DEPTH + 1;
         TungstenSearch.Plan plan = far ? null : solve(world, src, floorY, land, region, via);
         if (plan == null && (far || !QUICK.get())) {
+            // (standing where the node stands: on a ladder's top or the rim of a block that's not the middle of the cell)
+            double[] at = TungstenJumps.standAt(world, src.x, src.y, src.z);
             PlayerSim sim = new PlayerSim(PlayerSim.Params.vanilla(), world);
-            sim.x = src.x + 0.5;
+            sim.x = src.x + (Double.isNaN(at[0]) ? 0.5 : at[0]);
             sim.y = floorY;
-            sim.z = src.z + 0.5;
+            sim.z = src.z + (Double.isNaN(at[1]) ? 0.5 : at[1]);
             sim.vy = -0.0784;
             sim.onGround = true;
             long t0 = System.currentTimeMillis();
@@ -580,9 +584,9 @@ public final class NeoSearches {
                 public boolean stand(double x, double y, double z) {
                     return Math.abs(x - (src.x + 0.5)) < BOUNCE_RUN && Math.abs(z - (src.z + 0.5)) < BOUNCE_RUN;
                 }
-            }, via[0], via[1], land.centerX(), land.centerZ());
+            }, via[0], via[1], land.centerX(), land.centerZ(), next);
             if (LOG) {
-                System.out.println("[neo search]   bounce leap, the slime " + down + " down: " + (plan == null ? "nothing" : plan.ticks() + " ticks")
+                System.out.println("[neo search]   bounce leap, the slime " + down + " down" + (next != null ? " and another after it" : "") + ": " + (plan == null ? "nothing" : plan.ticks() + " ticks")
                         + " in " + (System.currentTimeMillis() - t0) + " ms");
             }
         }

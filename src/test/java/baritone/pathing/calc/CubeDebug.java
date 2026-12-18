@@ -242,7 +242,9 @@ public class CubeDebug {
                 }
             };
             long t0 = System.currentTimeMillis();
-            TungstenSearch.Plan plan = baritone.pathing.tungsten.BounceLeap.search(sim, goal, Double.parseDouble(q[6]), Double.parseDouble(q[7]), cx + 0.5, cz + 0.5);
+            // (two more numbers: the slime the second bounce is off)
+            TungstenSearch.Plan plan = baritone.pathing.tungsten.BounceLeap.search(sim, goal, Double.parseDouble(q[6]), Double.parseDouble(q[7]), cx + 0.5, cz + 0.5,
+                    q.length >= 10 ? new double[]{Double.parseDouble(q[8]), Double.parseDouble(q[9])} : null);
             System.out.println("CUBE bounce: " + (plan == null ? "none" : plan.ticks() + " ticks") + " in " + (System.currentTimeMillis() - t0) + " ms");
             if (plan != null) {
                 for (int i = 0; i + 4 <= plan.ticks(); i += 4) {
@@ -341,8 +343,10 @@ public class CubeDebug {
                     long t0 = System.currentTimeMillis();
                     double[] via = System.getenv("CUBE_VIA") == null ? null
                             : java.util.Arrays.stream(System.getenv("CUBE_VIA").trim().split("\\s+")).mapToDouble(Double::parseDouble).toArray();
-                    baritone.pathing.tungsten.TungstenSearch.Plan plan = baritone.pathing.tungsten.NeoSearches.solve(sw, a, st[2], l,
-                            baritone.pathing.tungsten.NeoSearches.region(a, l), via);
+                    // (CUBE_BY_SLIME: via is slime, one or two of them, the way a leap along the remembered way asks)
+                    baritone.pathing.tungsten.TungstenSearch.Plan plan = System.getenv("CUBE_BY_SLIME") != null
+                            ? baritone.pathing.tungsten.NeoSearches.solveBounce(sw, a, st[2], l, baritone.pathing.tungsten.NeoSearches.region(a, l), via)
+                            : baritone.pathing.tungsten.NeoSearches.solve(sw, a, st[2], l, baritone.pathing.tungsten.NeoSearches.region(a, l), via);
                     System.out.println(head + " full search " + (plan == null ? "none" : plan.ticks() + " ticks") + " in " + (System.currentTimeMillis() - t0) + " ms");
                 }
                 if (q.length >= 8) {

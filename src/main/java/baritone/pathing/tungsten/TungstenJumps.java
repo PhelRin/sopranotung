@@ -205,7 +205,7 @@ public final class TungstenJumps {
             int tx = net.minecraft.core.BlockPos.getX(c), ty = net.minecraft.core.BlockPos.getY(c), tz = net.minecraft.core.BlockPos.getZ(c);
             // (the trail's own cell is fine to land in whatever it's on, the way A* has it: the stair it came down on once,
             // with dozens of them round it, is still where it went)
-            if (flownThrough(context, g, k) || bouncy(context.get(tx, ty - 1, tz))) {
+            if (flownThrough(context, g, k) || slimeUnder(context, tx, ty, tz) != null) {
                 continue; // (nor the slime it bounced off: that's on the way to the one after)
             }
             boolean own = destOk(context, tx, ty, tz);
@@ -233,13 +233,16 @@ public final class TungstenJumps {
             int dx = tx - x, dz = tz - z;
             // the way went down onto slime between here and there: a bounce, however far under and however far off the
             // straight line the slime is (the recorded player's, not the rule's guess at one)
+            // (two of them one after the other, at most: Desert 2's, slime to slime and up onto a ladder's top)
             double[] slime = null;
-            for (int i = a + 1; i < k && slime == null; i++) {
+            for (int i = a + 1; i < k && (slime == null || slime.length < 4); i++) {
                 long sc = g.cell(i);
                 if (sc != Long.MIN_VALUE) {
-                    int bx = net.minecraft.core.BlockPos.getX(sc), by = net.minecraft.core.BlockPos.getY(sc), bz = net.minecraft.core.BlockPos.getZ(sc);
-                    if (bouncy(context.get(bx, by - 1, bz))) {
-                        slime = new double[]{bx + 0.5, bz + 0.5};
+                    int[] at = slimeUnder(context, net.minecraft.core.BlockPos.getX(sc), net.minecraft.core.BlockPos.getY(sc), net.minecraft.core.BlockPos.getZ(sc));
+                    if (at != null && slime == null) {
+                        slime = new double[]{at[0] + 0.5, at[1] + 0.5};
+                    } else if (at != null && Math.max(Math.abs(at[0] + 0.5 - slime[0]), Math.abs(at[1] + 0.5 - slime[1])) > 1.5) {
+                        slime = new double[]{slime[0], slime[1], at[0] + 0.5, at[1] + 0.5};
                     }
                 }
             }
@@ -279,6 +282,25 @@ public final class TungstenJumps {
             }
             if (j != null) {
                 return j;
+            }
+        }
+        return null;
+    }
+
+    // the slime a cell of the way was on: under it, or (a cell with nothing under it) under the cell next door, the edge of
+    // the slime caught with the edge of the feet. {x, z} of the slime block, null for none
+    private static int[] slimeUnder(CalculationContext context, int x, int y, int z) {
+        if (bouncy(context.get(x, y - 1, z))) {
+            return new int[]{x, z};
+        }
+        if (!MovementHelper.fullyPassable(context, x, y - 1, z)) {
+            return null;
+        }
+        for (int ox = -1; ox <= 1; ox++) {
+            for (int oz = -1; oz <= 1; oz++) {
+                if ((ox != 0 || oz != 0) && bouncy(context.get(x + ox, y - 1, z + oz))) {
+                    return new int[]{x + ox, z + oz};
+                }
             }
         }
         return null;
@@ -1378,6 +1400,11 @@ public final class TungstenJumps {
     // and jump out of the top of. room over it for the head, and not a pool (water next to it all round is swimming, not this)
     public static boolean waterCell(CalculationContext context, int x, int y, int z) {
         if (NO_WATER || !water(context.get(x, y, z)) || water(context.get(x, y + 1, z)) || !MovementHelper.fullyPassable(context, x, y + 1, z)) {
+            return false;
+        }
+        if (water(context.get(x, y + 2, z))) {
+            // water again over a gap of one block: not the top, space held in this one swims on up into that (the top of
+            // us is in it before the feet are out of this), and there's no jumping out of here (see waterBottom)
             return false;
         }
         int wet = 0;
