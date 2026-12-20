@@ -386,7 +386,7 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
                 if (n == null || n.cost >= ActionCosts.COST_INF) {
                     continue;
                 }
-                int at = guide.along(n.x, n.y, n.z);
+                int at = baritone.pathing.tungsten.TungstenJumps.alongOverEdge(context, guide, n.x, n.y, n.z);
                 if (at > bestAt || at == bestAt && best != null && n.cost < best.cost) {
                     bestAt = at;
                     best = n;
@@ -501,6 +501,16 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
 
     private static final boolean WAIT_LOG = System.getenv("SOPRANO_NEO_LOG") != null;
 
+    // whether x y z is on the remembered way (or next to it, or a block over or under a cell of it)
+    private boolean onGuide(int x, int y, int z) {
+        for (int dy = -1; dy <= 2 && context.routeGuide != null; dy++) {
+            if (context.routeGuide.alongNear(x, y + dy, z) >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     protected Optional<IPath> bestSoFar(boolean logInfo, int numNodes) {
         if (startNode == null) {
             return Optional.empty();
@@ -543,7 +553,7 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
             onTheWay = context.routeGuide.alongNear(startX, startY + dy, startZ) >= 0;
         }
         boolean waitOnTheWay = (waitHere || justAsked) && onTheWay;
-        if (WAIT_LOG) {
+        if (WAIT_LOG && numNodes > 0) {
             System.out.println("[wait] from " + startX + " " + startY + " " + startZ + ": nodes " + numNodes + " stuck for "
                     + baritone.pathing.tungsten.TungstenJumps.stuckForMs(startX, startY, startZ) + " ms, pending near " + waitHere + ", just asked " + justAsked
                     + " (misses " + missesAtStart + " -> " + baritone.pathing.movement.movements.PendingTables.misses() + "), guide "
@@ -559,6 +569,11 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
                 bestDist = dist;
             }
             if (dist > MIN_DIST_PATH * MIN_DIST_PATH && !waitOnTheWay) { // square the comparison since distFromStartSq is squared
+                if (COEFFICIENTS[i] >= 3 && onTheWay && !onGuide(bestSoFar[i].x, bestSoFar[i].y, bestSoFar[i].z)) {
+                    // standing on the way we went before, and the best there is leads off it at a cost that says it's no way
+                    // at all: onto the chess piece next to the course, twice, while the jump on was being worked out
+                    continue;
+                }
                 if (logInfo) {
                     if (COEFFICIENTS[i] >= 3) {
                         System.out.println("Warning: cost coefficient is greater than three! Probably means that");

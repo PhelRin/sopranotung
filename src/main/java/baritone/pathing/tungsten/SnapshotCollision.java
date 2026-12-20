@@ -231,6 +231,36 @@ public final class SnapshotCollision implements CollisionProvider {
         return i >= 0 && (flags[kind[i]] & CLIMBABLE) != 0;
     }
 
+    /** Which blocks put you back when stood on. */
+    public interface BadFloor {
+        boolean bad(int x, int y, int z);
+    }
+
+    // the blocks that put you back (not part of the hash: it's what's known about them, not the blocks)
+    private java.util.BitSet bad;
+
+    /** Marks the blocks of this copy that put you back, before it's handed to a search. */
+    public void markBad(BadFloor f) {
+        java.util.BitSet b = new java.util.BitSet(kind.length);
+        for (int x = x0; x < x0 + sx; x++) {
+            for (int y = y0; y < y0 + sy; y++) {
+                for (int z = z0; z < z0 + sz; z++) {
+                    int i = index(x, y, z);
+                    if (start[i + 1] > start[i] && f.bad(x, y, z)) {
+                        b.set(i);
+                    }
+                }
+            }
+        }
+        bad = b;
+    }
+
+    @Override
+    public boolean badFloor(int x, int y, int z) {
+        int i = at(x, y, z);
+        return i >= 0 && bad != null && bad.get(i);
+    }
+
     @Override
     public int supportKind(int x, int y, int z) {
         int i = at(x, y, z);

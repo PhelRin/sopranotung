@@ -138,6 +138,11 @@ public final class JumpPolicy {
         int swimTicks;
         // the middle of the water's column we're swimming up
         double columnX, columnZ;
+        // down into the side of a column of water under ours: sinking to sinkTo first, and sunk when that's done (swimTick)
+        boolean sinking, sunk;
+        double sinkTo;
+        // the hop out of the top gets there (tried, see swimTick), or this is that try
+        boolean noSink;
         // space has been pressed on the run (a hop counts): off the ground after that is the jump
         boolean jumped;
 
@@ -165,6 +170,10 @@ public final class JumpPolicy {
             m.swimTicks = swimTicks;
             m.columnX = columnX;
             m.columnZ = columnZ;
+            m.sinking = sinking;
+            m.sunk = sunk;
+            m.sinkTo = sinkTo;
+            m.noSink = noSink;
             m.jumped = jumped;
             return m;
         }
@@ -198,7 +207,7 @@ public final class JumpPolicy {
                 if (memo.swimTicks == 0) {
                     findColumn(sim, now, memo);
                 }
-                return swimTick(now, here.waterDepth, land, memo);
+                return swimTick(sim, now, here.waterDepth, land, memo);
             }
             memo.water = 2;
             memo.phase = Phase.AIR;
@@ -217,6 +226,13 @@ public final class JumpPolicy {
             case RUN:
                 return runTick(now, probe, toward + variant.aim(), variant, memo);
             case AIR:
+                if (land.water() && now.inWater && Landing.feetY(now.y) < land.y() - (land.low() ? 2 : 1)
+                        && Math.abs(now.x - land.centerX()) < 0.8 && Math.abs(now.z - land.centerZ()) < 0.8 && ++memo.swimTicks < 2 * MAX_SWIM + MAX_SINK) {
+                    // come down past the column with the top of us in the bottom of it: that's caught (it stops the fall),
+                    // and space swims up into it from there, the way a player catches one from a block higher up and over
+                    // (as far up it as it takes: a swim, not time in the air)
+                    return new PlayerSim.Controls(Math.abs(now.x - land.centerX()) > 0.15 || Math.abs(now.z - land.centerZ()) > 0.15 ? 1 : 0, 0, true, false, toward);
+                }
                 if (++memo.airTicks > MAX_AIR) {
                     memo.fail("too long in the air");
                     return Keys.release(toward);
@@ -236,19 +252,61 @@ public final class JumpPolicy {
 
     // the longest a swim up out of a water block can take
     static final int MAX_SWIM = 60;
+    // how many cells under the water we're in the top of a column of it has to be for the way into it to be out of the side
+    // of ours and down
+    static final int WATER_DROP = 2;
+    // as far as a hop out of the top of a water block gets across, give or take
+    static final double WATER_HOP = 2.5;
+    // how far over the floor of the bottom block of our water the sink before it stops, and how long it may take
+    static final double SINK_OVER = 0.05;
+    static final int MAX_SINK = 60;
     // how far from the middle of the water's column towards the landing the swim up goes (still well in the water: the
     // player is 0.6 wide)
     static final double SWIM_LEAN = 0.6;
 
     // in the water we're jumping out of: up it (space swims up), kept in its column, and once the feet are near the top (the
     // water under getFluidJumpThreshold deep) a real jump, at the landing
-    private static PlayerSim.Controls swimTick(SimState now, double depth, Landing land, Memo memo) {
-        if (++memo.swimTicks > MAX_SWIM) {
+    private static PlayerSim.Controls swimTick(PlayerSim sim, SimState now, double depth, Landing land, Memo memo) {
+        if (++memo.swimTicks > MAX_SWIM + (memo.sinking ? MAX_SINK : 0)) {
             memo.fail("never got out of the water");
             return Keys.release(0F);
         }
         memo.peakY = now.y;
         float toward = Keys.yaw(land.centerX() - now.x, land.centerZ() - now.z);
+        if (land.water() && !memo.noSink && !memo.sinking && waterUnder(sim, now, land) <= Landing.feetY(now.y) - WATER_DROP) {
+            // (only where the hop out of the top doesn't get there: played out first, once. old Desert's three across and two
+            // down into a single block of water is a hop that works, and sinking out of the side for it instead took
+            // twice as long, so A* went the other way round, by a four block fall into that block that goes straight
+            // through it)
+            Memo hop = new Memo();
+            hop.noSink = true;
+            if (rollout(sim.copy(), land, Variant.EDGE, hop).ok()) {
+                memo.noSink = true;
+            } else {
+                memo.sinking = true;
+                int cx = (int) Math.floor(memo.columnX), cz = (int) Math.floor(memo.columnZ), by = Landing.feetY(now.y);
+                while (by > Landing.feetY(now.y) - 3 && sim.world().water(cx, by - 1, cz) >= 0) {
+                    by--;
+                }
+                memo.sinkTo = by + SINK_OVER;
+            }
+        }
+        if (land.water() && memo.sinking) {
+            // down into the side of a column of water whose top is two or more under the block we're in (Aqua 3): there's no
+            // jumping out of the top of this one and coming down that far over in it. the way a player does it: let go and
+            // sink to the bottom of our own water first, then forward and space, up and out of the side of it. out from
+            // down there it's a block or two less of a fall, so less of a drop to stop when the column catches the top of
+            // us, and caught higher up it
+            // (sprint doesn't take in the water, but the tick we're out of the side of it it does, and it's the speed across
+            // in the air that gets us over to the column before we're past the bottom of it)
+            if (!memo.sunk && now.y > memo.sinkTo) {
+                double gx = memo.columnX - now.x - 2 * now.vx, gz = memo.columnZ - now.z - 2 * now.vz;
+                boolean over = gx * gx + gz * gz > 0.05 * 0.05;
+                return new PlayerSim.Controls(over ? 1 : 0, 0, false, false, over ? Keys.yaw(gx, gz) : toward);
+            }
+            memo.sunk = true;
+            return new PlayerSim.Controls(1, 0, true, true, toward);
+        }
         if (land.floor() < now.y - 1.5 && !land.water()) {
             // a landing well under the water we're in: out of the side of it and down, the way a player does it (forward,
             // and jump held so the drop starts from as high as it gets), whether we're going up or sinking. keeping to the
@@ -273,6 +331,40 @@ public final class JumpPolicy {
             return new PlayerSim.Controls(1, 0, true, false, Keys.yaw(gx, gz));
         }
         return new PlayerSim.Controls(0, 0, true, false, toward);
+    }
+
+    // the lowest block of a column of water further off than a hop out of the top of our own water goes (on down through
+    // gaps of a block, see TungstenJumps.waterBottom): where we'd come down into it from here. one nearer than that is the
+    // hop's, however far down it is (never under us, that says)
+    private static int waterUnder(PlayerSim sim, SimState now, Landing land) {
+        double dx = land.centerX() - now.x, dz = land.centerZ() - now.z;
+        if (dx * dx + dz * dz < WATER_HOP * WATER_HOP) {
+            return Integer.MAX_VALUE;
+        }
+        return columnBottom(sim.world(), land);
+    }
+
+    // the lowest block of the column of water a landing is the top of
+    static int columnBottom(baritone.pathing.sim.CollisionProvider world, Landing land) {
+        if (!land.low()) {
+            return land.y();
+        }
+        baritone.pathing.sim.BoxList boxes = baritone.pathing.sim.BoxList.temp();
+        int by = land.y();
+        while (by > land.y() - 8) {
+            if (world.water(land.x(), by - 1, land.z()) >= 0) {
+                by--;
+                continue;
+            }
+            boxes.clear();
+            world.boxes(land.x(), by - 1, land.z(), boxes);
+            if (boxes.size() == 0 && world.water(land.x(), by - 2, land.z()) >= 0) {
+                by -= 2;
+                continue;
+            }
+            break;
+        }
+        return by;
     }
 
     // treading water at a spot, waiting to go: space held (the bob), and W back to the spot when we're off it. what the pilot
@@ -816,8 +908,9 @@ public final class JumpPolicy {
         List<PlayerSim.Controls> keys = new ArrayList<>();
         List<SimState> states = new ArrayList<>();
         states.add(SimState.of(sim));
-        double floor = Math.min(sim.y, land.floor()) - 1.0;
-        int cap = ICE_BACK_TICKS + ICE_HOP_RUN + MAX_AIR + MAX_SETTLE + 4;
+        // (a column of water catches us with the feet as far under it as we're tall, near enough)
+        double floor = Math.min(sim.y, land.water() ? Math.min(land.y() - 1, columnBottom(sim.world(), land)) - 1.5 : land.floor()) - 1.0;
+        int cap = ICE_BACK_TICKS + ICE_HOP_RUN + MAX_AIR + MAX_SETTLE + 4 + (land.water() ? 2 * MAX_SWIM + 2 * MAX_SINK : 0);
         for (int i = 0; i < cap; i++) {
             PlayerSim.Controls c = decide(sim, probe, land, variant, memo);
             if (memo.phase == Phase.DONE) {

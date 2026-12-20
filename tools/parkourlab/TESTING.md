@@ -1,10 +1,147 @@
-# Parkour Lab v8 (bot v21)
+# Parkour Lab v8 (bot v23)
 
 A test course for Soprano's parkour: 26 sections, each aimed at one kind of jump, ending in a finale that strings a bit of every section together. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
 
 The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs east (+x) for about 890 blocks. Gold pads are checkpoints. Fall below y 140, or into lava, and you're put back on your last one.
 
-## What's new in bot v21 (same course, v8)
+## What's new in bot v23 (same course, v8, and six more levels)
+
+Six more recordings (17 December: Desert 2, Endurance 2, Snow, the water part of Aqua 3, Wheat, River) are levels in the Lab now, fifteen in all. v22 finished two of the six (River, Snow). What stopped it on the other four, and what v23 does about it:
+
+- **A long way down onto slime and up onto the next block** (Wheat: 9 down and 11 across; Endurance 2: 15 down and 13 across, and 11 down and 14 across; Desert 2: 4 down onto slime two blocks beside the straight line, off a slab). Further down and further across than any jump A* asks about, and the world a search was handed stopped five blocks under the lower end. New `BounceLeap`, a search with a handful of numbers: where on the block to start the run, which way, which tick to jump (or none: off the edge at a run), forward held to the bounce; then from each different bounce a yaw, and how long to go on holding forward. Half a second each. It is asked for wherever the remembered way came down on slime between two of its cells (`trailLeap`), the slime the recorded player's own, under the cell or under the cell next door (caught with the edge of the feet). The rule's own bounce candidates go out to 14 across and 16 down as well, which is enough for Wheat's without the search.
+- **Two bounces in a row** (Desert 2: off the top of a ladder, slime, slime, onto the top of the next ladder; Endurance 2: ten down, slime, slime, twenty blocks across). The same search with a stage in the middle: from each first bounce a yaw at the second slime.
+- **The landing may be the edge of the block.** Endurance 2's eleven-down bounce comes down with the feet on the edge of a single block and the middle of the player half a block outside it. Counted as a miss before; now a few ticks of the speed it came in with, or a step at the middle of the block, take the rest of the player onto it.
+- **The executor threw the plan away.** A movement is asked again what it costs before it is played, and a leap was asked as a plain leap: ten seconds of search, nothing, and the bot standing at the top of Desert 2's first slime with the plan in its hand. The leaps by way of slime are remembered with their slime, and are a search kind of their own (`BOUNCE_LEAP`): asked as `BOUNCE` they shared their answer with whatever A* had asked about the same two blocks by way of the slime it guessed at, and only the first of the two was ever worked out.
+- **The water part of Aqua 3**: single blocks of water hanging in the air, swum through one to the next. Three things were missing. Out of one block *up* into a column whose bottom block is two up (the jump only looked two up for the column's *top*). *Down* into the side of a column further off than a hop out of the top of a water block goes: the rule now lets go and sinks to the bottom of its own water first, then swims up and out of the side of it, the way the recorded player did (a block or two less of a fall, so the column catches the top of the player higher up and slower); caught with the feet under the column it holds space and swims up into it. And a column with every other block missing is one column: the player is taller than the gap, so space held in one block swims on up into the next.
+- **A loop in a recording.** Endurance 2 goes all the way round and up, and then back over the same slime from higher for the bigger bounce; and the recorded player once jumped down the wrong side onto a checkpoint block and flew back to where that was. Both were learned as "walked back, what's between goes", which left a way with a hole in it (the bot was asked to bounce to somewhere the first bounce doesn't reach). A loop that is flown back onto is put back, and down onto slime the way has been over before and up off it higher than the first time keeps what's between.
+- **"Basic" jumps the bot wouldn't take.** Desert 2: two over and one down off a slab, round a fence hung at head height. The jump net (the one that learned which jumps aren't worth simulating) is sure it won't work, so the sim was never asked, and the full search is only run for a jump the trail made cell to cell, which off the edge of one slab and onto the edge of another it isn't (the cells are the ones next door, one lower). Where searches from the very block the bot stands on have been coming up empty for four seconds, the way's own next jump is now asked whatever the net makes of it, and worked out in full. Only there: v22 tried asking early everywhere and it cost a fall on the Lab.
+- **A slab as the takeoff** for a leap along the way (the way's cell is the slab's own, half a block up it).
+
+**Three things wrong with the Lab itself**, found on the way, which is why a rebuilt level is worth more than the numbers of the first evening:
+
+- *Fire.* The world's fire spread was on. A level with lava under wool and leaves burns down a block at a time: Endurance 2 lost one of a row of single blocks, and the bot stood in front of the gap for two minutes with "no path" three runs running. `load` now sets `fire_spread_radius_around_player 0`. **If your world has the levels built already, Hell has lava too: build the levels again** (`/function parkourlab:build_levels`).
+- *Sand falls.* Building a level again cleared the old one with block updates, so its sand and concrete powder fell, and landed on the level as it was rebuilt. Wheat got a block of yellow concrete powder on top of one of its jumps. The clear is `strict` now (no updates).
+- *Water that was running when the server froze it.* Aqua 3 has one block of falling water under a source: a column two high to swim up. The clean-up that takes out water that has run took that one too. A level's own running water is put back after.
+
+For the six new levels **standing on a kind of whole block the recorded way never stood on is a fall** in the Lab (the real server does that for most of what is under a course, and a fallen bot wandering about on the floor tells nothing). The nine older levels are as they were.
+
+**How v23 did, in game** (test client, the settings of a real install, a fresh copy of the routes every restart; the levels rebuilt with the three fixes above):
+
+| Level (new) | v22, first try | v23, first try |
+|---|---|---|
+| Wheat | not done: stood at the first long drop onto slime | **done, 38 s, 0 falls** |
+| Endurance 2 | checkpoint 3 of 22, then the same | **done, 158 s, 0 falls** (160 s, 0 falls the run before) |
+| Desert 2 | checkpoint 1 of 6, the same | **done, 124 s, 0 falls** (118 s and 120 s in two more) |
+| Aqua 3, the water part | never left the start | **done every time, 14 to 28 s, with one fall in three runs of four**: the drop into the side of the column misses about every other time, and is taken again from the start |
+| River | done, 24 s, 0 falls | done, 20 s, 0 falls |
+| Snow | done, 38 s, 0 falls | done, 36 s, 0 falls |
+
+(v22's numbers are from the first evening, before the fall rule above and with the world as it was.)
+
+| Level (older) | v22 | v23 |
+|---|---|---|
+| Aqua | 38 s, 0 falls | 36 s, 0 falls (twice) |
+| Candy | 22 s, 0 falls | 22 s, 0 falls |
+| Chess | 40 s, 0 falls | 40 s, 0 falls |
+| Hell | 44 s, 0 falls | 44 s, 0 falls |
+| Chess (hard) | 50 s, 0 falls | 50 s, 0 falls |
+| Chess (harder) | 74 s, 0 falls | 74 s and 74 s, 0 falls |
+| Dam | 58 s, 0 falls | 74 s, 0 falls |
+| Desert | 50 s, 0 falls | 48 s, 0 falls (see below: a build on the way stopped at checkpoint 3 of 8) |
+| Endurance | 182 s, 0 falls | **three runs: 182 s with 0 falls, and 190 s and 202 s with one fall each, the same jump both times** |
+
+| | v22 | v23 |
+|---|---|---|
+| The whole Lab as one `#goto` | 281 s and 303 s, 0 falls | 323 s, 0 falls (one run) |
+| The whole Lab, each section from its checkpoint | 468 s and 386 s, 0 falls | 377 s, 0 falls (one run) |
+
+Offline: the 22 JUnit classes of before and `EdgeNeoTest` pass, and so do the new `BounceLeapTest` (Wheat's, Endurance 2's and Desert 2's shapes on a made up map, and nothing without the slime), `WaterDropTest` (down into the side of a column, from a column and from a single block, and nothing with no column there) and two more cases in `RouteMemoryTest` (the two loops).
+
+**On the way there.**
+- *Old Desert stopped at checkpoint 3 of 8 on one build.* Three across and two down from one water block into another is a 30 tick hop out of the top. The new "sink and swim out of the side" took it over and made it 71 ticks, so A* went the other way round, by a four block fall into that single block of water, which goes straight through it. v22's code on the same world did the level in 48 s, which is how it was told from the world having changed. The sink is now only for where the hop, played out first, doesn't get there.
+- *The wanted jump asked everywhere a search had come up empty* put full searches in the queue all along Endurance 2 (a search comes up empty for a moment at every other block while the jump on is being worked out). It waits four seconds of being stuck on the block now.
+- *Standing on "a kind of block the way never stood on"* at first counted wheat, flowers, slabs and fence posts: on the edge of a block the middle of the player is over the cell next door, and Wheat put the bot back twelve times running. Whole blocks only.
+
+**What's left.**
+- **Old Endurance, one jump** (a four block jump of Baritone's own, straight after a hop onto a single block at 1557 97 1135): fell in two runs of three. The hop leaves the player a hundredth of a block further along or less from run to run, and the jump after it is on that edge. v22 had three clean runs of this level and I can point at nothing in v23 that touches it, but that is not the same as knowing it isn't worse.
+- **The water part falls about every other run** (and gets there on the next go). Coming into a single block of water from the hop before it, the bot is still sinking and goes out of the bottom of it for a moment ("fell", every run, and it floats back up); the miss at the column afterwards has no trace in the log, the put back cuts it off.
+- **Two slow places on Desert 2, 40 s each.** After the two bounces the bot stands on the ladder's top with a path three blocks long and waits for the jump after that to be worked out before it takes it; and at the slab before the hung fence it is 25 s before "stuck for four seconds" is noticed (the searches that have to come up empty first take that long) and 8 more for the search.
+- A leap by way of slime is not checked the way the full search's plans are (flown five times with the start a hair off). In game it is searched again from where the bot stands, and none missed in these runs.
+- The sim does not push the player in running water. Aqua 3's one block of it has nothing next to it to run towards, so there is nothing to push; a level with a real stream would be wrong.
+- One run each of the Lab on the last build, not v21's seven; and the six new levels have two to four runs each.
+- The notes of v22 still stand: what the fall learning has learned is not saved, a ledge chain at a busy place takes 5 to 15 s, the Lab's finale waits somewhere (84 s in the `#goto` run).
+
+**Tools added** (`harness/`): `new6.sh` (the six new levels), `relearn.sh` (the recordings learned again into a fresh copy of the routes, for when what a recording teaches has changed), `final23.sh` and `final23b.sh` (the tables above), and under `offline/`: `LearnDump.java` (the way a recording teaches, cell by cell, without the game), `seg.py`, `ground.py` and `slice.py` (the recorded player tick by tick, where they stood, and the blocks layer by layer). `CubeDebug`: `CUBE_BOUNCE` (a slime leap, one slime or two), `CUBE_BY_SLIME` (the same through the search's own entry), `CUBE_WATER` (out of a water block, from every moment of the bob, and why not).
+
+Not done for this version: a screen recording from your own game (upstream asks for one on a pull request that changes what the bot does in game).
+
+## What was new in bot v22 (same course, v8)
+
+**All nine recorded levels, start to finish, no falls**, Dam included for the first time (it stopped at checkpoint 6 of 10 before). Chess (harder) is done three goes running in one game, 72 to 74 s, no falls and no stepping off.
+
+**First, what v21's numbers left out.** v21 was tested with `learnFallFloor` off in the test client's settings (a leftover from an old experiment), and it is on by default. Two things only happen with it on, and neither was ever run: learning from being put back, and stepping off the course when there is no way on. Both went wrong in a real game, on Chess (harder):
+
+- *Flying over a level and then starting it again was learned as a fall.* The teleport to the start read as "put back after falling to y 46", and for 64 blocks round every jump that comes down lower than that was refused: the stairs, and most of the level. Flying (creative, spectator, riding, gliding) is no longer tracked as falling, and a teleport that follows a command the player sent (`/function`, `/tp`, a clicked chat command) within two seconds is the command's doing, not a fall.
+- *With no way on, the bot stepped off, three times.* That is a feature (a way back to the last checkpoint from somewhere with no way on) but it fired while the jump on was still being worked out. It now waits a minute at a spot whatever happens, up to two and a half while anything near is still queued, and never right after a search near has come back with a plan.
+
+The test client now runs with a copy of the settings from a real install.
+
+What else changed:
+
+- **Chess (harder), the quartz block before the walls after stop 10** (the jump that needs speed onto the block and on to a single wall). The jump onto the block came to rest on the arm of the wall behind it, half a block up, with a hair of it under one side. From there every push towards the spot the next jump starts from was "off the floor" to the staging, so it pressed nothing and stood until the movement was called off, six seconds a go, again and again: a minute and a half each run after the first. It steps down off a perch now. Stop 8 to 9 was about 100 s and is 6 to 19 s.
+- **The block before the stairs.** The bot waited half a minute there and then took a part path off the course onto a chess piece. The guide now carries a few cells of the trail from before where it joins it (so the blocks just behind are "on the way" and get asked about), and a part path whose cost says it's no way at all is not taken off the way while standing on it.
+- **A fence over a ladder (Dam after stop 6).** A ladder is climbed by the cell the feet are in. With a fence in the cell over it, the way up is to hang on the ladder beside the post, pushing into it, and go round. New `Shuffle`: a search over two tick holds of the keys (eight ways to walk, with and without jump, or nothing) for getting from one small foothold to another by a ladder between them. The ledge chains use it where there is a ladder or a vine between two ledges and no jump: round the post from the strip of ladder top on one side of it to the other, and up the next ladder. The four block jump onto that strip is a jump pressed on the tick after running off the edge, which the chains now try too.
+- **Round the end of a wall with no room for a run (Dam after stop 8).** New `EdgeNeo`. A block between two walls, the next block past the second wall a block up, a ladder's plate over where you land: the player who recorded it made it on the 25th go. Standing on the block you are inside the wall's line, so the jump can't start there. Two ticks of run along the edge, a hair off it, take you past the wall's line and off the block on the same tick, and on the tick after that the game still has you on the ground: the jump goes then and steers back in behind the wall. Found in under a second, played from wherever the bot really stands, and only tried when a ledge chain has nothing else. In game: first try.
+- **A ladder over the head** is no ceiling: a block with a ladder hung in the cell above it can be landed on and jumped from (up into the ladder).
+- **Ledge chains are told what puts you back** (what the fall learning has seen do it, and what the remembered trail never stood on) and no longer go by way of it. On Dam that was the glass: a chain over the top of the glass wall was found in 40 ms and flown three times.
+- **What the trail stood on.** A trail goes by the cell the feet are in, which over the edge of a block is the cell next door, in the air. A block next to such a cell counts as on the way (a path one jump long onto Dam's wool was "no path"). A cell the trail only passed through (the next cell two or more up from it) is nowhere to land, and a floor next to the trail is only the trail's if the cell there has nothing of its own under it.
+- **Being put back a block or two away is seen.** A checkpoint under two blocks from the block that sent you there was not a teleport to the fall learning (it looked for four blocks across or a rise), so the same landing went on being tried.
+- **Dam, nine blocks off the top of the first ladder** (by way of the slime beside the line) took 50 to 70 s to start, once past the minute, which is two falls by stepping off. Three causes: the search for it was only asked for after the plain search for the same jump had said no (15 s); a failed search for a landing sent every other kind of search for that landing to the back of the queue, the one that finds it in half a second included; and its quick look had just too little budget. Both kinds are asked for together now, a search from the block the bot stands on ignores the landing's failures, a quick look by way of slime near the bot gets three times the budget, and a jump along the way that is further than any from standing is asked about as soon as the block before it is looked at. Stop 3 to 4: 7 s.
+- **The Lab's level generator** put Dam's stop 7 in the air beside the ladder's plate (the ladder with the fence post over it): every fall after it began with another one. A stop next to a ladder now goes on the plate. If you built your world from the old datapack, `ParkourLab.zip` needs the two lines with `1140.82 28 1347.5` changed to `1140.82 28 1347.68` (`level/dam/cp/7` and `level/dam/fell`).
+
+**How v22 did, in game** (a fresh copy of your routes every restart, the settings of a real install; build d402e7943 unless it says otherwise; the jar that was installed is built a few commits on, which add only a test, these notes and the harness scripts):
+
+| Level | v21, first try | v22, first try |
+|---|---|---|
+| Aqua | done, 40 s, 0 falls | done, 38 s, 0 falls |
+| Candy | done, 20 s, 0 falls | done, 22 s, 0 falls |
+| Chess | done, 40 s, 0 falls | done, 40 s, 0 falls |
+| Hell | done, 50 s, 0 falls | done, 44 s, 0 falls |
+| Endurance | done, 180 s, 0 falls | done, 182 s, 0 falls |
+| Chess (hard) | done, 100 s, 0 falls | done, 50 s, 0 falls |
+| Chess (harder) | done, 76 s, 0 falls (`learnFallFloor` off; with it on, in a real game: not past the stairs) | done, 74 s, 0 falls; again in the same game: 72 s, 0 falls; after a teleport into the air over it and starting it again (the nearest the test client gets to flying over it): 72 s, 0 falls, no stepping off |
+| Dam | checkpoint 6 of 10 | **done, 58 s, 0 falls** |
+| Desert | done, 50 s, 0 falls | done, 50 s, 0 falls |
+
+The same nine on the two builds before it: no falls either, Dam in 58 and 68 s, Chess (harder) 60 to 94 s in seven goes.
+
+| | v21 | v22 |
+|---|---|---|
+| The whole Lab, each section from its checkpoint | 402 s, 0 falls | 468 s and 386 s, 0 falls in both (the finale took 113 s in the first and 37 s in the second) |
+| The whole Lab as one `#goto` | 289 s, 0 falls | 281 s and 303 s, 0 falls in both |
+| With the camera turned 140 degrees away | 416 s, 0 falls | 435 s, 0 falls (two builds before the installed one; not run again) |
+
+Offline: the 22 JUnit classes of `pathing/tungsten`, `pathing/sim` and the Tungsten ones of `pathing/calc` pass, and a new one, `EdgeNeoTest` (a block between two walls on a made up map, the landing level and a block up, from four spots on the block).
+
+**On the way there** (kept, because they are what the tables above are not): builds during this version fell on the Lab, where v21 never did.
+- A whole-budget search from the block the bot stands on, moved up the queue (for Dam's first ladder), made the Lab's neo sections twice as slow, with a fall on a pad. Taken out again.
+- The edge neo, tried for every pair of ledges, made Neo chains (16) take 71 s for 31. It is a last resort now.
+- With the edge neo no longer tried first, a chain over the top of Dam's glass wall came back, until the ledge chains were told properly what the trail stood on.
+- The jump to each leap target along the way asked for early (for Dam's nine blocks) was a hundred more searches in the queue on Triple neos (15): the bot took a slow rule neo instead of the jump it was waiting for and was called off in mid air, in two runs of four. It is only asked early for jumps further than any from standing now.
+- One `#goto` run fell in section 11: a jump backed off a block and a half for its run up, out of its own box and into the box of the ten block leap that had just landed there, and the executor played the leap again from its landing. The executor no longer goes back to a Tungsten jump from anywhere but its takeoff (that one is not new in v22, as far as can be told, only rare).
+
+**What's left.**
+- What the fall learning has learned is kept for the session, not saved: a new game starts without it.
+- A trail laid by flying through a course has cells nobody could stand in. The two rules above take care of the ones seen (Dam's), not of every such trail.
+- A ledge chain at a place with a lot of small ledges still takes 5 to 15 s to work out on the test machine's one search thread (the fence: about 13 s).
+- The Lab's finale took anything from 37 to 113 s in the runs from its checkpoint (v21: 64 s). No falls, but it stands and waits somewhere in the slow ones, and that has not been looked at.
+- Three runs of the Lab on the installed build is not v21's seven. The falls listed above were each one run in a handful.
+
+**Tools added** (`harness/`): `repro.py` (in the air over a level, the level started again, then `#goto`: the sequence from the real game), `lvcp.py` (a level from one of its checkpoints), `final22.sh` and `final22c.sh` (everything in the tables above, one after the other). `CubeDebug` (offline, one jump of a recorded level): `CUBE_SHUFFLE`, `CUBE_EDGE_NEO`, and `CUBE_BAD=glass` (blocks with that in their name put you back, the way the game tells a ledge chain).
+
+Not done for this version: a screen recording from your own game (upstream asks for one on a pull request that changes what the bot does in game).
+
+## What was new in bot v21 (same course, v8)
 
 **The whole Lab, first try, no falls.** From a fresh copy of your routes, every section from its checkpoint: no falls in any of the runs (the numbers are in the table below; v20 on the same day, same routes: 7, 9 and 14 falls in three runs). As one `#goto` from the start to the last gold pad: no falls either. Eight of the nine recorded levels are done first try with no falls (Desert is new: no version got past its checkpoint 3 of 8 before); Dam gets to checkpoint 6 of 10 without falling and stops there.
 
@@ -400,6 +537,15 @@ Where it helps most: a level that's been done once, by you or by the bot a check
 | Hell | `/function parkourlab:level/hell` | `#goto 1445 39 1135` |
 | Endurance | `/function parkourlab:level/endurance` | `#goto 1558 118 1124` |
 | Candy | `/function parkourlab:level/candy` | `#goto 1647 34 1212` |
+| Chess (hard), Dam | `chesshard`, `dam` | the finish it prints |
+| Desert 2 | `/function parkourlab:level/desert2` | `#goto 1239 36 1292` |
+| Endurance 2 | `/function parkourlab:level/endurance2` | `#goto 1335 86 1331` |
+| Snow | `/function parkourlab:level/snow` | `#goto 1464 37 1339` |
+| Aqua 3 (the water part) | `/function parkourlab:level/aqua3water` | `#goto 1577 36 1342` |
+| Wheat | `/function parkourlab:level/wheat` | `#goto 1693 40 1323` |
+| River | `/function parkourlab:level/river` | `#goto 1035 92 1569` |
+
+(Every level prints its finish in chat when it starts.) The bot goes by the way you went in the recording: `#routes learn <recording> <dx> 0 <dz>` once per level, with the level's offset in the Lab, then `#routes save`.
 
 **Bot settings for the levels:** CubeCraft has no fall damage, so let the bot drop further: `#set maxFallHeightNoWater 8`. Leave `learnFallFloor` on: when the server puts you back after a fall, the bot learns how low is too low (and which blocks reset you) and keeps its paths above that.
 

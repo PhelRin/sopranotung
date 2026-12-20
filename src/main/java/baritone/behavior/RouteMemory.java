@@ -116,6 +116,10 @@ public final class RouteMemory {
     static final double FLY_DVY = 0.04;
     static final int FLY_TICKS = 3;
     static final double FLY_ACROSS = 4.0;
+    // a loop that went is put back (Layer.uncut) only this many cells after it went: round the block it came back onto
+    static final int UNCUT_SINCE = 4;
+    // on the ground for no more ticks than this and up again higher than a jump goes: a bounce
+    static final int BOUNCE_TICKS = 2;
     // the player, laying down trails as they go
     private static Layer live = new Layer();
 
@@ -140,6 +144,15 @@ public final class RouteMemory {
         int flatTicks;
         double standX, standZ, takeoffX, takeoffZ;
         double lastVy = Double.NaN;
+        // what the last walk back onto the trail took off the end of it (a loop, see below), and where it was taken off:
+        // put back on if the player then flies to somewhere along it
+        LongArrayList cutCells;
+        int cutAt;
+        // pendingCut is from coming down by the trail after a fall (not a teleport), the cell that was, and the ticks on
+        // the ground since
+        boolean pendingByFall;
+        long pendingCell;
+        int pendingGrounded;
 
         // grounded: standing on something; floating: in water or on a ladder (swimming up a hanging water block, climbing):
         // both are cells of the way
@@ -172,6 +185,7 @@ public final class RouteMemory {
                         // (not cut yet: some servers put you back and then send you flying back up to where you got to,
                         // see the first cell stood on after)
                         pendingCut = at;
+                        pendingByFall = false;
                     } else {
                         pendingCut = -1;
                         newTrail();
@@ -184,6 +198,9 @@ public final class RouteMemory {
             lastZ = z;
             lastGrounded = grounded || floating;
             cellTicks++;
+            if (grounded || floating) {
+                pendingGrounded++;
+            }
             boolean flew = false, fell = false;
             boolean flown = false;
             if (!grounded && !floating) {
@@ -240,7 +257,19 @@ public final class RouteMemory {
                                 break;
                             }
                         }
-                        current.cells.size((on >= 0 ? on : pendingCut) + 1);
+                        // down onto slime the way has been over before, off the end of the way so far, and up off it
+                        // higher than the first time: a course that comes back round to the same slime from higher up
+                        // for the bigger bounce (Endurance 2). what's between is the way, not a miss: it stays, and the
+                        // slime is on it twice
+                        boolean again = pendingByFall && on < 0 && flew && !flewFlying && pendingGrounded <= BOUNCE_TICKS + 1
+                                && pendingCut + 1 < current.cells.size() && fy > net.minecraft.core.BlockPos.getY(current.cells.getLong(pendingCut + 1));
+                        if (again) {
+                            if (current.cells.indexOf(pendingCell) < 0 && current.cells.size() < MAX_CELLS) {
+                                current.cells.add(pendingCell);
+                            }
+                        } else {
+                            current.cells.size((on >= 0 ? on : pendingCut) + 1);
+                        }
                         pendingCut = -1;
                         dirty = true;
                     }
@@ -253,6 +282,9 @@ public final class RouteMemory {
                             if (near(current.cells.getLong(i), fx, fy, fz, 1)) {
                                 if (i < current.cells.size() - 2) {
                                     pendingCut = i;
+                                    pendingByFall = true;
+                                    pendingCell = cell;
+                                    pendingGrounded = 0;
                                     return;
                                 }
                                 back = true;
@@ -263,6 +295,9 @@ public final class RouteMemory {
                         for (int i = current.cells.size() - 1; flying && !back && i >= 0; i--) {
                             back = near(current.cells.getLong(i), fx, fy, fz, 2);
                         }
+                        if (flying && !back && uncut(fx, fy, fz)) {
+                            back = true;
+                        }
                         if (flying && !back && !current.cells.isEmpty()) {
                             // flown on somewhere new (across a gap, or up off the floor under a course and onto a part of it
                             // not on the way yet): the way so far stops where we took off, and a new one starts here
@@ -271,7 +306,19 @@ public final class RouteMemory {
                     }
                     int seen = current.cells.indexOf(cell);
                     if (seen >= 0) {
-                        current.cells.size(seen + 1); // back where we were: the loop since then goes
+                        // back where we were: the loop since then goes. kept by: a course that winds round and comes back
+                        // past a block it has been on is one jump away from being a loop (Endurance 2: all the way round
+                        // and up, a jump down the wrong side onto the checkpoint, and a fly back to where that was)
+                        LongArrayList cut = new LongArrayList(current.cells.subList(seen + 1, current.cells.size()));
+                        if (cutCells != null && cutAt > seen && cutAt <= current.cells.size()) {
+                            cut.size(cutAt - seen - 1);
+                            cut.addAll(cutCells);
+                        }
+                        if (!cut.isEmpty()) {
+                            cutCells = cut;
+                            cutAt = seen + 1;
+                        }
+                        current.cells.size(seen + 1);
                     } else if (current.cells.size() < MAX_CELLS) {
                         current.cells.add(cell);
                         dirty = true;
@@ -280,7 +327,25 @@ public final class RouteMemory {
             }
         }
 
+        // flown to (by) a cell of the loop that went: that much of the loop is the way after all, and it's back
+        boolean uncut(int fx, int fy, int fz) {
+            if (cutCells == null || current == null || current.cells.size() < cutAt || current.cells.size() > cutAt + UNCUT_SINCE) {
+                return false;
+            }
+            for (int j = cutCells.size() - 1; j >= 0; j--) {
+                if (near(cutCells.getLong(j), fx, fy, fz, 1)) {
+                    current.cells.size(cutAt);
+                    current.cells.addAll(cutCells.subList(0, j + 1));
+                    cutCells = null;
+                    dirty = true;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         void newTrail() {
+            cutCells = null;
             if (current != null && current.cells.size() < MIN_CELLS) {
                 TRAILS.remove(current);
             }
@@ -789,6 +854,21 @@ public final class RouteMemory {
             whole = w;
             bestReaches = true;
         }
+        // and the few cells of the trail before where it starts. the start is the furthest along of the trail's cells next
+        // to where we stand, which can be a cell or two on from the block we're on or the one we have to go by: off the
+        // guide, that block got no leap asked from it and counted as off the way (the ladder top under Desert's pillar,
+        // the block before the stair on Chess (harder), where the bot then waited and wandered off)
+        LongArrayList trail = joinedCells != null && order == joinedBest ? joinedCells : bestCells;
+        int at = joinedCells != null && order == joinedBest ? joinedS : bestS;
+        int back = Math.min(GUIDE_BACK, at);
+        if (back > 0) {
+            long[] longer = new long[order.length + back];
+            for (int i = 0; i < back; i++) {
+                longer[i] = trail.getLong(at - back + i);
+            }
+            System.arraycopy(order, 0, longer, back, order.length);
+            order = longer;
+        }
         Long2IntOpenHashMap index = new Long2IntOpenHashMap();
         index.defaultReturnValue(-1);
         for (int i = 0; i < order.length; i++) {
@@ -800,6 +880,8 @@ public final class RouteMemory {
     // how many more trails a guide that stops short may go on along
     // (three: Chess (harder) is four recordings end to end, the start, the tower, the long one and the finish)
     static final int JOINS = 3;
+    // how many of the trail's cells before the guide's start are part of it
+    static final int GUIDE_BACK = 8;
 
     // way (from where we are) on along trails that cross it, as far as the goal: the shortest, or null. a trail crossing
     // it is one with a cell next to one of its own (a block either way, one up or down), after which it goes on

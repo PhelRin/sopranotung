@@ -312,6 +312,15 @@ public class PathExecutor implements IPathExecutor, Helper {
             // every one since was played again, when the climb just before was right there: Lab 18's vine, six times round)
             for (int i = Math.min(pathPosition, path.length()) - 1; i >= 0; i--) {//this happens for example when you lag out and get teleported back a couple blocks
                 if (((Movement) path.movements().get(i)).getValidPositions().contains(whereAmI)) {
+                    Movement back = (Movement) path.movements().get(i);
+                    if (back instanceof baritone.pathing.movement.movements.MovementTungsten
+                            && (Math.abs(whereAmI.x - back.getSrc().x) > 1 || Math.abs(whereAmI.z - back.getSrc().z) > 1 || Math.abs(whereAmI.y - back.getSrc().y) > 1)) {
+                        // not back to a jump from anywhere but where it starts: its set is a box round its whole flight,
+                        // and it can only be played from the takeoff. (the jump two movements on backed off a block and a
+                        // half for its run up, out of its own box and into the box of the ten block leap that had just
+                        // landed there: the leap was played again from its landing, straight off the edge. Lab 11)
+                        continue;
+                    }
                     int previousPos = pathPosition;
                     if (BACK_LOG) {
                         System.out.println("[executor] back to movement " + i + " (" + path.movements().get(i) + ") from " + previousPos + " (" + movement

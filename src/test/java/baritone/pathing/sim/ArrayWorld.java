@@ -28,6 +28,8 @@ public final class ArrayWorld implements CollisionProvider {
     public static final byte LADDER_ON_WEST = 7, VINE = 8;
     // a cobblestone wall and an oak fence: a post a block and a half tall, joined to the same next door the way the game does
     public static final byte WALL = 9, FENCE = 10;
+    // a source block of water (nothing runs from it: the fluids are off, the way a parkour server has them)
+    public static final byte WATER = 11;
 
     private final byte[] blocks;
     private final int sx, sy, sz;
@@ -126,6 +128,11 @@ public final class ArrayWorld implements CollisionProvider {
     @Override
     public float speedFactor(int x, int y, int z) {
         return at(x, y, z) == SOUL_SAND ? 0.4F : 1.0F;
+    }
+
+    @Override
+    public float water(int x, int y, int z) {
+        return at(x, y, z) != WATER ? -1F : at(x, y + 1, z) == WATER ? 1F : 8F / 9F;
     }
 
     @Override
