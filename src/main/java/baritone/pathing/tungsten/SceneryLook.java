@@ -93,6 +93,13 @@ final class SceneryLook {
         // further down than both ends of it is towards where a fall puts you back
         double down = y < fy && y < line ? DOWN * (Math.min(fy, line) - y) : 0;
         Piece p = under(x, y, z);
+        if (p == null && colour != null) {
+            // nothing under it: stood on the edge of the block next door. on a course all of one thing that had better be it
+            // (Wheat, orange from start to finish: on the lip of an upside down stair on somebody's balcony, and it put us
+            // back one time in three)
+            Block edge = edgeOf(x, y, z);
+            return down + (edge != null && edge != colour ? 2 * OFF_COLOUR : 0);
+        }
         if (p == null || p.known || atAnEnd(p, x, y, z)) {
             return down;
         }
@@ -170,6 +177,17 @@ final class SceneryLook {
         }
         block = context.get(x, y, z).getBlock();
         return block instanceof LiquidBlock ? piece(x, y, z, block) : null;
+    }
+
+    // the block whose rim a player in this cell is stood on, with air under the middle of them (TungstenJumps.rimNode)
+    private Block edgeOf(int x, int y, int z) {
+        for (int d = 0; d < 4; d++) {
+            int nx = x + TungstenJumps.DIR_X[d], nz = z + TungstenJumps.DIR_Z[d];
+            if (!MovementHelper.fullyPassable(context, nx, y - 1, nz) && MovementHelper.canWalkOn(context, nx, y - 1, nz)) {
+                return context.get(nx, y - 1, nz).getBlock();
+            }
+        }
+        return null;
     }
 
     private synchronized Piece piece(int x, int y, int z, Block block) {
