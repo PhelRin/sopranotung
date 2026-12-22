@@ -65,6 +65,8 @@ public final class RunNeo {
     static final double CLEAR = 0.8;
     // the furthest on a takeoff can be: any further and the box is into the wall's face
     static final double EDGE = 0.19;
+    // enough to spare for the start to be a good one
+    static final double SURE = 0.003;
     // a takeoff past here is the last one
     static final double LAST_FROM = -0.45;
 
@@ -74,6 +76,12 @@ public final class RunNeo {
     static final double[] TURN = {8, 16, 28, 45};
     // pressed into the wall along it, and the turn in past its end
     static final double HUG = 8, IN = 25;
+
+    // where a run starts that lands from anywhere within a tenth of a block of it: the middles of the stretches that do,
+    // one a tick of hopping apart, the nearest first. two hops on the way and up; off one it's a coin toss some of the time
+    // (a hundred goes from each with the aim wobbling: all of them, against 67 to 95). the same for one neo and for five
+    // in a row, the speed round the first being the speed round the rest
+    static final double[] STARTS = {-6.79, -7.33, -7.75, -8.1, -8.43, -8.73, -9.02, -9.31, -9.59, -11.01, -11.56, -12.0, -12.36, -12.68, -12.99, -13.28};
 
     // the plan: where the run starts (u), and the ticks before the first hop
     public double startU = Double.NaN;
@@ -128,6 +136,11 @@ public final class RunNeo {
         return oz + dz * u + sz * v;
     }
 
+    /** still going round, another takeoff to come: jump is held the whole way, like anybody doing a row of these does. */
+    public boolean holdJump(double u) {
+        return neos > 1 && launched && u < endU - period;
+    }
+
     public static double lane() {
         return LANE;
     }
@@ -153,6 +166,20 @@ public final class RunNeo {
      * block: the start that lands with the most to spare. false if none does
      */
     public boolean plan(int runway) {
+        for (double u0 : STARTS) {
+            if (u0 < -runway + 0.2) {
+                break;
+            }
+            double least = Double.POSITIVE_INFINITY;
+            for (int i = -1; i <= 1 && least >= SURE; i++) {
+                least = Math.min(least, fitFrom(standingAt(u0 + 0.05 * i)) ? spare : -1);
+            }
+            if (least >= SURE && fitFrom(standingAt(u0))) {
+                startU = u0;
+                return true;
+            }
+        }
+        // (something about this one is different: every spot there is)
         double best = 0;
         for (double u0 = -runway + 0.2; u0 <= Math.min(-3.0, -runway + 5); u0 += 0.02) {
             for (int w = 0; w <= 8; w++) {
@@ -415,7 +442,9 @@ public final class RunNeo {
     double through(PlayerSim s, boolean fine) {
         PlayerSim at = s;
         double room = GOOD;
-        while (pad(at) < neos) {
+        // (two more walls is as far ahead as it needs to look: what's kept up over those is kept up over the rest)
+        int until = Math.min(neos, pad(s) + 2);
+        while (pad(at) < until) {
             int off = nextOff(at, fine);
             if (off < 0) {
                 return -1;
@@ -423,6 +452,9 @@ public final class RunNeo {
             at = toTouch(at, off);
             room = Math.min(room, touch);
             fine = false;
+        }
+        if (until < neos) {
+            return room;
         }
         double last = -9;
         for (double br : AIR_BRAKE) {

@@ -512,7 +512,10 @@ public class PathExecutor implements IPathExecutor, Helper {
                 ctx.player().setSprinting(false); // letting go of control doesn't make you stop sprinting actually
             }
             ticksOnCurrent++;
-            if (ticksOnCurrent > currentMovementOriginalCostEstimate + Baritone.settings().movementTimeoutTicks.value) {
+            double overdue = ticksOnCurrent - currentMovementOriginalCostEstimate - Baritone.settings().movementTimeoutTicks.value;
+            // (not halfway through a jump: letting go of the keys up there is a fall for certain. it gets to come down first)
+            boolean midJump = !canCancel && (!ctx.player().onGround() || movement instanceof MovementNeo);
+            if (overdue > (midJump ? 80 : 0)) {
                 // only cancel if the total time has exceeded the initial estimate
                 // as you break the blocks required, the remaining cost goes down, to the point where
                 // ticksOnCurrent is greater than recalculateCost + 100

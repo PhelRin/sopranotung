@@ -43,6 +43,11 @@ public class RunNeoTest {
         go(13, 3, 18);
     }
 
+    @Test
+    public void fiveInARowOffSevenBlocks() {
+        go(7, 5, 18);
+    }
+
     private static void go(int runway, int neos, int enough) {
         ArrayWorld w = world(runway, neos);
         long plan0 = System.nanoTime(), worst = 0;

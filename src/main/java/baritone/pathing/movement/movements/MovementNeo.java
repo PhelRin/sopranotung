@@ -63,7 +63,7 @@ public class MovementNeo extends Movement implements CurvedMovement {
 
     // the triple neo from right behind the wall: off a run of bunny hops, see RunNeo. the runway it wants (counted further
     // than the table's MAX_RUNWAY) and the most it looks for
-    static final int RUN_MIN_RUNWAY = 12, RUN_MAX_RUNWAY = 14;
+    static final int RUN_MIN_RUNWAY = 7, RUN_MAX_RUNWAY = 14;
     // the most of them one straight after the other it goes for (see RunNeo), four blocks each
     static final int MAX_CHAIN = 5;
     private static final boolean RUN_LOG = System.getenv("SOPRANO_NEO_LOG") != null;
@@ -209,7 +209,7 @@ public class MovementNeo extends Movement implements CurvedMovement {
     }
 
     private static double runCost(CalculationContext context, int runway, int neos) {
-        double back = runway - 0.5;
+        double back = RUN_MIN_RUNWAY - 0.2; // (RunNeo.STARTS: the nearest does)
         double ticks = back * WALK_ONE_BLOCK_COST + SNEAK_STRETCH * SNEAK_EXTRA + SETTLE_TICKS + back / 0.3 + FLIGHT_TICKS * neos;
         return context.biasJump(ticks + (2 + neos) * context.jumpPenalty);
     }
@@ -764,7 +764,7 @@ public class MovementNeo extends Movement implements CurvedMovement {
         if (k.forward() > 0) {
             state.setInput(Input.MOVE_FORWARD, true);
         }
-        if (k.jump()) {
+        if (k.jump() || !player.onGround() && rn.holdJump(u)) {
             state.setInput(Input.JUMP, true);
         }
         if (k.sprint()) {
