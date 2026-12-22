@@ -462,6 +462,16 @@ public final class FallFloor {
             }
             if (teleported && !settling && fell) {
                 falls++;
+                if (lowBlock == null) {
+                    // put back a moment before touching down: the server had us in the cell over it already. it's that block,
+                    // not how low it is (River's first steps: "stay over y 94", and the finish is at y 92)
+                    long under = about(p.level(), lastX, lastY, lastZ, fallSpeed);
+                    if (under != Long.MIN_VALUE) {
+                        lowCell = under;
+                        lowBlock = p.level().getBlockState(net.minecraft.core.BlockPos.of(under)).getBlock();
+                        lowY = net.minecraft.core.BlockPos.getY(under) + 1;
+                    }
+                }
                 if (lowBlock != null) {
                     // came down on lowBlock and got put back: standing on that, that low, is what does it
                     int feet = (int) Math.floor(lowY + 0.1251);
@@ -478,6 +488,15 @@ public final class FallFloor {
                     // never touched down, put back in mid air: that low is somewhere the server won't have us
                     // (a trail that goes lower than that went fine: some block we came down on, not the height, did it)
                     int floor = Math.min((int) Math.floor(lowY + 1.0E-3) + 1, RouteMemory.trailLow(lastX, lastZ));
+                    // (nor lower than somewhere we've stood and were fine, or than where we're going)
+                    for (Fine f : FINE) {
+                        if (Math.abs(net.minecraft.core.BlockPos.getX(f.cell()) - lastX) <= AROUND && Math.abs(net.minecraft.core.BlockPos.getZ(f.cell()) - lastZ) <= AROUND) {
+                            floor = Math.min(floor, net.minecraft.core.BlockPos.getY(f.cell()) + 1);
+                        }
+                    }
+                    if (goal instanceof baritone.api.pathing.goals.GoalBlock g && Math.abs(g.x - lastX) <= 2 * AROUND && Math.abs(g.z - lastZ) <= 2 * AROUND) {
+                        floor = Math.min(floor, g.y);
+                    }
                     if (floor > learned(lastX, lastZ)) {
                         FLOORS.add(new Learned((int) Math.floor(lastX), (int) Math.floor(lastZ), floor));
                         generation++;
@@ -559,8 +578,33 @@ public final class FallFloor {
         } else if (!Double.isNaN(lowY)) {
             lowY = Math.min(lowY, y);
         }
+        fallSpeed = Double.isNaN(lastZ) ? 0 : Math.max(0, lastY - y);
         lastX = x;
         lastY = y;
         lastZ = z;
+    }
+
+    private static double fallSpeed;
+
+    // the block a player falling at speed from x y z comes down on in the next couple of ticks, Long.MIN_VALUE for none
+    private static long about(Level level, double x, double y, double z, double speed) {
+        double reach = 2 * speed + 0.3;
+        net.minecraft.world.phys.AABB box = new net.minecraft.world.phys.AABB(x - 0.3, y - reach, z - 0.3, x + 0.3, y, z + 0.3);
+        long best = Long.MIN_VALUE;
+        double top = -1.0E9, off = 0;
+        for (net.minecraft.core.BlockPos at : net.minecraft.core.BlockPos.betweenClosed(net.minecraft.util.Mth.floor(box.minX), net.minecraft.util.Mth.floor(box.minY) - 1, net.minecraft.util.Mth.floor(box.minZ),
+                net.minecraft.util.Mth.floor(box.maxX), net.minecraft.util.Mth.floor(box.maxY), net.minecraft.util.Mth.floor(box.maxZ))) {
+            net.minecraft.world.phys.shapes.VoxelShape shape = level.getBlockState(at).getCollisionShape(level, at);
+            if (shape.isEmpty()) {
+                continue;
+            }
+            double t = at.getY() + shape.max(net.minecraft.core.Direction.Axis.Y), o = Math.hypot(at.getX() + 0.5 - x, at.getZ() + 0.5 - z);
+            if (t <= y + 1.0E-4 && t >= y - reach && (t > top + 1.0E-6 || t > top - 1.0E-6 && o < off)) {
+                top = t;
+                off = o;
+                best = at.asLong();
+            }
+        }
+        return best;
     }
 }

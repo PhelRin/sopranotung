@@ -180,6 +180,10 @@ public final class TungstenJumps {
         }
     }
 
+    static void unscout(BetterBlockPos src, BetterBlockPos dest) {
+        SCOUTED.remove(new Pair(src, dest));
+    }
+
     // which version of the blocks round a jump it was worked out for
     private static long scoutedGen(Jump j) {
         return baritone.utils.ChunkGens.of(Math.min(j.src().x, j.dest().x) - 4, Math.min(j.src().z, j.dest().z) - 4,

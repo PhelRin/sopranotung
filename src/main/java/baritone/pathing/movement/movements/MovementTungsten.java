@@ -37,6 +37,7 @@ import baritone.pathing.tungsten.JumpPilot;
 import baritone.pathing.tungsten.JumpPolicy;
 import baritone.pathing.tungsten.Keys;
 import baritone.pathing.tungsten.Landing;
+import baritone.pathing.tungsten.CourseScout;
 import baritone.pathing.tungsten.SafeCollision;
 import baritone.pathing.tungsten.SimState;
 import baritone.pathing.tungsten.TungstenJumps;
@@ -370,7 +371,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
                 return state.setStatus(MovementStatus.SUCCESS);
             case STUCK:
                 if (++stuckTicks > STUCK + SEARCH_WAIT) {
-                    logDebug("tungsten jump: can't get going");
+                    refused("can't get going");
                     return state.setStatus(MovementStatus.UNREACHABLE);
                 }
                 return noRuleFromHere(state, player, land);
@@ -527,7 +528,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             if (!searching.isDone()) {
                 if (++waitTicks > SEARCH_WAIT) {
                     searching.cancel(true);
-                    logDebug("tungsten jump: the search is taking too long");
+                    refused("the search is taking too long");
                     return state.setStatus(MovementStatus.UNREACHABLE);
                 }
                 return state; // stand still while it thinks
@@ -535,7 +536,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             TungstenSearch.Plan found = searching.isCompletedExceptionally() ? null : searching.getNow(null);
             searching = null;
             if (found == null || found.ticks() == 0) {
-                logDebug("tungsten jump: nothing works from here");
+                refused("nothing works from here");
                 return state.setStatus(MovementStatus.UNREACHABLE);
             }
             logDebug("tungsten jump: searched " + found.nodes() + " nodes for a " + found.ticks() + " tick plan");
@@ -550,8 +551,15 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             pilot.track(found);
             return state; // the plan starts from where we stand now, next tick
         }
-        logDebug("tungsten jump: nothing works from here");
+        refused("nothing works from here");
         return state.setStatus(MovementStatus.UNREACHABLE);
+    }
+
+    // stood at the start of it and it won't go: the way isn't by this jump the way it was worked out
+    private void refused(String why) {
+        logDebug("tungsten jump: " + why);
+        dumpTrace(why);
+        CourseScout.refused(src, dest);
     }
 
     // what a searched plan stands on between the takeoff and the landing that the course doesn't: a block that's put us back

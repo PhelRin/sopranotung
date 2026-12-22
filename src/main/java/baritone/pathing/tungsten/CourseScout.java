@@ -51,9 +51,10 @@ import java.util.function.BooleanSupplier;
 public final class CourseScout {
 
     // how sure we are of a step
-    private static final int GUESS = 0, NOT_BY_RULE = 1, NOT_AT_A_GLANCE = 2, SURE = 3, NO = 4;
-    // what not being sure yet costs, in ticks: tried once by the rule and it said no, then by a quick search and nothing
-    private static final double[] DOUBT = {6, 120, 500, 0, 0};
+    private static final int GUESS = 0, NOT_BY_RULE = 1, NOT_AT_A_GLANCE = 2, HARD = 3, SURE = 4, NO = 5;
+    // what not being sure yet costs, in ticks: tried once by the rule and it said no, then by a quick search and nothing,
+    // then by the full one for a while
+    private static final double[] DOUBT = {6, 120, 500, 1500, 0, 0};
     // a step by way of slime is only ever taken when there's nothing plainer
     private static final double BOUNCE_DOUBT = 60;
     static final int JUMP = 1, BOUNCE = 2, LEAP = 3, MOVE = 0;
@@ -130,6 +131,15 @@ public final class CourseScout {
     private final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap standable = new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
     private final Moves[] moves;
     private int pass, rule, quick, deep;
+    // nothing gets there that keeps off all of what has put us back: some of that must be wrong then (a put back doesn't say
+    // what for). through it if need be, as little as there's a way with
+    private boolean relaxed;
+    private static final double BAD = 1500;
+    // down on a big floor, by the shape of courses that's what puts you back (the ground a course stands over, the lava, the
+    // river): not known until it does, but looked at last
+    private static final int BIG_FLOOR = 60;
+    private static final double ONTO_FLOOR = 150, ALONG_FLOOR = 8;
+    private final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap floors = new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
     static final boolean LOG = System.getenv("SOPRANO_SCOUT_LOG") != null;
 
     // what came of looking into a jump, for the next time through the same course: after a fall, or with more ruled out. the
@@ -147,6 +157,16 @@ public final class CourseScout {
     private static long gen(Edge e) {
         return baritone.utils.ChunkGens.of(Math.min(e.from.x, e.to.x) - 4, Math.min(e.from.z, e.to.z) - 4, Math.max(e.from.x, e.to.x) + 4, Math.max(e.from.z, e.to.z) + 4);
     }
+
+    // the bot stood at the start of this jump and couldn't get it to go as it was worked out: looked into deeper the first time
+    // (another way to do it), and not taken after that
+    public static void refused(BetterBlockPos from, BetterBlockPos to) {
+        TungstenJumps.unscout(from, to);
+        LOOKED.replaceAll((k, l) -> !k.from().equals(from) || !k.to().equals(to) || l.stage() != SURE ? l
+                : new Looked(k.kind() == JUMP && REFUSED.add(k) ? NOT_AT_A_GLANCE : NO, null, l.gen()));
+    }
+
+    private static final java.util.Set<Key> REFUSED = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     // the last goes at a goal that came to nothing: not tried over and over from the same spot, standing there
     private record Tried(Goal goal, BetterBlockPos from, int floors, int times) {}
@@ -239,7 +259,16 @@ public final class CourseScout {
             while (System.currentTimeMillis() - t0 < ms && !cancelled.getAsBoolean()) {
                 List<Edge> way = way();
                 if (way == null) {
-                    exhausted = !cancelled.getAsBoolean();
+                    if (cancelled.getAsBoolean()) {
+                        break;
+                    }
+                    if (!relaxed) {
+                        relaxed = true;
+                        nodes.clear();
+                        standable.clear();
+                        continue;
+                    }
+                    exhausted = true;
                     break;
                 }
                 if (work(way, pool, t0 + ms)) {
@@ -320,7 +349,55 @@ public final class CourseScout {
     }
 
     private boolean bad(int x, int y, int z) {
-        return y < context.avoidBelowY && y < start.y
+        return !relaxed && putsBack(x, y, z);
+    }
+
+    // extra, for where a step ends
+    private double ground(Node from, int x, int y, int z) {
+        double more = relaxed && putsBack(x, y, z) ? BAD : 0;
+        return more + (!bigFloor(x, y, z) ? 0 : bigFloor(from.x, from.y, from.z) ? ALONG_FLOOR : ONTO_FLOOR);
+    }
+
+    // stood on, or as good as, that's joined to a lot more of the same height
+    private boolean bigFloor(int x, int y, int z) {
+        long k = BlockPos.asLong(x, y, z);
+        if (floors.containsKey(k)) {
+            return floors.get(k);
+        }
+        it.unimi.dsi.fastutil.longs.LongOpenHashSet in = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+        java.util.ArrayDeque<Long> todo = new java.util.ArrayDeque<>();
+        in.add(k);
+        todo.add(k);
+        boolean big = false;
+        while (!todo.isEmpty() && !big) {
+            long c = todo.poll();
+            int cx = BlockPos.getX(c), cy = BlockPos.getY(c), cz = BlockPos.getZ(c);
+            for (int d = 0; d < 4; d++) {
+                int nx = cx + (d == 0 ? 1 : d == 1 ? -1 : 0), nz = cz + (d == 2 ? 1 : d == 3 ? -1 : 0);
+                for (int ny = cy - 1; ny <= cy + 1; ny++) {
+                    long n = BlockPos.asLong(nx, ny, nz);
+                    if (!in.contains(n) && context.isLoaded(nx, nz) && MovementHelper.canWalkOn(context, nx, ny - 1, nz) && MovementHelper.canWalkThrough(context, nx, ny, nz)
+                            && MovementHelper.canWalkThrough(context, nx, ny + 1, nz)) {
+                        in.add(n);
+                        todo.add(n);
+                        big |= floors.get(n);
+                    }
+                }
+            }
+            big |= in.size() >= BIG_FLOOR;
+        }
+        if (big) {
+            floors.put(k, true);
+        } else {
+            for (long c : in) {
+                floors.put(c, false);
+            }
+        }
+        return big;
+    }
+
+    private boolean putsBack(int x, int y, int z) {
+        return y < context.avoidBelowY && y < start.y && !goal.isInGoal(x, y, z)
                 || baritone.behavior.FallFloor.deadly(context.get(x, y - 1, z).getBlock(), x, y, z)
                 || baritone.api.utils.IPlayerContext.smallFloor(context.get(x, y, z).getBlock());
     }
@@ -356,6 +433,7 @@ public final class CourseScout {
                 }
                 Node to = node(res.x, res.y, res.z);
                 Edge e = new Edge(n, to, MOVE, res.cost, SURE);
+                e.missed += ground(n, res.x, res.y, res.z);
                 out.add(e);
                 to.in.add(e);
                 sure.add(to);
@@ -380,13 +458,51 @@ public final class CourseScout {
                     double dist = Math.sqrt(dx * dx + dz * dz), reach = TungstenJumps.reach(context, dy);
                     Edge e = new Edge(n, to, JUMP, 8 + dist * ActionCosts.SPRINT_ONE_BLOCK_COST, GUESS);
                     e.doubt = 40 * Math.max(0, dist / reach - 0.7);
+                    e.missed += ground(n, x + dx, y + dy, z + dz);
                     out.add(e);
                     to.in.add(e);
                 }
             }
         }
+        squeezes(n, out);
         bounces(n, out);
         return out;
+    }
+
+    // under something low that a player standing on this floor just fits under (a top slab over a row of bottom slabs), which
+    // the grid's whole blocks say is shut: straight through to the first place with room to stand
+    private void squeezes(Node n, List<Edge> out) {
+        for (int d = 0; d < 4; d++) {
+            int ox = d == 0 ? 1 : d == 1 ? -1 : 0, oz = d == 2 ? 1 : d == 3 ? -1 : 0;
+            for (int i = 1; i <= SQUEEZE; i++) {
+                int x = n.x + ox * i, z = n.z + oz * i;
+                if (!context.isLoaded(x, z)) {
+                    break;
+                }
+                if (i > 1 && stand(x, n.y, z)) {
+                    Edge e = new Edge(n, node(x, n.y, z), JUMP, 10 + i * ActionCosts.WALK_ONE_BLOCK_COST, GUESS);
+                    out.add(e);
+                    e.to.in.add(e);
+                    break;
+                }
+                if (!lowRoom(x, n.y, z)) {
+                    break;
+                }
+            }
+        }
+    }
+
+    private static final int SQUEEZE = 5;
+    private static final long QUICK_BOUNCE_MS = 1200, DEEP_MS = 2500;
+
+    private boolean lowRoom(int x, int y, int z) {
+        net.minecraft.world.phys.shapes.VoxelShape floor = shape(x, y - 1, z), head = shape(x, y + 1, z);
+        return !floor.isEmpty() && MovementHelper.fullyPassable(context, x, y, z) && !head.isEmpty()
+                && head.min(net.minecraft.core.Direction.Axis.Y) + 2 - floor.max(net.minecraft.core.Direction.Axis.Y) >= 1.8;
+    }
+
+    private net.minecraft.world.phys.shapes.VoxelShape shape(int x, int y, int z) {
+        return context.get(x, y, z).getCollisionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
     }
 
     // down onto slime somewhere under us and up off it to somewhere no jump goes
@@ -443,6 +559,7 @@ public final class CourseScout {
                         Edge e = new Edge(n, node(tx, dy, tz), BOUNCE, 30 + across * ActionCosts.SPRINT_ONE_BLOCK_COST, NOT_BY_RULE);
                         e.slime = new double[]{s[0] + 0.5, s[2] + 0.5};
                         e.doubt = BOUNCE_DOUBT - DOUBT[NOT_BY_RULE] + 10 * Math.max(0, Math.sqrt(dx * dx + dz * dz) - 4);
+                        e.missed += ground(n, tx, dy, tz);
                         out.add(e);
                     }
                 }
@@ -482,7 +599,7 @@ public final class CourseScout {
         }
         boolean knew = false;
         for (Edge e : later) {
-            knew |= e.kind != JUMP && known(e);
+            knew |= e.kind != JUMP && e.stage == NOT_BY_RULE && known(e);
         }
         if (knew) {
             return false;
@@ -512,7 +629,10 @@ public final class CourseScout {
             boolean isQuick = stage == NOT_BY_RULE;
             batch.add(e);
             asked.add(pool.submit(() -> {
-                TungstenSearch.CANCELLED.set(() -> cancelled.getAsBoolean() || Thread.currentThread().isInterrupted() || System.currentTimeMillis() > until);
+                // (a bounce that goes is found in a fraction of a second, one that doesn't takes seconds to say so)
+                // the full search the same: most of what it finds it finds soon
+                long stop = Math.min(until, System.currentTimeMillis() + (isQuick && e.kind == BOUNCE ? QUICK_BOUNCE_MS : stage == NOT_AT_A_GLANCE ? DEEP_MS : 600_000));
+                TungstenSearch.CANCELLED.set(() -> cancelled.getAsBoolean() || Thread.currentThread().isInterrupted() || System.currentTimeMillis() > stop);
                 try {
                     return look(e.kind, snap, src, at[2], land, region, via, isQuick);
                 } catch (RuntimeException ex) {
@@ -553,7 +673,7 @@ public final class CourseScout {
                 over = true; // (stopped half way through looking: that says nothing about it)
                 continue;
             } else {
-                notFound(e, stage == NOT_BY_RULE && e.kind == JUMP ? NOT_AT_A_GLANCE : NO);
+                notFound(e, e.kind == LEAP || stage == HARD ? NO : stage + 1);
             }
             keep(e);
         }
@@ -622,6 +742,7 @@ public final class CourseScout {
             Node from = order.get(n).getKey();
             Edge leap = new Edge(from, e.to, LEAP, order.get(n).getValue() + e.cost, NOT_BY_RULE);
             leap.doubt = LEAP_DOUBT - DOUBT[NOT_BY_RULE];
+            leap.missed += ground(from, e.to.x, e.to.y, e.to.z);
             from.out.add(leap);
         }
     }
