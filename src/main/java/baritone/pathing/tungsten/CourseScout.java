@@ -23,6 +23,7 @@ import baritone.api.utils.BetterBlockPos;
 import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.Moves;
+import baritone.pathing.sim.PlayerSim;
 import baritone.utils.pathing.MutableMoveResult;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
@@ -103,6 +104,8 @@ public final class CourseScout {
         double[] slime;
         TungstenJumps.Jump jump;
         double doubt;
+        // ticks played out the last time it was looked into (for the log)
+        volatile long worked;
         // what it costs for having been missed in the game before (RouteMemory)
         double missed;
         // how many like it have been looked into and found nothing: from about there to about here
@@ -516,7 +519,11 @@ public final class CourseScout {
     private static final int SQUEEZE = 5;
     // (the grid's hop doesn't know its floor is throwing it about)
     private static final double OFF_SLIME_HOP = 200, BY_FEEL = 90, TURN_ON_ICE = 60;
-    private static final long QUICK_BOUNCE_MS = 400, DEEP_MS = 2500;
+    // how much looking into a jump gets, in ticks played out in the sim. not in time: what's found in a second depends on the
+    // computer and on what else it's doing, and with it the way that's taken, so what goes here has to go there too
+    private static final long QUICK_BOUNCE = Long.getLong("scout.bounce", 270_000), QUICK = Long.getLong("scout.quick", 400_000), DEEP = Long.getLong("scout.deep", 600_000), HARDEST = Long.getLong("scout.hard", 6_000_000);
+    // looked into at once, however many threads there are for it (the same reason)
+    private static final int AT_ONCE = Integer.getInteger("scout.batch", 4);
 
     private boolean lowRoom(int x, int y, int z) {
         net.minecraft.world.phys.shapes.VoxelShape floor = shape(x, y - 1, z), head = shape(x, y + 1, z);
@@ -637,7 +644,7 @@ public final class CourseScout {
         List<Edge> batch = new ArrayList<>();
         List<Future<TungstenSearch.Plan>> asked = new ArrayList<>();
         for (Edge e : later) {
-            if (e.stage != stage || batch.size() >= threads) {
+            if (e.stage != stage || batch.size() >= AT_ONCE) {
                 break;
             }
             Landing land = TungstenJumps.landing(context, e.to.pos());
@@ -655,14 +662,16 @@ public final class CourseScout {
             asked.add(pool.submit(() -> {
                 // (a bounce that goes is found in a fraction of a second, one that doesn't takes seconds to say so)
                 // the full search the same: most of what it finds it finds soon
-                long stop = Math.min(until, System.currentTimeMillis() + (isQuick && e.kind == BOUNCE ? QUICK_BOUNCE_MS : stage == NOT_AT_A_GLANCE ? DEEP_MS : 600_000));
-                TungstenSearch.CANCELLED.set(() -> cancelled.getAsBoolean() || Thread.currentThread().isInterrupted() || System.currentTimeMillis() > stop);
+                long before = PlayerSim.ticks(), most = isQuick ? e.kind == BOUNCE ? QUICK_BOUNCE : QUICK : stage == NOT_AT_A_GLANCE ? DEEP : HARDEST;
+                TungstenSearch.CANCELLED.set(() -> PlayerSim.ticks() - before > most || cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()
+                        || System.currentTimeMillis() > until);
                 try {
                     return look(e.kind, snap, src, at[2], land, region, via, isQuick);
                 } catch (RuntimeException ex) {
                     return null;
                 } finally {
                     TungstenSearch.CANCELLED.remove();
+                    e.worked = PlayerSim.ticks() - before;
                 }
             }));
         }
@@ -683,7 +692,7 @@ public final class CourseScout {
             }
             if (LOG) {
                 System.out.println("[scout] " + (stage == NOT_BY_RULE ? "quick " : "deep ") + (e.kind == BOUNCE ? "bounce " : e.kind == LEAP ? "leap " : "") + e.from.pos() + " -> " + e.to.pos() + ": "
-                        + (plan == null ? "no" : plan.ticks() + " ticks" + (look.brushed(new TungstenJumps.Jump(e.from.pos(), e.to.pos(), 0, JumpPolicy.Variant.EDGE, List.copyOf(plan.states()), plan)) > 0 ? " over scenery" : "")) + ", " + (System.currentTimeMillis() - t) + " ms");
+                        + (plan == null ? "no" : plan.ticks() + " ticks" + (look.brushed(new TungstenJumps.Jump(e.from.pos(), e.to.pos(), 0, JumpPolicy.Variant.EDGE, List.copyOf(plan.states()), plan)) > 0 ? " over scenery" : "")) + ", " + (System.currentTimeMillis() - t) + " ms " + e.worked / 1000 + " kt");
             }
             if (plan != null && plan.ticks() > 0) {
                 TungstenJumps.Jump j = new TungstenJumps.Jump(e.from.pos(), e.to.pos(), context.biasJump(plan.ticks() * TungstenJumps.LEAP_COST + context.jumpPenalty),

@@ -86,6 +86,9 @@ public final class HopChain {
         }
         for (int back : BACKS) {
             for (int run = -1; run <= MAX_RUN; run++) {
+                if (TungstenSearch.stopped()) {
+                    return null;
+                }
                 for (double[] aim : aims) {
                     double ax = aim[0], az = aim[1];
                     TungstenSearch.Plan p = fly(world, src, floorY, land, back, run, ax, az, Double.NaN, Double.NaN, 0F);
@@ -108,6 +111,9 @@ public final class HopChain {
         double ux = dx / dist, uz = dz / dist;
         for (double behind : SPOT_BACK) {
             for (double side : SPOT_SIDE) {
+                if (TungstenSearch.stopped()) {
+                    return null;
+                }
                 double[] spot = {src.x + 0.5 + clamp(px * side - ux * behind), src.z + 0.5 + clamp(pz * side - uz * behind)};
                 for (double[] aim : wide) {
                     double ax = aim[0], az = aim[1];
@@ -133,6 +139,9 @@ public final class HopChain {
         for (double[] via : vias(world, src, floorY, land)) {
             for (int back : BACKS) {
                 for (int run = -1; run <= MAX_RUN; run++) {
+                    if (TungstenSearch.stopped()) {
+                        return null;
+                    }
                     for (double inset : VIA_INSETS) {
                         double vx = Math.max(via[0] + inset, Math.min(via[0] + 1 - inset, land.centerX()));
                         double vz = Math.max(via[1] + inset, Math.min(via[1] + 1 - inset, land.centerZ()));

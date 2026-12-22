@@ -29,6 +29,19 @@ public interface CollisionProvider {
         return null;
     }
 
+    /**
+     * the furthest any block's boxes stick out of its own cell, sideways or down: how much further than the box asked about
+     * there's a point in looking. a block is what it'd have to be for one that doesn't say
+     */
+    default double spill() {
+        return 1.0;
+    }
+
+    /** the same upwards (a fence is half a block taller than its cell). */
+    default double spillUp() {
+        return 1.0;
+    }
+
     // false for anything the sim does not do the maths for. standing in or on one of these makes the sim give up instead of
     // lying. fluids, climbables, cobwebs, powder snow and so on never are. a provider that also answers the questions below
     // (friction, speed and jump factors, bounce) can call ice, slime and soul sand plain, one that doesn't must not

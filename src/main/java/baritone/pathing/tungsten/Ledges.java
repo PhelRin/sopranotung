@@ -396,6 +396,9 @@ public final class Ledges {
             if (u < 0 || cost[u] >= best) {
                 break;
             }
+            if (TungstenSearch.stopped()) {
+                return null;
+            }
             done[u] = true;
             Ledge a = ledges.get(u);
             if (DEBUG) {
@@ -428,6 +431,9 @@ public final class Ledges {
             List<Edge> onwards = new ArrayList<>(shotsFrom(world, place, a, land, landFloor, known));
             for (Ledge b : ledges) {
                 if (b != a && near(a, b)) {
+                    if (TungstenSearch.stopped()) {
+                        return null;
+                    }
                     // (at the ones that put us back too: a hop aimed at the glass under a ladder is what catches the ladder)
                     onwards.addAll(known.computeIfAbsent(a.id() * 1000L + b.id(), k -> edges(world, place, a, b, land, landFloor)));
                 }

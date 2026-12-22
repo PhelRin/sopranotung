@@ -29,6 +29,11 @@ public class ScoutDebug {
         String json = System.getenv("SCOUT_JSON");
         Assume.assumeTrue("set SCOUT_JSON", json != null);
         ItemFixture.boot();
+        String tables = System.getenv("SCOUT_TABLES"); // (a baritone folder: its jump tables, instead of working them out meanwhile)
+        if (tables != null) {
+            baritone.pathing.movement.movements.MovementNeo.setTableFile(java.nio.file.Path.of(tables, "neo-table.txt"));
+            baritone.pathing.movement.movements.MovementMomentum.setTableFile(java.nio.file.Path.of(tables, "momentum-table.txt"));
+        }
         Settings s = BaritoneAPI.getSettings();
         s.allowParkour.value = true;
         s.allowParkourAscend.value = true;

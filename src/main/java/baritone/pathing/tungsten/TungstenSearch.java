@@ -102,6 +102,12 @@ public final class TungstenSearch {
     // inside Ledges and HopChain see it too). null for never
     public static final ThreadLocal<BooleanSupplier> CANCELLED = new ThreadLocal<>();
 
+    /** Whether whoever asked this thread for a jump doesn't want it any more, or has had as much of it as they'll pay for. */
+    static boolean stopped() {
+        BooleanSupplier c = CANCELLED.get();
+        return c != null && c.getAsBoolean();
+    }
+
     // search from start's state to standing still on the landing. budget is sim ticks (a few microseconds each). cancelled is
     // checked every so often, null for never. null if nothing turned up in the budget
     public static Plan search(PlayerSim start, Landing land, Region region, long budget, BooleanSupplier cancelled) {
