@@ -329,7 +329,7 @@ public class MovementDiagonal extends Movement {
 
         if (ctx.playerFeet().equals(dest)) {
             return state.setStatus(MovementStatus.SUCCESS);
-        } else if (!playerInValidPosition() && !(MovementHelper.isLiquid(ctx, src) && getValidPositions().contains(ctx.playerFeet().above()))) {
+        } else if (!playerInValidPosition() && !offTheLowStep() && !(MovementHelper.isLiquid(ctx, src) && getValidPositions().contains(ctx.playerFeet().above()))) {
             return state.setStatus(MovementStatus.UNREACHABLE);
         }
 
@@ -446,5 +446,12 @@ public class MovementDiagonal extends Movement {
         }
 
         return nbrX == otherX && nbrZ == otherZ;
+    }
+
+    // up to half a block down with the middle of us over the corner: on the low half of the stair we're leaving or getting to,
+    // or on the way down to it, and still on our way. given up on there, the path was dropped in the middle of the step and we
+    // slid off (Aqua's ring of stairs)
+    private boolean offTheLowStep() {
+        return ctx.player().position().y > Math.min(src.y, dest.y) - 0.55 && getValidPositions().contains(ctx.playerFeet().above());
     }
 }

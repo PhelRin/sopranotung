@@ -1035,7 +1035,7 @@ public final class TungstenJumps {
     // room to fly through and nothing to stand on
     private static boolean hole(CalculationContext context, int x, int y, int z) {
         return MovementHelper.fullyPassable(context, x, y, z) && MovementHelper.fullyPassable(context, x, y + 1, z)
-                && !MovementHelper.canWalkOn(context, x, y - 1, z);
+                && (!MovementHelper.canWalkOn(context, x, y - 1, z) || context.notGround != null && context.notGround.at(x, y, z));
     }
 
     // from one rim of a pillar round its post to another (RimWalk): two rim nodes on the same level, both next to the same

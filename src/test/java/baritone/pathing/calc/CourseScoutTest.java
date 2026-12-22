@@ -133,4 +133,56 @@ public class CourseScoutTest {
         assertNull(r.steps());
         assertTrue(r.exhausted());
     }
+
+    @Test
+    public void nobodyHasToBeToldAboutTheSand() {
+        // the same floor and pads as above, and nothing has ever put us back: anyone can see which of the two is the course
+        for (int x = 1000; x <= 1012; x++) {
+            for (int z = -4; z <= 1; z++) {
+                world.set(x, 60, z, Blocks.SAND.defaultBlockState());
+            }
+        }
+        for (int[] p : new int[][]{{999, 0}, {1001, 3}, {1005, 4}, {1009, 4}, {1012, 3}, {1014, 0}}) {
+            block(p[0], 62, p[1]);
+        }
+        CourseScout.Result r = scout(999, 63, 0, 1014, 63, 0);
+        joined(r, new BetterBlockPos(999, 63, 0), new BetterBlockPos(1014, 63, 0));
+        for (CourseScout.Step s : r.steps()) {
+            assertEquals(63, s.to().y);
+        }
+    }
+
+    @Test
+    public void steppingStonesAreNotTheRiver() {
+        // stones that are the top of one big rock, sticking out of a sheet of glass at the same height: by what's joined up
+        // underneath it's the stones that are the bigger thing
+        for (int x = 1200; x <= 1217; x++) {
+            for (int z = -4; z <= 4; z++) {
+                boolean stone = z == 0 && x % 4 < 2;
+                world.set(x, 60, z, (stone ? Blocks.STONE : Blocks.GLASS).defaultBlockState());
+                block(x, 59, z);
+                block(x, 58, z);
+            }
+        }
+        CourseScout.Result r = scout(1200, 61, 0, 1217, 61, 0);
+        joined(r, new BetterBlockPos(1200, 61, 0), new BetterBlockPos(1217, 61, 0));
+        for (CourseScout.Step s : r.steps()) {
+            assertTrue(s.to() + " is on the glass", s.to().z == 0 && s.to().x % 4 < 2);
+        }
+    }
+
+    @Test
+    public void notOverATree() {
+        for (int[] p : new int[][]{{1400, 0}, {1403, 4}, {1407, 4}, {1410, 0}}) {
+            block(p[0], 63, p[1]);
+        }
+        for (int x = 1403; x <= 1407; x += 4) {
+            world.set(x, 63, 0, Blocks.OAK_LEAVES.defaultBlockState());
+        }
+        CourseScout.Result r = scout(1400, 64, 0, 1410, 64, 0);
+        joined(r, new BetterBlockPos(1400, 64, 0), new BetterBlockPos(1410, 64, 0));
+        for (CourseScout.Step s : r.steps()) {
+            assertTrue(s.to() + " is on the leaves", s.to().z != 0 || s.to().x == 1410);
+        }
+    }
 }

@@ -1,8 +1,55 @@
-# Parkour Lab v8 (bot v24)
+# Parkour Lab v8 (bot v25)
 
 A test course for Soprano's parkour: 26 sections, each aimed at one kind of jump, ending in a finale that strings a bit of every section together. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
 
 The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs east (+x) for about 890 blocks. Gold pads are checkpoints. Fall below y 140, or into lava, and you're put back on your last one.
+
+## What's new in bot v25 (same course, same fifteen levels)
+
+**It finishes levels nobody has shown it without falling.** v24 found its own way through, and paid for it: most of the falls in a pass were the bot finding out which blocks put it back, by standing on them. A player doesn't have to: they look. So does the bot now (`SceneryLook`).
+
+Nothing in the blocks says which ones put you back. What does tell them apart, on the recorded levels, is how much of the same shows side by side:
+
+- nearly every block a recording stood on shows a patch of 22 or less of its kind; nearly every one beside the course that puts you back shows 60 or more (a river, a beach, a glass floor)
+- what *shows*, not what it's joined to underneath: River's stepping stones are the top of a rock of 131,156 blocks
+- nobody ever stood on leaves
+- a course mostly goes on in what it's made of, and further down than both its ends is towards the fall
+
+It's a price and not a rule. Where the only way is along the ground it goes along the ground, and a patch it has stood on and been fine is fine. What a jump brushes on the way counts as well as where it ends (Wheat: a run up by way of the leaves beside it). Ground that looks to put you back is there to be jumped over, level with the course or not.
+
+And four misses that weren't about knowing:
+
+- The scout works out every hop of two blocks or more with the sim. The grid's own (`MovementParkour`, `MovementNeo`) are flown by feel, and Endurance's 1543 96 1155 to 1543 97 1153, off a single block just stepped up onto, was missed the first time in every run.
+- A diagonal step from stair to stair dips half a block with the middle of us over the corner. That was "not where we should be", the path was dropped in the middle of the step, and we slid off (Aqua's ring of stairs).
+- No cutting corners on ice: a diagonal at the end of a strip of it goes on the way it was going, off the side (the Lab's section 19, found by the check below).
+- Only the very thing the start and the finish stand on is sure to be fine, not whatever is near them.
+
+**In game, nothing remembered** (harness/blind25.sh, the game started afresh before each pass, one try a level). The second and third passes are one build; the last is that and the ice below:
+
+| Level | v24 (two passes) | v25 (three passes, 0 falls in all of them) | v25 as it is, 0 falls |
+|---|---|---|---|
+| Snow | 24 s and 22 s, 0 and 0 falls | 22, 26 and 22 s | 24 s |
+| Candy | 28 s and 26 s, 0 and 0 falls | 26, 26 and 26 s | 28 s |
+| Chess | 50 s and 48 s, 0 and 0 falls | 56, 58 and 54 s | 56 s |
+| Dam | 50 s and 50 s, 1 and 1 falls | 48, 44 and 46 s | 44 s |
+| Aqua | 40 s and 50 s, 0 and 0 falls | 88, 96 and 76 s | 90 s |
+| Aqua 3, the water part | 24 s and 20 s, 0 and 0 falls | 22, 24 and 22 s | 22 s |
+| Hell | 58 s and 56 s, 0 and 0 falls | 76, 82 and 78 s | 78 s |
+| Desert | 82 s and 86 s, 2 and 2 falls | 50, 52 and 50 s | 50 s |
+| River | 110 s and 162 s, 7 and 10 falls | 36, 38 and 36 s | 36 s |
+| Wheat | 122 s and 124 s, 1 and 1 falls | 74, 114 and 116 s | 70 s |
+| Chess (hard) | 136 s and 120 s, 0 and 0 falls | 82, 76 and 78 s | 80 s |
+| Desert 2 | 266 s and 222 s, 1 and 1 falls | 90, 78 and 80 s | 80 s |
+| Endurance | 132 s and 130 s, 1 and 1 falls | 154, 154 and 156 s | 156 s |
+| Endurance 2 | 254 s and 246 s, 5 and 6 falls | 116, 108 and 118 s | 114 s |
+| Chess (harder) | 106 s and 96 s, 0 and 0 falls | 110, 102 and 106 s | 102 s |
+| **All fifteen** | 1482 s and 1458 s, **18 and 22 falls** | 1050, 1078 and 1064 s, **0 falls** | 1030 s, **0 falls** |
+
+**What this does and doesn't say.** These are the fifteen levels it was made on. The numbers it goes by (from 24 it starts to look like scenery, from 60 it does) are one pair for all of them. Leaving each level out in turn and asking the other fourteen for the best single cut gives 40 to 50 every time but one (without Chess (hard) it's 120, which would miss Chess (hard)'s own scenery), and 22 to 30 is as good to within a hundredth (harness/offline/loo.py). It isn't always right: 23% of the blocks stood on in Snow look like scenery to it, and 90% of the few dozen that put you back beside Wheat's course, all small bits, don't. On about half of the levels "puts you back" is the Lab's own rule, everything the recording never stood on, not something seen on the server; Desert's sand is. Things that look like part of the course and aren't can't be told from it by this: small loose pieces of scenery beside the way.
+
+**On something it wasn't made on**: the Lab's own 26 sections, nothing remembered (harness/last25.sh). Built by hand and not a server's, with nothing under them, so no test of telling scenery apart, but nothing in v24 or v25 had been tuned on them. First time: 26 of 26, one fall (section 19's ice, five times out of five). With that fixed: 26 of 26, 0 falls, 436 s, and section 19 four more times without one.
+
+**With the recorded ways** (harness/final25.sh, the build before the ice): all fifteen, 0 falls, one try each: River 24 s, Snow 48 s, Candy 22 s, Chess 42 s, Dam 84 s, Aqua 40 s, Hell 44 s, Desert 50 s, Aqua 3 water 16 s, Wheat 34 s, Chess (hard) 58 s, Desert 2 134 s, Endurance 210 s, Endurance 2 158 s, Chess (harder) 78 s. The Lab as one `#goto`: 359 s, 0 falls (v24: 343 s). From its checkpoints: 390 s, 0 falls (v24: 414 s, one).
 
 ## What's new in bot v24 (same course, same fifteen levels)
 

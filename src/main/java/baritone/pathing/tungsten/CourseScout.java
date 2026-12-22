@@ -137,11 +137,8 @@ public final class CourseScout {
     // what for). through it if need be, as little as there's a way with
     private boolean relaxed;
     private static final double BAD = 1500;
-    // down on a big floor, by the shape of courses that's what puts you back (the ground a course stands over, the lava, the
-    // river): not known until it does, but looked at last
-    private static final int BIG_FLOOR = 60;
-    private static final double ONTO_FLOOR = 150, ALONG_FLOOR = 8;
-    private final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap floors = new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
+    // what's course and what's scenery, by the look of it
+    private final SceneryLook look;
     static final boolean LOG = System.getenv("SOPRANO_SCOUT_LOG") != null;
 
     // what came of looking into a jump, for the next time through the same course: after a fall, or with more ruled out. the
@@ -259,6 +256,7 @@ public final class CourseScout {
         this.context = context;
         this.goal = goal;
         this.start = start;
+        this.look = new SceneryLook(context, start, goal);
         this.threads = threads;
         this.cancelled = cancelled;
         this.world = new SafeCollision(context.bsi);
@@ -282,6 +280,7 @@ public final class CourseScout {
         boolean exhausted = false;
         List<Step> steps = null;
         context.claimSearchCaches();
+        context.notGround = (x, y, z) -> look.notGround(x, y, z) || baritone.behavior.FallFloor.deadly(context.get(x, y - 1, z).getBlock(), x, y, z);
         try {
             while (System.currentTimeMillis() - t0 < ms && !cancelled.getAsBoolean()) {
                 List<Edge> way = way();
@@ -307,6 +306,7 @@ public final class CourseScout {
                 }
             }
         } finally {
+            context.notGround = null;
             context.releaseSearchCaches();
             pool.shutdownNow();
         }
@@ -400,45 +400,7 @@ public final class CourseScout {
     // extra, for where a step ends
     private double ground(Node from, int x, int y, int z) {
         double more = relaxed && putsBack(x, y, z) ? BAD : 0;
-        return more + (!bigFloor(x, y, z) ? 0 : bigFloor(from.x, from.y, from.z) ? ALONG_FLOOR : ONTO_FLOOR);
-    }
-
-    // stood on, or as good as, that's joined to a lot more of the same height
-    private boolean bigFloor(int x, int y, int z) {
-        long k = BlockPos.asLong(x, y, z);
-        if (floors.containsKey(k)) {
-            return floors.get(k);
-        }
-        it.unimi.dsi.fastutil.longs.LongOpenHashSet in = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
-        java.util.ArrayDeque<Long> todo = new java.util.ArrayDeque<>();
-        in.add(k);
-        todo.add(k);
-        boolean big = false;
-        while (!todo.isEmpty() && !big) {
-            long c = todo.poll();
-            int cx = BlockPos.getX(c), cy = BlockPos.getY(c), cz = BlockPos.getZ(c);
-            for (int d = 0; d < 4; d++) {
-                int nx = cx + (d == 0 ? 1 : d == 1 ? -1 : 0), nz = cz + (d == 2 ? 1 : d == 3 ? -1 : 0);
-                for (int ny = cy - 1; ny <= cy + 1; ny++) {
-                    long n = BlockPos.asLong(nx, ny, nz);
-                    if (!in.contains(n) && context.isLoaded(nx, nz) && MovementHelper.canWalkOn(context, nx, ny - 1, nz) && MovementHelper.canWalkThrough(context, nx, ny, nz)
-                            && MovementHelper.canWalkThrough(context, nx, ny + 1, nz)) {
-                        in.add(n);
-                        todo.add(n);
-                        big |= floors.get(n);
-                    }
-                }
-            }
-            big |= in.size() >= BIG_FLOOR;
-        }
-        if (big) {
-            floors.put(k, true);
-        } else {
-            for (long c : in) {
-                floors.put(c, false);
-            }
-        }
-        return big;
+        return more + look.price(from.x, from.y, from.z, x, y, z);
     }
 
     private boolean putsBack(int x, int y, int z) {
@@ -482,11 +444,14 @@ public final class CourseScout {
                 double missed = e.missed;
                 e.missed += ground(n, res.x, res.y, res.z);
                 out.add(e);
-                if (slime && !(res.x == x && res.z == z) && Math.max(Math.abs(res.x - x), Math.abs(res.z - z)) >= 2) {
-                    e.missed += OFF_SLIME_HOP; // (the grid's hop doesn't know its floor is throwing it about)
+                if (res.x != x && res.z != z && context.get(x, y - 1, z).getBlock().getFriction() > 0.6F) {
+                    e.missed += TURN_ON_ICE; // (it goes on the way it was going: off the side, at the end of a strip of it)
                 }
-                if ((missed > 0 || slime) && Math.max(Math.abs(res.x - x), Math.abs(res.z - z)) >= 2) {
-                    // (a hop the grid's own way of doing it has missed: the same one worked out with the sim as well)
+                if (Math.max(Math.abs(res.x - x), Math.abs(res.z - z)) >= 2) {
+                    // a hop: the grid goes by how far it is, and flies it by feel. one worked out with the sim if there's one,
+                    // and the grid's own if not (Endurance's 1543 96 1155 to 1543 97 1153, off a single block just stepped up
+                    // onto, was missed the first time in every run)
+                    e.missed += slime ? OFF_SLIME_HOP : BY_FEEL;
                     Edge j = edge(n, to, JUMP, res.cost, GUESS);
                     j.missed = missed / 2 + ground(n, res.x, res.y, res.z);
                     out.add(j);
@@ -549,7 +514,8 @@ public final class CourseScout {
     }
 
     private static final int SQUEEZE = 5;
-    private static final double OFF_SLIME_HOP = 200;
+    // (the grid's hop doesn't know its floor is throwing it about)
+    private static final double OFF_SLIME_HOP = 200, BY_FEEL = 90, TURN_ON_ICE = 60;
     private static final long QUICK_BOUNCE_MS = 400, DEEP_MS = 2500;
 
     private boolean lowRoom(int x, int y, int z) {
@@ -644,7 +610,8 @@ public final class CourseScout {
             }
             rule++;
             TungstenJumps.Jump j = context.tungsten().jump(context, e.from.pos(), e.to.pos(), true, true);
-            if (j != null) {
+            // (one that brushes something on the way that looks like it puts us back: see if the search has a cleaner one)
+            if (j != null && look.brushed(j) == 0) {
                 sure(e, j);
             } else {
                 e.stage = NOT_BY_RULE;
@@ -716,7 +683,7 @@ public final class CourseScout {
             }
             if (LOG) {
                 System.out.println("[scout] " + (stage == NOT_BY_RULE ? "quick " : "deep ") + (e.kind == BOUNCE ? "bounce " : e.kind == LEAP ? "leap " : "") + e.from.pos() + " -> " + e.to.pos() + ": "
-                        + (plan == null ? "no" : plan.ticks() + " ticks") + ", " + (System.currentTimeMillis() - t) + " ms");
+                        + (plan == null ? "no" : plan.ticks() + " ticks" + (look.brushed(new TungstenJumps.Jump(e.from.pos(), e.to.pos(), 0, JumpPolicy.Variant.EDGE, List.copyOf(plan.states()), plan)) > 0 ? " over scenery" : "")) + ", " + (System.currentTimeMillis() - t) + " ms");
             }
             if (plan != null && plan.ticks() > 0) {
                 TungstenJumps.Jump j = new TungstenJumps.Jump(e.from.pos(), e.to.pos(), context.biasJump(plan.ticks() * TungstenJumps.LEAP_COST + context.jumpPenalty),
@@ -818,8 +785,11 @@ public final class CourseScout {
         return (wx * ux + wz * uz) / Math.hypot(wx, wz);
     }
 
-    private static void sure(Edge e, TungstenJumps.Jump jump) {
+    private void sure(Edge e, TungstenJumps.Jump jump) {
         e.stage = SURE;
+        if (e.jump == null) {
+            e.missed += look.brushed(jump);
+        }
         e.cost = jump.cost();
         e.jump = jump;
     }

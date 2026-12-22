@@ -366,6 +366,10 @@ public final class FallFloor {
     }
 
     // standing on block (in cell y - 1, feet at y) at x z is somewhere the server puts us back from
+    public static boolean stoodFine(net.minecraft.world.level.block.Block block, long cell) {
+        return FINE.contains(new Fine(block, cell));
+    }
+
     public static boolean deadly(net.minecraft.world.level.block.Block block, int x, int feetY, int z) {
         if (DEADLY.isEmpty() && PATCHES.isEmpty() || !Baritone.settings().learnFallFloor.value) {
             return false;
