@@ -325,7 +325,10 @@ public final class CourseScout {
 
     private Edge edge(Node from, Node to, int kind, double cost, int stage) {
         long k = BlockPos.asLong(from.x >> 2, from.y >> 2, from.z >> 2) * 31 + BlockPos.asLong(to.x >> 2, to.y >> 2, to.z >> 2);
-        return new Edge(from, to, kind, cost, stage, likes.computeIfAbsent(k, q -> new int[1]));
+        Edge e = new Edge(from, to, kind, cost, stage, likes.computeIfAbsent(k, q -> new int[1]));
+        // (and one the executor has just given up on, on the ground: nothing fell, and the same step again won't go either)
+        e.missed += context.failedMoves.penalty(from.x, from.y, from.z, to.x, to.y, to.z);
+        return e;
     }
 
     private Node node(int x, int y, int z) {

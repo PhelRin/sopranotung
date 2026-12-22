@@ -263,7 +263,9 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         Landing land = landing();
         // (below the planner's flight and below the one the pilot's really flying, which may go lower: Lab 17's walk off
         // onto the slime and up to the ladder, called a fall half way down, and the bounce came up with no path to follow)
-        if (feet.y < Math.min(lowestPlanned, pilot == null ? Integer.MAX_VALUE : pilot.lowest()) - 1) {
+        // (nor in the water: swum up out of again. dropping into a lone block of it at speed goes a block and a half under
+        // before it turns, and the water part of Aqua 3 was given up on there every other time)
+        if (feet.y < Math.min(lowestPlanned, pilot == null ? Integer.MAX_VALUE : pilot.lowest()) - (player.isInWater() ? 3 : 1)) {
             RouteMemory.jumped(src, dest, false);
             logDebug("tungsten jump: fell");
             dumpTrace("fell");
