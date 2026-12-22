@@ -185,8 +185,10 @@ public final class CourseScout {
                 || !(goal instanceof baritone.api.pathing.goals.GoalBlock b)) {
             return false;
         }
-        if (context.routeGuide != null && context.routeGuide.reachesGoal()) {
-            return false; // (somebody's been all the way: the search follows them, a stretch at a time)
+        if (context.routeGuide != null && (context.routeGuide.reachesGoal() || baritone.behavior.RouteMemory.recordedNear(from.x, from.z))) {
+            // (somebody's been all the way, or played this course and had it recorded, if only a stretch of it here: the search
+            // follows them. once it's given up on that from here there's no guide)
+            return false;
         }
         if (Math.abs(b.x - from.x) > SCOUT_RANGE || Math.abs(b.z - from.z) > SCOUT_RANGE || !context.isLoaded(b.x, b.z)) {
             return false;

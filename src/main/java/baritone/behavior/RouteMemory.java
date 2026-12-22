@@ -594,6 +594,11 @@ public final class RouteMemory {
         return out;
     }
 
+    /** Whether there's a recording (#routes learn) of a course round x z. */
+    public static boolean recordedNear(int x, int z) {
+        return !learnedNear(x, z).isEmpty();
+    }
+
     // every learned trail with a cell within LEARNED_NEAR across of x z
     private static synchronized List<long[]> learnedNear(int x, int z) {
         List<long[]> out = new ArrayList<>();
