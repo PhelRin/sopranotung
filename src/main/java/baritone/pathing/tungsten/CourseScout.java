@@ -538,9 +538,9 @@ public final class CourseScout {
     private static final double OFF_SLIME_HOP = 200, BY_FEEL = 90, TURN_ON_ICE = 60;
     // how much looking into a jump gets, in ticks played out in the sim. not in time: what's found in a second depends on the
     // computer and on what else it's doing, and with it the way that's taken, so what goes here has to go there too
-    private static final long QUICK_BOUNCE = Long.getLong("scout.bounce", 270_000), QUICK = Long.getLong("scout.quick", 400_000), DEEP = Long.getLong("scout.deep", 600_000), HARDEST = Long.getLong("scout.hard", 6_000_000);
+    private static final long QUICK_BOUNCE = 270_000, QUICK = 400_000, DEEP = 600_000, HARDEST = 6_000_000;
     // looked into at once, however many threads there are for it (the same reason)
-    private static final int AT_ONCE = Integer.getInteger("scout.batch", 4);
+    private static final int AT_ONCE = 4;
 
     private boolean lowRoom(int x, int y, int z) {
         net.minecraft.world.phys.shapes.VoxelShape floor = shape(x, y - 1, z), head = shape(x, y + 1, z);
