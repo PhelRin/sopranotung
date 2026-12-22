@@ -37,6 +37,7 @@ import baritone.pathing.tungsten.JumpPilot;
 import baritone.pathing.tungsten.JumpPolicy;
 import baritone.pathing.tungsten.Keys;
 import baritone.pathing.tungsten.Landing;
+import baritone.pathing.tungsten.NeoSearches;
 import baritone.pathing.tungsten.CourseScout;
 import baritone.pathing.tungsten.SafeCollision;
 import baritone.pathing.tungsten.SimState;
@@ -516,14 +517,17 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             searched = true;
             int budget = Baritone.settings().tungstenSearchBudget.value;
             // a copy of the loaded chunks, the game thread's cache isn't for sharing
-            PlayerSim start = LiveSim.of(player, new SafeCollision(new BlockStateInterface(ctx, true)));
+            BlockStateInterface copy = new BlockStateInterface(ctx, true);
+            PlayerSim start = LiveSim.of(player, new SafeCollision(copy));
             if (start == null) {
                 return state.setStatus(MovementStatus.UNREACHABLE);
             }
             TungstenSearch.Region region = JumpPilot.region(start, land);
             logDebug("tungsten jump: the rule has nothing from here, searching");
-            searching = CompletableFuture.supplyAsync(() -> TungstenSearch.search(start, land, region, budget, () -> Thread.currentThread().isInterrupted()),
-                    Baritone.getExecutor());
+            searching = CompletableFuture.supplyAsync(() -> {
+                TungstenSearch.Plan here = NeoSearches.fromHere(new SafeCollision(copy), start, src, land);
+                return here != null ? here : TungstenSearch.search(start, land, region, budget, () -> Thread.currentThread().isInterrupted());
+            }, Baritone.getExecutor());
             waitTicks = 0;
         }
         if (searching != null) {

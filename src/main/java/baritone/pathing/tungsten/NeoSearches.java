@@ -441,6 +441,24 @@ public final class NeoSearches {
         return Math.abs(j.src().y - y) <= 2 && dx * dx + dz * dz <= r * r;
     }
 
+    /**
+     * drops everything that's waiting to be worked out: the course scout has taken over from the search that asked for it,
+     * and works out what it needs itself. (seventy jumps nobody was going to take, minutes of them, next to the scout and
+     * then all the way along the course)
+     */
+    static void dropQueued() {
+        synchronized (QUEUE) {
+            for (Job j : QUEUE) {
+                RESULTS.remove(j.key(), PENDING);
+            }
+            QUEUE.clear();
+            drops++;
+        }
+    }
+
+    // how often that's happened: the ones being worked out at the time are off too
+    private static volatile int drops;
+
     private static void work() {
         while (true) {
             Job job;
@@ -461,7 +479,8 @@ public final class NeoSearches {
             // and called off part way when the player goes somewhere else: a search round a wall four hundred blocks back
             // went on for eighteen seconds while the neo the path was waiting on sat behind it
             final Job running = job;
-            TungstenSearch.CANCELLED.set(() -> gone(running));
+            final int before = drops;
+            TungstenSearch.CANCELLED.set(() -> gone(running) || drops != before);
             TungstenSearch.Plan plan = null;
             long t0 = System.currentTimeMillis();
             if (job.kind() == LEAP) {
@@ -475,6 +494,10 @@ public final class NeoSearches {
                     // (as below)
                 }
                 TungstenSearch.CANCELLED.remove();
+                if (hop == null && drops != before) {
+                    RESULTS.remove(job.key());
+                    continue;
+                }
                 if (hop == null) {
                     synchronized (QUEUE) {
                         QUEUE.add(new Job(job.key(), job.world(), job.src(), job.floorY(), job.land(), job.region(), job.via(), LEAP_FULL, false));
@@ -509,7 +532,7 @@ public final class NeoSearches {
                         + (plan == null ? "none" : plan.ticks() + " ticks") + " in " + (System.currentTimeMillis() - t0) + " ms, " + QUEUE.size() + " queued");
             }
             TungstenSearch.CANCELLED.remove();
-            if (plan == null && quick && !gone(job)) {
+            if (plan == null && quick && !gone(job) && drops == before) {
                 synchronized (QUEUE) {
                     QUEUE.add(new Job(job.key(), job.world(), job.src(), job.floorY(), job.land(), job.region(), job.via(), job.kind(), true));
                 }
@@ -520,7 +543,7 @@ public final class NeoSearches {
                 foundAt = job.src();
                 foundMs = System.currentTimeMillis();
             }
-            if (plan == null && gone(job)) {
+            if (plan == null && (gone(job) || drops != before)) {
                 RESULTS.remove(job.key());
                 continue;
             }
@@ -813,12 +836,40 @@ public final class NeoSearches {
     static PlayerSim standing(CollisionProvider world, BetterBlockPos src, double floorY) {
         PlayerSim sim = new PlayerSim(PlayerSim.Params.vanilla(), world);
         double[] at = TungstenJumps.standAt(world, src.x, src.y, src.z);
-        sim.x = src.x + at[0];
+        double[] here = START_AT.get();
+        sim.x = here != null ? here[0] : src.x + at[0];
         sim.y = floorY;
-        sim.z = src.z + at[1];
+        sim.z = here != null ? here[1] : src.z + at[1];
         sim.vy = -0.0784;
         sim.onGround = true;
         return sim;
+    }
+
+    // where on the block this thread's jumps start from, if not where they usually do (fromHere)
+    private static final ThreadLocal<double[]> START_AT = new ThreadLocal<>();
+
+    /**
+     * a jump from the very spot the player's stood still on, when the one that was planned from the middle of the block
+     * doesn't go from there (two hundredths off it is all it takes for a long one): the same quick look the planner took,
+     * from here. a tenth of a second where the search from nothing is seconds, most of the time for no answer
+     */
+    public static TungstenSearch.Plan fromHere(CollisionProvider world, PlayerSim at, BetterBlockPos src, Landing land) {
+        if (land.water() || Math.hypot(at.vx, at.vz) > 0.01) {
+            return null;
+        }
+        SnapshotCollision snap = snapshot(world, src, land, region(src, land));
+        START_AT.set(new double[]{at.x, at.z});
+        QUICK.set(true);
+        try {
+            TungstenSearch.Plan hop = HopChain.plan(snap, src, at.y, land);
+            if (hop != null && flight(snap, src, at.y, land, hop, 0) == null) {
+                return hop;
+            }
+            return solve(snap, src, at.y, land, region(src, land), null);
+        } finally {
+            QUICK.set(false);
+            START_AT.remove();
+        }
     }
 
     // the executor's pilot flying a searched plan against a player whose aim is off the way LookBehavior's is

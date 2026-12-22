@@ -220,6 +220,7 @@ public final class CourseScout {
         synchronized (CourseScout.class) {
             working++;
         }
+        NeoSearches.dropQueued();
         try {
             Result r = new CourseScout(context, from, goal, threads, cancelled).search(SCOUT_MS);
             String took = String.format(java.util.Locale.ROOT, "%.1f s", r.ms() / 1000.0);
