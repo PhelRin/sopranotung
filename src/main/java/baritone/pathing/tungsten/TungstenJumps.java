@@ -163,8 +163,67 @@ public final class TungstenJumps {
         return between(context, src, dest, -1);
     }
 
+    // the jumps on the way the course scout found (CourseScout), as it worked them out: the executor asks about each again
+    // and again, and would be told no about the ones only the scout's searches find
+    private record Pair(BetterBlockPos src, BetterBlockPos dest) {}
+
+    private record Scouted(Jump jump, long gen) {}
+
+    private static final Map<Pair, Scouted> SCOUTED = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void scouted(List<Jump> jumps) {
+        if (SCOUTED.size() > 4000) {
+            SCOUTED.clear();
+        }
+        for (Jump j : jumps) {
+            SCOUTED.put(new Pair(j.src(), j.dest()), new Scouted(j, scoutedGen(j)));
+        }
+    }
+
+    // which version of the blocks round a jump it was worked out for
+    private static long scoutedGen(Jump j) {
+        return baritone.utils.ChunkGens.of(Math.min(j.src().x, j.dest().x) - 4, Math.min(j.src().z, j.dest().z) - 4,
+                Math.max(j.src().x, j.dest().x) + 4, Math.max(j.src().z, j.dest().z) + 4);
+    }
+
+    /** The jump from src to dest the scout worked out, if there is one and it still goes. */
+    public static Jump scoutedJump(CalculationContext context, BetterBlockPos src, BetterBlockPos dest) {
+        Pair key = new Pair(src, dest);
+        Scouted s = SCOUTED.get(key);
+        if (s == null || !context.allowTungstenJumps) {
+            return null;
+        }
+        long gen = scoutedGen(s.jump());
+        if (gen != s.gen()) {
+            // the blocks round it have changed, or been sent again: flown again as they are now
+            if (!context.tungsten().stillGoes(context, s.jump())) {
+                SCOUTED.remove(key, s);
+                return null;
+            }
+            SCOUTED.put(key, new Scouted(s.jump(), gen));
+        }
+        return touchesFallFloor(context, s.jump()) ? null : s.jump();
+    }
+
+    // the same as touchesBadFloor going only by what has put us back, not by what a trail stood on
+    static boolean touchesFallFloor(CalculationContext context, Jump j) {
+        java.util.Set<net.minecraft.world.level.block.Block> floors = context.trailFloors;
+        context.trailFloors = null;
+        try {
+            return touchesBadFloor(context, j);
+        } finally {
+            context.trailFloors = floors;
+        }
+    }
+
     // the same for a jump carrying the last one's speed (carry is its sector, see Jump)
     public static Jump between(CalculationContext context, BetterBlockPos src, BetterBlockPos dest, int carry) {
+        if (carry < 0) {
+            Jump s = scoutedJump(context, src, dest);
+            if (s != null) {
+                return s;
+            }
+        }
         if (carry >= 0) {
             if (!context.allowTungstenJumps || !carryCandidate(context, src.x, src.y, src.z, dest.x - src.x, dest.y - src.y, dest.z - src.z, carry)) {
                 return null;
@@ -668,6 +727,22 @@ public final class TungstenJumps {
             double cost = context.biasJump(Math.max(plan.ticks(), straight) * LEAP_COST + context.jumpPenalty);
             Jump j = new Jump(src, dest, cost, JumpPolicy.Variant.EDGE, List.copyOf(plan.states()), plan);
             return touchesBadFloor(context, j) ? null : j;
+        }
+
+        // whether a jump worked out before still lands
+        synchronized boolean stillGoes(CalculationContext context, Jump j) {
+            if (j.plan() == null) {
+                return jump(context, j.src(), j.dest(), true, true) != null;
+            }
+            if (world == null) {
+                world = new SafeCollision(context.bsi);
+            }
+            double[] at = standAt(world, j.src().x, j.src().y, j.src().z);
+            try {
+                return !Double.isNaN(at[2]) && NeoSearches.landed(world, j.src(), at[2], landing(context, j.dest()), j.plan(), false) >= NeoSearches.leapLanded();
+            } catch (RuntimeException e) {
+                return false; // (blocks the sim won't do there now)
+            }
         }
 
         synchronized Jump jump(CalculationContext context, BetterBlockPos src, BetterBlockPos dest, boolean anyBudget) {

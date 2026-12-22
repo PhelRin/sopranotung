@@ -66,7 +66,11 @@ public final class CourseScout {
     static final int SLIME_AROUND = 10;
 
     /** One step of the way. plan is the searched flight, if it took a search. */
-    public record Step(BetterBlockPos from, BetterBlockPos to, int kind, double cost, TungstenSearch.Plan plan, double[] slime) {}
+    public record Step(BetterBlockPos from, BetterBlockPos to, int kind, double cost, TungstenJumps.Jump jump) {
+        public TungstenSearch.Plan plan() {
+            return jump == null ? null : jump.plan();
+        }
+    }
 
     /** What came of it. steps null: no way found (exhausted: there is none, with the jumps we know). */
     public record Result(List<Step> steps, boolean exhausted, int nodes, int rule, int quick, int deep, long ms) {}
@@ -97,8 +101,10 @@ public final class CourseScout {
         double cost;
         int stage;
         double[] slime;
-        TungstenSearch.Plan plan;
+        TungstenJumps.Jump jump;
         double doubt;
+        // what it costs for having been missed in the game before (RouteMemory)
+        double missed;
 
         Edge(Node from, Node to, int kind, double cost, int stage) {
             this.from = from;
@@ -106,10 +112,11 @@ public final class CourseScout {
             this.kind = kind;
             this.cost = cost;
             this.stage = stage;
+            this.missed = baritone.behavior.RouteMemory.penalty(from.x, from.y, from.z, to.x, to.y, to.z);
         }
 
         double price() {
-            return cost + (stage == SURE ? 0 : DOUBT[stage] + doubt);
+            return cost + missed + (stage == SURE ? 0 : DOUBT[stage] + doubt);
         }
     }
 
@@ -124,6 +131,82 @@ public final class CourseScout {
     private final Moves[] moves;
     private int pass, rule, quick, deep;
     static final boolean LOG = System.getenv("SOPRANO_SCOUT_LOG") != null;
+
+    // what came of looking into a jump, for the next time through the same course: after a fall, or with more ruled out. the
+    // searches are most of the time it takes, and the blocks haven't changed (gen, see ChunkGens)
+    private record Key(BetterBlockPos from, BetterBlockPos to, int kind, double slimeX, double slimeZ) {}
+
+    private record Looked(int stage, TungstenJumps.Jump jump, long gen) {}
+
+    private static final Map<Key, Looked> LOOKED = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static Key key(Edge e) {
+        return new Key(e.from.pos(), e.to.pos(), e.kind, e.slime == null ? 0 : e.slime[0], e.slime == null ? 0 : e.slime[1]);
+    }
+
+    private static long gen(Edge e) {
+        return baritone.utils.ChunkGens.of(Math.min(e.from.x, e.to.x) - 4, Math.min(e.from.z, e.to.z) - 4, Math.max(e.from.x, e.to.x) + 4, Math.max(e.from.z, e.to.z) + 4);
+    }
+
+    // the last goes at a goal that came to nothing: not tried over and over from the same spot, standing there
+    private record Tried(Goal goal, BetterBlockPos from, int floors, int times) {}
+
+    private static volatile Tried failed;
+    private static final int TRIES = 2;
+    // the longest it may take, and how near a goal has to be to be sure all of the way there is loaded
+    static final long SCOUT_MS = 120_000;
+    static final int SCOUT_RANGE = 256;
+
+    /** Whether the way to goal is one to scout: an exact spot, not far, no digging to it, and nothing says it's no use. */
+    public static boolean wanted(CalculationContext context, BetterBlockPos from, Goal goal) {
+        if (!baritone.Baritone.settings().scoutCourses.value || !context.allowTungstenJumps || context.allowBreak
+                || !(goal instanceof baritone.api.pathing.goals.GoalBlock b)) {
+            return false;
+        }
+        if (Math.abs(b.x - from.x) > SCOUT_RANGE || Math.abs(b.z - from.z) > SCOUT_RANGE || !context.isLoaded(b.x, b.z)) {
+            return false;
+        }
+        Tried t = failed;
+        return t == null || !t.goal().equals(goal) || !t.from().equals(from) || t.floors() != baritone.behavior.FallFloor.generation() || t.times() < TRIES;
+    }
+
+    /** The way through to goal, worked out here and now (a search's own thread), its jumps kept for the bot to do. */
+    public static Result scout(CalculationContext context, BetterBlockPos from, Goal goal, BooleanSupplier cancelled) {
+        // (by what the blocks are and what has put us back, not by what we've stood on so far: nobody has shown us the way)
+        java.util.Set<net.minecraft.world.level.block.Block> floors = context.trailFloors;
+        baritone.behavior.RouteMemory.Guide guide = context.routeGuide;
+        context.trailFloors = null;
+        context.routeGuide = null;
+        int threads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() - 2));
+        baritone.api.utils.Helper.HELPER.logDirect("Working out the whole way through first...");
+        try {
+            Result r = new CourseScout(context, from, goal, threads, cancelled).search(SCOUT_MS);
+            String took = String.format(java.util.Locale.ROOT, "%.1f s", r.ms() / 1000.0);
+            if (r.steps() != null) {
+                List<TungstenJumps.Jump> jumps = new ArrayList<>();
+                StringBuilder way = new StringBuilder("[scout] ").append(from).append(" in ").append(took).append(':');
+                for (Step s : r.steps()) {
+                    if (s.jump() != null) {
+                        jumps.add(s.jump());
+                    }
+                    way.append(s.kind() == MOVE ? " " : s.kind() == JUMP ? " jump " : s.kind() == BOUNCE ? " bounce " : " leap ").append(s.to().x).append(',').append(s.to().y).append(',').append(s.to().z);
+                }
+                System.out.println(way);
+                TungstenJumps.scouted(jumps);
+                failed = null;
+                baritone.api.utils.Helper.HELPER.logDirect("Found a way: " + jumps.size() + " jumps (" + took + ")");
+            } else if (!cancelled.getAsBoolean()) {
+                Tried t = failed;
+                int gen = baritone.behavior.FallFloor.generation();
+                failed = new Tried(goal, from, gen, t != null && t.goal().equals(goal) && t.from().equals(from) && t.floors() == gen ? t.times() + (r.exhausted() ? TRIES : 1) : r.exhausted() ? TRIES : 1);
+                baritone.api.utils.Helper.HELPER.logDirect((r.exhausted() ? "No way through that I know how to jump" : "No way through found yet") + " (" + took + "), going as far as I can");
+            }
+            return r;
+        } finally {
+            context.trailFloors = floors;
+            context.routeGuide = guide;
+        }
+    }
 
     public CourseScout(CalculationContext context, BetterBlockPos start, Goal goal, int threads, BooleanSupplier cancelled) {
         this.context = context;
@@ -162,7 +245,7 @@ public final class CourseScout {
                 if (work(way, pool, t0 + ms)) {
                     steps = new ArrayList<>();
                     for (Edge e : way) {
-                        steps.add(new Step(e.from.pos(), e.to.pos(), e.kind, e.cost, e.plan, e.slime));
+                        steps.add(new Step(e.from.pos(), e.to.pos(), e.kind, e.cost, e.jump));
                     }
                     break;
                 }
@@ -382,15 +465,26 @@ public final class CourseScout {
             }
         }
         for (Edge e : guesses) {
+            if (known(e)) {
+                continue;
+            }
             rule++;
             TungstenJumps.Jump j = context.tungsten().jump(context, e.from.pos(), e.to.pos(), true, true);
             if (j != null) {
-                sure(e, j.cost(), j.plan());
+                sure(e, j);
             } else {
                 e.stage = NOT_BY_RULE;
             }
+            keep(e);
         }
         if (!guesses.isEmpty()) {
+            return false;
+        }
+        boolean knew = false;
+        for (Edge e : later) {
+            knew |= e.kind != JUMP && known(e);
+        }
+        if (knew) {
             return false;
         }
         if (later.isEmpty()) {
@@ -428,6 +522,7 @@ public final class CourseScout {
                 }
             }));
         }
+        boolean over = false;
         for (int i = 0; i < batch.size(); i++) {
             Edge e = batch.get(i);
             TungstenSearch.Plan plan;
@@ -447,16 +542,58 @@ public final class CourseScout {
                         + (plan == null ? "no" : plan.ticks() + " ticks") + ", " + (System.currentTimeMillis() - t) + " ms");
             }
             if (plan != null && plan.ticks() > 0) {
-                sure(e, plan.ticks() * TungstenJumps.LEAP_COST, plan);
-            } else {
-                e.stage = stage == NOT_BY_RULE && e.kind == JUMP ? NOT_AT_A_GLANCE : NO;
-                e.doubt = 0;
-                if (stage == NOT_BY_RULE && e.kind == JUMP) {
-                    leaps(e);
+                TungstenJumps.Jump j = new TungstenJumps.Jump(e.from.pos(), e.to.pos(), context.biasJump(plan.ticks() * TungstenJumps.LEAP_COST + context.jumpPenalty),
+                        JumpPolicy.Variant.EDGE, List.copyOf(plan.states()), plan);
+                if (TungstenJumps.touchesFallFloor(context, j)) {
+                    e.stage = NO; // (by way of something that puts us back)
+                    continue;
                 }
+                sure(e, j);
+            } else if (over || cancelled.getAsBoolean() || System.currentTimeMillis() > until) {
+                over = true; // (stopped half way through looking: that says nothing about it)
+                continue;
+            } else {
+                notFound(e, stage == NOT_BY_RULE && e.kind == JUMP ? NOT_AT_A_GLANCE : NO);
             }
+            keep(e);
         }
         return false;
+    }
+
+    private void notFound(Edge e, int stage) {
+        boolean first = e.kind == JUMP && e.stage < NOT_AT_A_GLANCE;
+        e.stage = stage;
+        e.doubt = 0;
+        if (first) {
+            leaps(e);
+        }
+    }
+
+    private static void keep(Edge e) {
+        if (LOOKED.size() > 20_000) {
+            LOOKED.clear();
+        }
+        LOOKED.put(key(e), new Looked(e.stage, e.jump, gen(e)));
+    }
+
+    // looked into before, the blocks round it as they are now: what came of it
+    private boolean known(Edge e) {
+        Looked l = LOOKED.get(key(e));
+        if (l == null || l.stage() <= e.stage && l.stage() != SURE || l.gen() != gen(e)) {
+            return false;
+        }
+        if (l.stage() == SURE) {
+            if (TungstenJumps.touchesFallFloor(context, l.jump())) {
+                e.stage = NO;
+            } else {
+                sure(e, l.jump());
+            }
+        } else if (l.stage() == NOT_BY_RULE) {
+            e.stage = NOT_BY_RULE;
+        } else {
+            notFound(e, l.stage());
+        }
+        return true;
     }
 
     // the jump e that doesn't go from standing: from the blocks before it, in one go with the jump (or the run) onto it
@@ -502,10 +639,10 @@ public final class CourseScout {
         return (wx * ux + wz * uz) / Math.hypot(wx, wz);
     }
 
-    private static void sure(Edge e, double cost, TungstenSearch.Plan plan) {
+    private static void sure(Edge e, TungstenJumps.Jump jump) {
         e.stage = SURE;
-        e.cost = cost;
-        e.plan = plan;
+        e.cost = jump.cost();
+        e.jump = jump;
     }
 
     private double[] via(Edge e, Landing land) {

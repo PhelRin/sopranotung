@@ -29,6 +29,7 @@ import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.CliffAvoidance;
 import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.Moves;
+import baritone.pathing.tungsten.CourseScout;
 import baritone.utils.pathing.BetterWorldBorder;
 import baritone.utils.pathing.Favoring;
 import baritone.utils.pathing.MutableMoveResult;
@@ -70,10 +71,40 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
         // actually fall far (a bucket, a clutch item). goals don't get to see the context so the thread carries it
         GoalYLevel.setDescentTicksPerBlock(calcContext.descentTicksPerBlock());
         try {
-            return search(primaryTimeout, failureTimeout);
+            Optional<IPath> found = search(primaryTimeout, failureTimeout);
+            if (cancelRequested || found.isPresent() && goal.isInGoal(found.get().getDest())) {
+                return found;
+            }
+            Optional<IPath> way = scout();
+            return way.isPresent() ? way : found;
         } finally {
             GoalYLevel.resetDescentTicksPerBlock();
         }
+    }
+
+    // a parkour course with no recorded way through it: the whole way to the goal first, and then go (CourseScout)
+    private Optional<IPath> scout() {
+        BetterBlockPos from = new BetterBlockPos(startX, startY, startZ);
+        if (quiet || planningAhead || movesOverride != null || !CourseScout.wanted(calcContext, from, goal)) {
+            return Optional.empty();
+        }
+        CourseScout.Result r = CourseScout.scout(calcContext, from, goal, () -> cancelRequested);
+        if (r.steps() == null || r.steps().isEmpty()) {
+            return Optional.empty();
+        }
+        startNode = getNodeAtPosition(startX, startY, startZ, BetterBlockPos.longHash(startX, startY, startZ));
+        startNode.cost = 0;
+        PathNode at = startNode;
+        for (CourseScout.Step s : r.steps()) {
+            PathNode to = new PathNode(s.to().x, s.to().y, s.to().z, goal);
+            to.cost = at.cost + s.cost();
+            to.previous = at;
+            at = to;
+        }
+        this.numNodesConsidered = r.nodes();
+        Path path = new Path(realStart, startNode, at, r.nodes(), goal, calcContext);
+        path.scouted = true;
+        return Optional.of(path);
     }
 
     // so a test can run the full 42 against the live set and compare, nothing in the game sets this

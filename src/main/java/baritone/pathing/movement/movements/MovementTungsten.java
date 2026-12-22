@@ -132,6 +132,12 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         return new MovementTungsten(context.getBaritone(), src, j.dest(), j.variant(), j.trace(), j.plan(), j.carry());
     }
 
+    // a jump on the way the course scout found, null if it isn't one
+    public static MovementTungsten scouted(CalculationContext context, BetterBlockPos src, BetterBlockPos dest) {
+        TungstenJumps.Jump j = TungstenJumps.scoutedJump(context, src, dest);
+        return j == null ? null : new MovementTungsten(context.getBaritone(), src, dest, j.variant(), j.trace(), j.plan(), -1);
+    }
+
     // a leap along the remembered way (TungstenJumps.trailLeap)
     public static MovementTungsten leap(CalculationContext context, BetterBlockPos src) {
         TungstenJumps.Jump j = TungstenJumps.trailLeap(context, src.x, src.y, src.z);

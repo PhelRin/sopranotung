@@ -106,6 +106,28 @@ public final class FallFloor {
     // goes up every time something new is learned: a path planned before it may go right back down there
     private static volatile int generation;
 
+    // where we've been, exactly, the last PULL_BACK ticks. a server that doesn't take a move puts us right back where the move
+    // before it left us: that's about the move, not the block we were on (CubeCraft's River: pulled back off a log of the
+    // course's own, and the log ruled out for it). a put back goes to a checkpoint. the same block doing it twice is the block
+    static final int PULL_BACK = 60;
+    private static final double[][] BEEN = new double[PULL_BACK][];
+    private static int beenNext;
+    private static final it.unimi.dsi.fastutil.longs.LongSet PULLED = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+
+    static void been(double x, double y, double z) {
+        BEEN[beenNext++ % PULL_BACK] = new double[]{x, y, z};
+    }
+
+    // put at x y z from the block at cell: only pulled back a moment, and the first time from there
+    static boolean pulledBack(double x, double y, double z, long cell) {
+        for (double[] b : BEEN) {
+            if (b != null && Math.abs(b[0] - x) < 1.0E-3 && Math.abs(b[1] - y) < 1.0E-3 && Math.abs(b[2] - z) < 1.0E-3) {
+                return PULLED.add(cell);
+            }
+        }
+        return false;
+    }
+
     private FallFloor() {}
 
     public static int generation() {
@@ -247,6 +269,8 @@ public final class FallFloor {
         PATCHES.clear();
         FINE.clear();
         TRYING.clear();
+        PULLED.clear();
+        java.util.Arrays.fill(BEEN, null);
         seenCount = seenNext = 0;
         seenLast = Long.MIN_VALUE;
     }
@@ -429,7 +453,8 @@ public final class FallFloor {
                     && beenNear(x, y, z)) {
                 // walked onto it and got put back straight away, back to where we'd been
                 int sx = net.minecraft.core.BlockPos.getX(standCell), sz = net.minecraft.core.BlockPos.getZ(standCell);
-                if (!deadly(standBlock, sx, standFeet, sz) && !RouteMemory.trailFloor(standBlock, lastX, lastZ) && learn(blocks(p.level()), standCell, standFeet)) {
+                if (!deadly(standBlock, sx, standFeet, sz) && !RouteMemory.trailFloor(standBlock, lastX, lastZ) && !pulledBack(x, y, z, standCell)
+                        && learn(blocks(p.level()), standCell, standFeet)) {
                     if (Baritone.settings().learnFallFloor.value) {
                         Helper.HELPER.logDirect("Stepping onto " + standBlock.getName().getString() + " at y " + standFeet + " put us back, so the paths keep off that one and what it's joined to now (#set learnFallFloor false to stop that)");
                     }
@@ -443,7 +468,8 @@ public final class FallFloor {
                     // (but not something the trail we're on stands on: that went fine for whoever laid it, it was
                     // touching something else on the way, a wall of the wrong block, that did it)
                     int sx = net.minecraft.core.BlockPos.getX(lowCell), sz = net.minecraft.core.BlockPos.getZ(lowCell);
-                    if (!deadly(lowBlock, sx, feet, sz) && !RouteMemory.trailFloor(lowBlock, lastX, lastZ) && !bouncy(lowBlock) && learn(blocks(p.level()), lowCell, feet)) {
+                    if (!deadly(lowBlock, sx, feet, sz) && !RouteMemory.trailFloor(lowBlock, lastX, lastZ) && !bouncy(lowBlock) && !pulledBack(x, y, z, lowCell)
+                            && learn(blocks(p.level()), lowCell, feet)) {
                         if (Baritone.settings().learnFallFloor.value) {
                             Helper.HELPER.logDirect("Landing on " + lowBlock.getName().getString() + " at y " + feet + " put us back, so the paths keep off that one and what it's joined to now (#set learnFallFloor false to stop that)");
                         }
@@ -464,8 +490,10 @@ public final class FallFloor {
             if (teleported) {
                 topY = lowY = Double.NaN;
                 lowBlock = null;
+                java.util.Arrays.fill(BEEN, null);
             }
         }
+        been(x, y, z);
         if (p.onGround()) {
             net.minecraft.world.level.block.Block on = p.level().getBlockState(p.getOnPos()).getBlock();
             long onCell = p.getOnPos().asLong();
