@@ -84,7 +84,6 @@ public final class CourseScout {
         Edge by;
         int run; // the pass g is from
         boolean closed;
-
         Node(int x, int y, int z) {
             this.x = x;
             this.y = y;
@@ -106,18 +105,21 @@ public final class CourseScout {
         double doubt;
         // what it costs for having been missed in the game before (RouteMemory)
         double missed;
+        // how many like it have been looked into and found nothing: from about there to about here
+        final int[] like;
 
-        Edge(Node from, Node to, int kind, double cost, int stage) {
+        Edge(Node from, Node to, int kind, double cost, int stage, int[] like) {
             this.from = from;
             this.to = to;
             this.kind = kind;
             this.cost = cost;
             this.stage = stage;
+            this.like = like;
             this.missed = baritone.behavior.RouteMemory.penalty(from.x, from.y, from.z, to.x, to.y, to.z);
         }
 
         double price() {
-            return cost + missed + (stage == SURE ? 0 : DOUBT[stage] + doubt);
+            return cost + missed + (stage == SURE ? 0 : DOUBT[stage] + doubt + (stage == GUESS ? 0 : MISS_LIKE * Math.min(like[0], MISS_MOST)));
         }
     }
 
@@ -289,6 +291,18 @@ public final class CourseScout {
         return new Result(steps, exhausted, nodes.size(), rule, quick, deep, System.currentTimeMillis() - t0, relaxed);
     }
 
+    // a jump that doesn't go says something about the ones beside it: from the next block along, to the one next to it, it
+    // mostly doesn't either. (a roof of thirty blocks over a path of ten is three hundred leaps down that all miss, and each
+    // looked cheaper than the way in through the tunnel)
+    private final Map<Long, int[]> likes = new HashMap<>();
+    private static final double MISS_LIKE = 40;
+    private static final int MISS_MOST = 30;
+
+    private Edge edge(Node from, Node to, int kind, double cost, int stage) {
+        long k = BlockPos.asLong(from.x >> 2, from.y >> 2, from.z >> 2) * 31 + BlockPos.asLong(to.x >> 2, to.y >> 2, to.z >> 2);
+        return new Edge(from, to, kind, cost, stage, likes.computeIfAbsent(k, q -> new int[1]));
+    }
+
     private Node node(int x, int y, int z) {
         return nodes.computeIfAbsent(BlockPos.asLong(x, y, z), k -> new Node(x, y, z));
     }
@@ -435,7 +449,7 @@ public final class CourseScout {
                     continue;
                 }
                 Node to = node(res.x, res.y, res.z);
-                Edge e = new Edge(n, to, MOVE, res.cost, SURE);
+                Edge e = edge(n, to, MOVE, res.cost, SURE);
                 e.missed += ground(n, res.x, res.y, res.z);
                 out.add(e);
                 to.in.add(e);
@@ -459,7 +473,7 @@ public final class CourseScout {
                         continue;
                     }
                     double dist = Math.sqrt(dx * dx + dz * dz), reach = TungstenJumps.reach(context, dy);
-                    Edge e = new Edge(n, to, JUMP, 8 + dist * ActionCosts.SPRINT_ONE_BLOCK_COST, GUESS);
+                    Edge e = edge(n, to, JUMP, 8 + dist * ActionCosts.SPRINT_ONE_BLOCK_COST, GUESS);
                     e.doubt = 40 * Math.max(0, dist / reach - 0.7);
                     e.missed += ground(n, x + dx, y + dy, z + dz);
                     out.add(e);
@@ -483,7 +497,7 @@ public final class CourseScout {
                     break;
                 }
                 if (i > 1 && stand(x, n.y, z)) {
-                    Edge e = new Edge(n, node(x, n.y, z), JUMP, 10 + i * ActionCosts.WALK_ONE_BLOCK_COST, GUESS);
+                    Edge e = edge(n, node(x, n.y, z), JUMP, 10 + i * ActionCosts.WALK_ONE_BLOCK_COST, GUESS);
                     out.add(e);
                     e.to.in.add(e);
                     break;
@@ -496,7 +510,7 @@ public final class CourseScout {
     }
 
     private static final int SQUEEZE = 5;
-    private static final long QUICK_BOUNCE_MS = 1200, DEEP_MS = 2500;
+    private static final long QUICK_BOUNCE_MS = 400, DEEP_MS = 2500;
 
     private boolean lowRoom(int x, int y, int z) {
         net.minecraft.world.phys.shapes.VoxelShape floor = shape(x, y - 1, z), head = shape(x, y + 1, z);
@@ -559,7 +573,7 @@ public final class CourseScout {
                         if (across <= TungstenJumps.reach(context, dy - y) - 1 || across > TungstenJumps.BOUNCE_LEAP_MAX) {
                             continue; // (a jump does that)
                         }
-                        Edge e = new Edge(n, node(tx, dy, tz), BOUNCE, 30 + across * ActionCosts.SPRINT_ONE_BLOCK_COST, NOT_BY_RULE);
+                        Edge e = edge(n, node(tx, dy, tz), BOUNCE, 30 + across * ActionCosts.SPRINT_ONE_BLOCK_COST, NOT_BY_RULE);
                         e.slime = new double[]{s[0] + 0.5, s[2] + 0.5};
                         e.doubt = BOUNCE_DOUBT - DOUBT[NOT_BY_RULE] + 10 * Math.max(0, Math.sqrt(dx * dx + dz * dz) - 4);
                         e.missed += ground(n, tx, dy, tz);
@@ -685,6 +699,7 @@ public final class CourseScout {
 
     private void notFound(Edge e, int stage) {
         boolean first = e.kind == JUMP && e.stage < NOT_AT_A_GLANCE;
+        e.like[0]++;
         e.stage = stage;
         e.doubt = 0;
         if (first) {
@@ -743,7 +758,7 @@ public final class CourseScout {
         order.sort((a, b) -> Double.compare(a.getValue() - 10 * cos(a.getKey(), e.from, ux, uz), b.getValue() - 10 * cos(b.getKey(), e.from, ux, uz)));
         for (int n = 0; n < order.size() && n < LEAP_FROM; n++) {
             Node from = order.get(n).getKey();
-            Edge leap = new Edge(from, e.to, LEAP, order.get(n).getValue() + e.cost, NOT_BY_RULE);
+            Edge leap = edge(from, e.to, LEAP, order.get(n).getValue() + e.cost, NOT_BY_RULE);
             leap.doubt = LEAP_DOUBT - DOUBT[NOT_BY_RULE];
             leap.missed += ground(from, e.to.x, e.to.y, e.to.z);
             from.out.add(leap);

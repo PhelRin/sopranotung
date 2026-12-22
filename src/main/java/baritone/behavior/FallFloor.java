@@ -118,8 +118,14 @@ public final class FallFloor {
         BEEN[beenNext++ % PULL_BACK] = new double[]{x, y, z};
     }
 
+    // where we were last put: put there again, that's the checkpoint, however short a time ago we were stood on it
+    private static double[] put;
+
     // put at x y z from the block at cell: only pulled back a moment, and the first time from there
     static boolean pulledBack(double x, double y, double z, long cell) {
+        if (put != null && Math.abs(put[0] - x) < 0.1 && Math.abs(put[1] - y) < 0.1 && Math.abs(put[2] - z) < 0.1) {
+            return false;
+        }
         for (double[] b : BEEN) {
             if (b != null && Math.abs(b[0] - x) < 1.0E-3 && Math.abs(b[1] - y) < 1.0E-3 && Math.abs(b[2] - z) < 1.0E-3) {
                 return PULLED.add(cell);
@@ -270,6 +276,7 @@ public final class FallFloor {
         FINE.clear();
         TRYING.clear();
         PULLED.clear();
+        put = null;
         java.util.Arrays.fill(BEEN, null);
         seenCount = seenNext = 0;
         seenLast = Long.MIN_VALUE;
@@ -462,7 +469,7 @@ public final class FallFloor {
             }
             if (teleported && !settling && fell) {
                 falls++;
-                if (lowBlock == null) {
+                if (standBlock == null) {
                     // put back a moment before touching down: the server had us in the cell over it already. it's that block,
                     // not how low it is (River's first steps: "stay over y 94", and the finish is at y 92)
                     long under = about(p.level(), lastX, lastY, lastZ, fallSpeed);
@@ -514,6 +521,7 @@ public final class FallFloor {
                 topY = lowY = Double.NaN;
                 lowBlock = null;
                 java.util.Arrays.fill(BEEN, null);
+                put = new double[]{x, y, z};
             }
         }
         been(x, y, z);
