@@ -444,6 +444,9 @@ public final class CourseScout {
                 double missed = e.missed;
                 e.missed += ground(n, res.x, res.y, res.z);
                 out.add(e);
+                if (res.x != x && res.z != z && context.get(x, y - 1, z).getBlock().getFriction() > 0.6F) {
+                    e.missed += TURN_ON_ICE; // (it goes on the way it was going: off the side, at the end of a strip of it)
+                }
                 if (Math.max(Math.abs(res.x - x), Math.abs(res.z - z)) >= 2) {
                     // a hop: the grid goes by how far it is, and flies it by feel. one worked out with the sim if there's one,
                     // and the grid's own if not (Endurance's 1543 96 1155 to 1543 97 1153, off a single block just stepped up
@@ -512,7 +515,7 @@ public final class CourseScout {
 
     private static final int SQUEEZE = 5;
     // (the grid's hop doesn't know its floor is throwing it about)
-    private static final double OFF_SLIME_HOP = 200, BY_FEEL = 90;
+    private static final double OFF_SLIME_HOP = 200, BY_FEEL = 90, TURN_ON_ICE = 60;
     private static final long QUICK_BOUNCE_MS = 400, DEEP_MS = 2500;
 
     private boolean lowRoom(int x, int y, int z) {
