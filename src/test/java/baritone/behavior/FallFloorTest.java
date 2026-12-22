@@ -92,4 +92,33 @@ public class FallFloorTest {
         assertTrue(FallFloor.deadly(Blocks.CLAY, 0, 95, 1));
         assertFalse(FallFloor.deadly(Blocks.CLAY, 0, 95, 0));
     }
+
+    @Test
+    public void aFloorThatStepsUpIsOneFloor() {
+        // River's glass, a block higher every ten: put back off the low end of it, the high end's the same river
+        for (int x = 0; x < 40; x++) {
+            for (int z = 0; z < 8; z++) {
+                put(Blocks.GLASS, x, 30 + (x / 10), z);
+            }
+        }
+        // (a block or two on their own don't do that: the next one up may well be the course's)
+        put(Blocks.OAK_LOG, 0, 50, 0);
+        put(Blocks.OAK_LOG, 1, 51, 0);
+        assertTrue(FallFloor.learn(blocks, BlockPos.asLong(2, 30, 2), 31));
+        assertTrue(FallFloor.deadly(Blocks.GLASS, 38, 34, 6));
+        assertTrue(FallFloor.learn(blocks, BlockPos.asLong(0, 50, 0), 51));
+        assertFalse(FallFloor.deadly(Blocks.OAK_LOG, 1, 52, 0));
+    }
+
+    @Test
+    public void aPullBackIsNotAPutBack() {
+        // the server puts us right where we were a moment ago: about the move, not the log we'd got to. twice, it's the log
+        FallFloor.been(35.5, 94.0, 98.5);
+        FallFloor.been(35.7, 94.4, 98.2);
+        long log = BlockPos.asLong(39, 93, 97);
+        assertTrue(FallFloor.pulledBack(35.5, 94.0, 98.5, log));
+        assertFalse(FallFloor.pulledBack(35.5, 94.0, 98.5, log));
+        // and back to a checkpoint we weren't on just now
+        assertFalse(FallFloor.pulledBack(14.5, 95.0, 101.5, BlockPos.asLong(40, 93, 97)));
+    }
 }
