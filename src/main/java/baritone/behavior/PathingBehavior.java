@@ -229,6 +229,11 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
     // the move we were on the tick before
     private baritone.api.pathing.movement.IMovement lastMove;
     private int stoodSince;
+    // the move we were in the middle of when its path was given up on, off the ground, and when
+    private baritone.api.pathing.movement.IMovement droppedMove;
+    private PathExecutor lastExecutor;
+    private long droppedAt;
+    private static final int DROPPED_LATELY = 60;
 
     private void noteForFallLog() {
         int falls = FallFloor.falls();
@@ -268,12 +273,27 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
         if (putBacksSeen >= 0 && putBacks != putBacksSeen && lastMove != null && !FallFloor.steppedOffLately()) {
             RouteMemory.jumped(lastMove.getSrc(), lastMove.getDest(), false);
         }
+        if (putBacksSeen >= 0 && putBacks != putBacksSeen && droppedMove != null && !FallFloor.steppedOffLately()) {
+            if (tickCount - droppedAt <= DROPPED_LATELY && droppedMove != lastMove) {
+                // (and the one whose path was given up in mid air, if another was started from where it came down: a hop that
+                // ended on River's glass, and the first step along the glass got the blame, ten times)
+                RouteMemory.jumped(droppedMove.getSrc(), droppedMove.getDest(), false);
+            }
+            droppedMove = null;
+        }
         if (putBacks != putBacksSeen) {
             lastMove = null;
         }
         putBacksSeen = putBacks;
         net.minecraft.client.player.LocalPlayer p = ctx.player();
         PathExecutor ex = current;
+        if (ex != lastExecutor) {
+            if (lastExecutor != null && lastMove != null && p != null && !p.onGround() && !p.onClimbable() && !p.isInWater()) {
+                droppedMove = lastMove;
+                droppedAt = tickCount;
+            }
+            lastExecutor = ex;
+        }
         String what;
         if (ex == null) {
             what = inProgress != null ? "searching" : "no path";

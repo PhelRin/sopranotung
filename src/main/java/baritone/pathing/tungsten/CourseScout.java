@@ -460,6 +460,7 @@ public final class CourseScout {
         int x = n.x, y = n.y, z = n.z;
         boolean water = TungstenJumps.waterCell(context, x, y, z);
         boolean offGrid = TungstenJumps.rimNode(context, x, y, z) || water && !MovementHelper.canWalkOn(context, x, y - 1, z);
+        boolean slime = TungstenJumps.bouncy(context.get(x, y - 1, z));
         java.util.Set<Node> sure = new java.util.HashSet<>();
         if (!offGrid) {
             MutableMoveResult res = new MutableMoveResult();
@@ -478,7 +479,10 @@ public final class CourseScout {
                 double missed = e.missed;
                 e.missed += ground(n, res.x, res.y, res.z);
                 out.add(e);
-                if (missed > 0 && Math.max(Math.abs(res.x - x), Math.abs(res.z - z)) >= 2) {
+                if (slime && !(res.x == x && res.z == z) && Math.max(Math.abs(res.x - x), Math.abs(res.z - z)) >= 2) {
+                    e.missed += OFF_SLIME_HOP; // (the grid's hop doesn't know its floor is throwing it about)
+                }
+                if ((missed > 0 || slime) && Math.max(Math.abs(res.x - x), Math.abs(res.z - z)) >= 2) {
                     // (a hop the grid's own way of doing it has missed: the same one worked out with the sim as well)
                     Edge j = edge(n, to, JUMP, res.cost, GUESS);
                     j.missed = missed / 2 + ground(n, res.x, res.y, res.z);
@@ -542,6 +546,7 @@ public final class CourseScout {
     }
 
     private static final int SQUEEZE = 5;
+    private static final double OFF_SLIME_HOP = 200;
     private static final long QUICK_BOUNCE_MS = 400, DEEP_MS = 2500;
 
     private boolean lowRoom(int x, int y, int z) {
