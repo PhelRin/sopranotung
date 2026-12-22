@@ -17,6 +17,7 @@
 
 package baritone.process;
 
+import baritone.pathing.tungsten.CourseScout;
 import baritone.pathing.tungsten.NeoSearches;
 import baritone.behavior.FallFloor;
 import baritone.behavior.RouteMemory;
@@ -349,7 +350,7 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
         // (game time: a minute of the game, however fast or slow it runs)
         long now = ctx.world() == null ? 0 : ctx.world().getGameTime() * 50;
         double h = this.goal.heuristic(ctx.playerFeet());
-        if (stillSince == 0 || p.position().distanceToSqr(stillAt) > 64) {
+        if (stillSince == 0 || CourseScout.working() || p.position().distanceToSqr(stillAt) > 64) {
             // (somewhere else now: a jump on, a put back)
             stillSince = now;
             stillAt = p.position();

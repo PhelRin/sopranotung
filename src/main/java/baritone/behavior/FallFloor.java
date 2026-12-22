@@ -210,6 +210,35 @@ public final class FallFloor {
         return in;
     }
 
+    static final int RISING_FLOOR = 30;
+
+    // cells, and the blocks of the same kind a step up from them and on from there
+    private static it.unimi.dsi.fastutil.longs.LongSet rising(Blocks blocks, it.unimi.dsi.fastutil.longs.LongSet cells, int x0, int y0, int z0) {
+        net.minecraft.world.level.block.Block kind = blocks.at(x0, y0, z0);
+        it.unimi.dsi.fastutil.longs.LongOpenHashSet in = new it.unimi.dsi.fastutil.longs.LongOpenHashSet(cells);
+        it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue todo = new it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue();
+        cells.forEach(todo::enqueue);
+        while (!todo.isEmpty() && in.size() < PATCH_CELLS) {
+            long c = todo.dequeueLong();
+            int x = net.minecraft.core.BlockPos.getX(c), y = net.minecraft.core.BlockPos.getY(c), z = net.minecraft.core.BlockPos.getZ(c);
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        int nx = x + dx, nz = z + dz;
+                        long n = net.minecraft.core.BlockPos.asLong(nx, y + dy, nz);
+                        // (not straight up: that's a wall or a trunk)
+                        if (dx == 0 && dz == 0 || Math.abs(nx - x0) > AROUND || Math.abs(nz - z0) > AROUND || in.contains(n) || blocks.at(nx, y + dy, nz) != kind) {
+                            continue;
+                        }
+                        in.add(n);
+                        todo.enqueue(n);
+                    }
+                }
+            }
+        }
+        return in;
+    }
+
     // standing on the block at cell got us put back. false if there's nothing to learn from it (that very block has been fine
     // before: something else did it, a level started over, a way out of a practice mode)
     static boolean learn(Blocks blocks, long cell, int feetY) {
@@ -225,6 +254,15 @@ public final class FallFloor {
                 // (joined to it or not, a block that's been fine stays one we may stand on)
                 cells.remove(f.cell());
                 fineHere |= Math.abs(net.minecraft.core.BlockPos.getX(f.cell()) - x) <= AROUND && Math.abs(net.minecraft.core.BlockPos.getZ(f.cell()) - z) <= AROUND;
+            }
+        }
+        if (cells.size() >= RISING_FLOOR) {
+            // (a floor, not a block or two: the same floor where it steps up, too. River's glass goes up a block every few)
+            cells = rising(blocks, cells, x, y, z);
+            for (Fine f : FINE) {
+                if (f.block() == kind) {
+                    cells.remove(f.cell());
+                }
             }
         }
         PATCHES.add(new Patch(kind, x, z, feetY, cells));
@@ -361,6 +399,13 @@ public final class FallFloor {
         return falls;
     }
 
+    // times we've been put back somewhere we'd been, whatever for
+    private static int putBacks;
+
+    public static int putBacks() {
+        return putBacks;
+    }
+
     private static Blocks blocks(Level level) {
         net.minecraft.core.BlockPos.MutableBlockPos at = new net.minecraft.core.BlockPos.MutableBlockPos();
         return (x, y, z) -> level.getBlockState(at.set(x, y, z)).getBlock();
@@ -454,6 +499,17 @@ public final class FallFloor {
                 sinceCommand = OWN_COMMAND_TICKS; // (the one teleport that command gets; the next is something else)
             }
             boolean fell = !Double.isNaN(topY) && topY - lowY >= 0.5 && (y > lowY + 2.5 || across);
+            boolean back = teleported && !settling && beenNear(x, y, z) && dx * dx + dz * dz < PUT_BACK_RANGE * PUT_BACK_RANGE;
+            if (back) {
+                putBacks++;
+            }
+            // (caught in the air over it: the block we were about to be on. not the goal's, that's a course finished)
+            long under = teleported && !settling && standBlock == null ? about(p.level(), lastX, lastY, lastZ, fallSpeed) : Long.MIN_VALUE;
+            if (under != Long.MIN_VALUE && goal != null && goal.isInGoal(net.minecraft.core.BlockPos.getX(under), net.minecraft.core.BlockPos.getY(under) + 1, net.minecraft.core.BlockPos.getZ(under))) {
+                under = Long.MIN_VALUE;
+            } else if (back && under != Long.MIN_VALUE) {
+                fell = true; // (a hop on the level: nothing fallen, and put back all the same)
+            }
             // (and not far: going from one course to another, a level's start that we've stood on before, is a teleport too)
             // (and only just stepped onto it: stood there a while, it's someone starting the level over, not the block)
             if (teleported && !settling && !fell && standBlock != null && !standGoal && standTicks <= JUST_STEPPED && across && dx * dx + dz * dz < PUT_BACK_RANGE * PUT_BACK_RANGE
@@ -472,7 +528,6 @@ public final class FallFloor {
                 if (standBlock == null) {
                     // put back a moment before touching down: the server had us in the cell over it already. it's that block,
                     // not how low it is (River's first steps: "stay over y 94", and the finish is at y 92)
-                    long under = about(p.level(), lastX, lastY, lastZ, fallSpeed);
                     if (under != Long.MIN_VALUE) {
                         lowCell = under;
                         lowBlock = p.level().getBlockState(net.minecraft.core.BlockPos.of(under)).getBlock();

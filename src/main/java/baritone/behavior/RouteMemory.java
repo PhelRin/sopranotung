@@ -480,9 +480,20 @@ public final class RouteMemory {
     }
 
     // how a Tungsten jump from src to dest went in the game
+    private static long lastMissed, lastMissedAt;
+
     public static synchronized void jumped(BetterBlockPos src, BetterBlockPos dest, boolean landed) {
         long key = jumpKey(src.x, src.y, src.z, dest.x, dest.y, dest.z);
         JUMP_NAMES.putIfAbsent(key, src.x + " " + src.y + " " + src.z + ">" + dest.x + " " + dest.y + " " + dest.z);
+        if (!landed) {
+            // (told twice of the one miss, by the jump itself and by the put back it ended in)
+            long now = System.currentTimeMillis();
+            if (key == lastMissed && now - lastMissedAt < 2000) {
+                return;
+            }
+            lastMissed = key;
+            lastMissedAt = now;
+        }
         int[] v = JUMPS.computeIfAbsent(key, k -> new int[2]);
         v[landed ? 0 : 1]++;
         dirty = true;

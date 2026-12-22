@@ -115,7 +115,7 @@ public final class CourseScout {
             this.cost = cost;
             this.stage = stage;
             this.like = like;
-            this.missed = baritone.behavior.RouteMemory.penalty(from.x, from.y, from.z, to.x, to.y, to.z);
+            this.missed = MISSED * baritone.behavior.RouteMemory.penalty(from.x, from.y, from.z, to.x, to.y, to.z);
         }
 
         double price() {
@@ -188,8 +188,19 @@ public final class CourseScout {
         if (Math.abs(b.x - from.x) > SCOUT_RANGE || Math.abs(b.z - from.z) > SCOUT_RANGE || !context.isLoaded(b.x, b.z)) {
             return false;
         }
+        if (MovementHelper.fullyPassable(context, from.x, from.y - 1, from.z) && !MovementHelper.isClimbable(context.get(from).getBlock())
+                && !TungstenJumps.waterCell(context, from.x, from.y, from.z) && !TungstenJumps.rimNode(context, from.x, from.y, from.z)) {
+            return false; // (in the air: about to be somewhere else)
+        }
         Tried t = failed;
         return t == null || !t.goal().equals(goal) || !t.from().equals(from) || t.floors() != baritone.behavior.FallFloor.generation() || t.times() < TRIES;
+    }
+
+    private static volatile int working;
+
+    /** Whether a way is being worked out right now: stood still for a reason. */
+    public static boolean working() {
+        return working > 0;
     }
 
     /** The way through to goal, worked out here and now (a search's own thread), its jumps kept for the bot to do. */
@@ -201,6 +212,9 @@ public final class CourseScout {
         context.routeGuide = null;
         int threads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() - 2));
         baritone.api.utils.Helper.HELPER.logDirect("Working out the whole way through first...");
+        synchronized (CourseScout.class) {
+            working++;
+        }
         try {
             Result r = new CourseScout(context, from, goal, threads, cancelled).search(SCOUT_MS);
             String took = String.format(java.util.Locale.ROOT, "%.1f s", r.ms() / 1000.0);
@@ -228,6 +242,9 @@ public final class CourseScout {
             }
             return r;
         } finally {
+            synchronized (CourseScout.class) {
+                working--;
+            }
             context.trailFloors = floors;
             context.routeGuide = guide;
         }
@@ -297,6 +314,8 @@ public final class CourseScout {
     private final Map<Long, int[]> likes = new HashMap<>();
     private static final double MISS_LIKE = 40;
     private static final int MISS_MOST = 30;
+    // a miss on a course is all the way back again: more than what it's worth to A* (RouteMemory.penalty)
+    private static final double MISSED = 4;
 
     private Edge edge(Node from, Node to, int kind, double cost, int stage) {
         long k = BlockPos.asLong(from.x >> 2, from.y >> 2, from.z >> 2) * 31 + BlockPos.asLong(to.x >> 2, to.y >> 2, to.z >> 2);
@@ -450,8 +469,15 @@ public final class CourseScout {
                 }
                 Node to = node(res.x, res.y, res.z);
                 Edge e = edge(n, to, MOVE, res.cost, SURE);
+                double missed = e.missed;
                 e.missed += ground(n, res.x, res.y, res.z);
                 out.add(e);
+                if (missed > 0 && Math.max(Math.abs(res.x - x), Math.abs(res.z - z)) >= 2) {
+                    // (a hop the grid's own way of doing it has missed: the same one worked out with the sim as well)
+                    Edge j = edge(n, to, JUMP, res.cost, GUESS);
+                    j.missed = missed / 2 + ground(n, res.x, res.y, res.z);
+                    out.add(j);
+                }
                 to.in.add(e);
                 sure.add(to);
             }
