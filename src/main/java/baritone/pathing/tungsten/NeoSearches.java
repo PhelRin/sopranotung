@@ -150,7 +150,7 @@ public final class NeoSearches {
 
     // (right round us: the one off the top of a ladder is asked for from the rung under it, a second before we're there)
     static final double QUICK_HERE_SQ = 6.25;
-    private static final ThreadLocal<Boolean> QUICK = ThreadLocal.withInitial(() -> false);
+    static final ThreadLocal<Boolean> QUICK = ThreadLocal.withInitial(() -> false);
 
     private static boolean quickKind(int kind) {
         return kind == NEO || kind == COMBO || kind == LEAP_FULL || kind == BOUNCE;
@@ -288,7 +288,7 @@ public final class NeoSearches {
         return snapshot(world, src, land, region, NEO);
     }
 
-    private static SnapshotCollision snapshot(CollisionProvider world, BetterBlockPos src, Landing land, TungstenSearch.Region region, int kind) {
+    static SnapshotCollision snapshot(CollisionProvider world, BetterBlockPos src, Landing land, TungstenSearch.Region region, int kind) {
         int minY = Math.min(src.y, land.y()) - 5, maxY = Math.max(src.y, land.y()) + 4;
         if (kind == BOUNCE || kind == BOUNCE_LEAP) {
             // (the slime can be a long way under both ends, and the bounce goes over the takeoff's height on the way)

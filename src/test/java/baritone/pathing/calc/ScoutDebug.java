@@ -1,0 +1,99 @@
+package baritone.pathing.calc;
+
+import adris.altoclef.util.helpers.ItemFixture;
+import baritone.api.BaritoneAPI;
+import baritone.api.Settings;
+import baritone.api.pathing.goals.GoalBlock;
+import baritone.api.utils.BetterBlockPos;
+import baritone.pathing.tungsten.CourseScout;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import net.minecraft.commands.arguments.blocks.BlockStateParser;
+import net.minecraft.core.registries.BuiltInRegistries;
+import org.junit.Assume;
+import org.junit.Test;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+// a recorded level's blocks put to the course scout, start to finish, with nothing known of the way through it: SCOUT_JSON (a
+// level's json), SCOUT_MS (how long it may take), SCOUT_RULES=1 (told what puts you back: the floor's height and the blocks),
+// SCOUT_FROM / SCOUT_TO (checkpoints instead of the start and the finish)
+public class ScoutDebug {
+
+    @Test
+    public void scout() throws Exception {
+        String json = System.getenv("SCOUT_JSON");
+        Assume.assumeTrue("set SCOUT_JSON", json != null);
+        ItemFixture.boot();
+        Settings s = BaritoneAPI.getSettings();
+        s.allowParkour.value = true;
+        s.allowParkourAscend.value = true;
+        s.allowNeos.value = true;
+        s.allowMomentumJumps.value = true;
+        s.allowClimbJumps.value = true;
+        s.allowVines.value = true;
+        s.allowTungstenJumps.value = true;
+        s.allowDiagonalAscend.value = true;
+        s.allowDiagonalDescend.value = true;
+        s.allowBreak.value = false;
+        s.allowPlace.value = false;
+        s.considerPotionEffects.value = false;
+        s.chatDebug.value = false;
+        s.maxFallHeightNoWater.value = Integer.parseInt(System.getenv().getOrDefault("SCOUT_MAX_FALL", "8"));
+        JsonObject course = JsonParser.parseString(Files.readString(Path.of(json))).getAsJsonObject();
+        baritone.behavior.FallFloor.forget();
+        if (System.getenv("SCOUT_RULES") != null) {
+            s.avoidBelowY.value = course.get("fallY").getAsInt() + 1;
+            for (JsonElement b : course.getAsJsonArray("failBlocks")) {
+                baritone.behavior.FallFloor.forbid(BuiltInRegistries.BLOCK.getValue(net.minecraft.resources.Identifier.parse("minecraft:" + b.getAsString())), 4096);
+            }
+        }
+        VineLogPathTest.MapWorld w = new VineLogPathTest.MapWorld();
+        for (JsonElement e : course.getAsJsonArray("blocks")) {
+            JsonArray b = e.getAsJsonArray();
+            w.set(b.get(0).getAsInt(), b.get(1).getAsInt(), b.get(2).getAsInt(),
+                    BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK, "minecraft:" + b.get(3).getAsString(), false).blockState());
+        }
+        JsonArray cps = course.getAsJsonArray("checkpoints");
+        BetterBlockPos from = at(cps, Integer.parseInt(System.getenv().getOrDefault("SCOUT_FROM", "0")));
+        BetterBlockPos to = at(cps, Integer.parseInt(System.getenv().getOrDefault("SCOUT_TO", "" + (cps.size() - 1))));
+        if (System.getenv("SCOUT_GO") != null) {
+            // from anywhere to anywhere: "x y z x y z", ';' between several
+            for (String go : System.getenv("SCOUT_GO").split(";")) {
+                int[] q = java.util.Arrays.stream(go.trim().split("\\s+")).mapToInt(Integer::parseInt).toArray();
+                CourseScout.Result r = new CourseScout(new VineLogPathTest.Ctx(w), new BetterBlockPos(q[0], q[1], q[2]), new GoalBlock(q[3], q[4], q[5]), 2, () -> false).search(20_000);
+                System.out.println("SCOUT " + go.trim() + ": " + (r.steps() != null ? "a way, " + r.steps().size() + " steps" : r.exhausted() ? "THERE'S NONE" : "OUT OF TIME") + ", " + r.ms() + " ms, " + r.nodes()
+                        + " nodes, " + r.rule() + "/" + r.quick() + "/" + r.deep());
+            }
+            return;
+        }
+        long ms = Long.parseLong(System.getenv().getOrDefault("SCOUT_MS", "120000"));
+        if (System.getenv("SCOUT_EACH") != null) {
+            // each checkpoint to the next, on its own
+            for (int i = 0; i + 1 < cps.size(); i++) {
+                CourseScout.Result r = new CourseScout(new VineLogPathTest.Ctx(w), at(cps, i), new GoalBlock(at(cps, i + 1)), 2, () -> false).search(ms);
+                System.out.println("SCOUT " + i + " " + at(cps, i) + " -> " + at(cps, i + 1) + ": " + (r.steps() != null ? "a way, " + r.steps().size() + " steps" : r.exhausted() ? "THERE'S NONE" : "OUT OF TIME")
+                        + ", " + r.ms() + " ms, " + r.nodes() + " nodes, " + r.rule() + "/" + r.quick() + "/" + r.deep());
+            }
+            return;
+        }
+        CourseScout.Result r = new CourseScout(new VineLogPathTest.Ctx(w), from, new GoalBlock(to), 2, () -> false).search(ms);
+        String name = Path.of(json).getFileName().toString().replace(".json", "");
+        System.out.println("SCOUT " + name + ": " + (r.steps() != null ? "a way, " + r.steps().size() + " steps" : r.exhausted() ? "there's none" : "out of time") + ", "
+                + r.ms() + " ms, " + r.nodes() + " nodes, looked into " + r.rule() + " by the rule, " + r.quick() + " quickly, " + r.deep() + " in full");
+        if (r.steps() != null) {
+            for (CourseScout.Step st : r.steps()) {
+                System.out.println("SCOUT   " + (st.kind() == 0 ? "move  " : st.kind() == 1 ? "jump  " : "bounce ") + st.from().x + " " + st.from().y + " " + st.from().z + " -> "
+                        + st.to().x + " " + st.to().y + " " + st.to().z + " " + Math.round(st.cost()) + (st.plan() != null ? " searched, " + st.plan().ticks() + " ticks" : ""));
+            }
+        }
+    }
+
+    private static BetterBlockPos at(JsonArray cps, int i) {
+        JsonObject c = cps.get(i).getAsJsonObject();
+        return new BetterBlockPos(c.get("x").getAsInt(), c.get("y").getAsInt(), c.get("z").getAsInt());
+    }
+}

@@ -82,7 +82,8 @@ public final class TungstenJumps {
     // made one of those go, middle to middle
     static final double BOUNCE_REACH = 14;
     // how far under the line to look for it
-    static final int BOUNCE_DEPTH = 16;
+    // (Endurance 2's last jump: seventeen down onto it, and ten up again at the finish)
+    static final int BOUNCE_DEPTH = 20;
 
     // what a bucket offers: a landing and what getting there costs
     // plan is the full search's answer when the rule had none (a ladder neo), null otherwise

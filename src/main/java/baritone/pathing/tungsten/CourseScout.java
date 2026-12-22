@@ -1,0 +1,549 @@
+/*
+ * This file is part of Baritone.
+ *
+ * Baritone is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Baritone is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with Baritone.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package baritone.pathing.tungsten;
+
+import baritone.api.pathing.goals.Goal;
+import baritone.api.pathing.movement.ActionCosts;
+import baritone.api.utils.BetterBlockPos;
+import baritone.pathing.movement.CalculationContext;
+import baritone.pathing.movement.MovementHelper;
+import baritone.pathing.movement.Moves;
+import baritone.utils.pathing.MutableMoveResult;
+import net.minecraft.core.BlockPos;
+import net.minecraft.util.Mth;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.PriorityQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.function.BooleanSupplier;
+
+/**
+ * The way through a parkour course nobody has shown us: from where the bot stands to the goal, the whole of it, before it
+ * takes a step.
+ *
+ * <p>A* works out every jump it might take from a block before it goes on to the next one, which on a course is hundreds of
+ * jumps it won't want, seconds each for the hard ones; it runs out of time a few blocks out and hands back whatever got
+ * nearest the goal in a straight line. Courses wind, so that's usually a dead end. This goes the other way about it: every
+ * jump whose shape says it could be one is taken to work, at a price, the cheapest whole way to the goal is found on that
+ * promise, and only the jumps on it are worked out. One that doesn't work is dropped (or, not found by a quick look, made
+ * dear), and the way is found again. The jumps nobody needs are never worked out at all.
+ */
+public final class CourseScout {
+
+    // how sure we are of a step
+    private static final int GUESS = 0, NOT_BY_RULE = 1, NOT_AT_A_GLANCE = 2, SURE = 3, NO = 4;
+    // what not being sure yet costs, in ticks: tried once by the rule and it said no, then by a quick search and nothing
+    private static final double[] DOUBT = {6, 120, 500, 0, 0};
+    // a step by way of slime is only ever taken when there's nothing plainer
+    private static final double BOUNCE_DOUBT = 60;
+    static final int JUMP = 1, BOUNCE = 2, LEAP = 3, MOVE = 0;
+    // a jump that doesn't go from standing on a block may go carrying the speed of the one onto it: how many of the ways onto
+    // it are tried, how far off straight on they may come from, how far the two may be together, and what it costs to try
+    private static final int LEAP_FROM = 10;
+    private static final double LEAP_COS = 0.4, LEAP_DOUBT = 90;
+    // from the slime on: how far across a landing can be
+    static final double OFF_SLIME = 9.5;
+    static final int SLIME_AROUND = 10;
+
+    /** One step of the way. plan is the searched flight, if it took a search. */
+    public record Step(BetterBlockPos from, BetterBlockPos to, int kind, double cost, TungstenSearch.Plan plan, double[] slime) {}
+
+    /** What came of it. steps null: no way found (exhausted: there is none, with the jumps we know). */
+    public record Result(List<Step> steps, boolean exhausted, int nodes, int rule, int quick, int deep, long ms) {}
+
+    private static final class Node {
+        final int x, y, z;
+        List<Edge> out;
+        final List<Edge> in = new ArrayList<>(); // (the ways onto it, of the kind that comes in at speed)
+        double g;
+        Edge by;
+        int run; // the pass g is from
+        boolean closed;
+
+        Node(int x, int y, int z) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+        }
+
+        BetterBlockPos pos() {
+            return new BetterBlockPos(x, y, z);
+        }
+    }
+
+    private static final class Edge {
+        final Node from, to;
+        final int kind;
+        double cost;
+        int stage;
+        double[] slime;
+        TungstenSearch.Plan plan;
+        double doubt;
+
+        Edge(Node from, Node to, int kind, double cost, int stage) {
+            this.from = from;
+            this.to = to;
+            this.kind = kind;
+            this.cost = cost;
+            this.stage = stage;
+        }
+
+        double price() {
+            return cost + (stage == SURE ? 0 : DOUBT[stage] + doubt);
+        }
+    }
+
+    private final CalculationContext context;
+    private final Goal goal;
+    private final BetterBlockPos start;
+    private final BooleanSupplier cancelled;
+    private final int threads;
+    private final SafeCollision world;
+    private final Map<Long, Node> nodes = new HashMap<>();
+    private final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap standable = new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
+    private final Moves[] moves;
+    private int pass, rule, quick, deep;
+    static final boolean LOG = System.getenv("SOPRANO_SCOUT_LOG") != null;
+
+    public CourseScout(CalculationContext context, BetterBlockPos start, Goal goal, int threads, BooleanSupplier cancelled) {
+        this.context = context;
+        this.goal = goal;
+        this.start = start;
+        this.threads = threads;
+        this.cancelled = cancelled;
+        this.world = new SafeCollision(context.bsi);
+        List<Moves> grid = new ArrayList<>();
+        for (Moves m : Moves.live(context)) {
+            if (!m.tungsten) {
+                grid.add(m);
+            }
+        }
+        this.moves = grid.toArray(new Moves[0]);
+    }
+
+    public Result search(long ms) {
+        long t0 = System.currentTimeMillis();
+        ExecutorService pool = Executors.newFixedThreadPool(threads, r -> {
+            Thread t = new Thread(r, "Soprano course scout");
+            t.setDaemon(true);
+            t.setPriority(Thread.MIN_PRIORITY);
+            return t;
+        });
+        boolean exhausted = false;
+        List<Step> steps = null;
+        context.claimSearchCaches();
+        try {
+            while (System.currentTimeMillis() - t0 < ms && !cancelled.getAsBoolean()) {
+                List<Edge> way = way();
+                if (way == null) {
+                    exhausted = !cancelled.getAsBoolean();
+                    break;
+                }
+                if (work(way, pool, t0 + ms)) {
+                    steps = new ArrayList<>();
+                    for (Edge e : way) {
+                        steps.add(new Step(e.from.pos(), e.to.pos(), e.kind, e.cost, e.plan, e.slime));
+                    }
+                    break;
+                }
+            }
+        } finally {
+            context.releaseSearchCaches();
+            pool.shutdownNow();
+        }
+        return new Result(steps, exhausted, nodes.size(), rule, quick, deep, System.currentTimeMillis() - t0);
+    }
+
+    private Node node(int x, int y, int z) {
+        return nodes.computeIfAbsent(BlockPos.asLong(x, y, z), k -> new Node(x, y, z));
+    }
+
+    private record Open(Node node, double g, double f) {}
+
+    // the cheapest way to the goal, on what's known and guessed now
+    private List<Edge> way() {
+        pass++;
+        PriorityQueue<Open> open = new PriorityQueue<>((a, b) -> Double.compare(a.f, b.f));
+        Node s = node(start.x, start.y, start.z);
+        s.g = 0;
+        s.by = null;
+        s.run = pass;
+        s.closed = false;
+        open.add(new Open(s, 0, 0));
+        int n = 0;
+        while (!open.isEmpty()) {
+            Open o = open.poll();
+            Node at = o.node;
+            if (at.closed || o.g > at.g) {
+                continue;
+            }
+            at.closed = true;
+            if ((++n & 63) == 0 && cancelled.getAsBoolean()) {
+                return null;
+            }
+            if (goal.isInGoal(at.x, at.y, at.z)) {
+                List<Edge> way = new ArrayList<>();
+                for (Edge e = at.by; e != null; e = e.from.by) {
+                    way.add(0, e);
+                }
+                return way;
+            }
+            if (at.out == null) {
+                at.out = expand(at);
+            }
+            for (Edge e : at.out) {
+                if (e.stage == NO) {
+                    continue;
+                }
+                double g = at.g + e.price();
+                Node to = e.to;
+                if (to.run != pass) {
+                    to.run = pass;
+                    to.closed = false;
+                    to.g = Double.MAX_VALUE;
+                }
+                if (g < to.g && !to.closed) {
+                    to.g = g;
+                    to.by = e;
+                    open.add(new Open(to, g, g + ahead(to)));
+                }
+            }
+        }
+        return null;
+    }
+
+    private double ahead(Node n) {
+        return goal instanceof baritone.api.pathing.goals.GoalBlock b ? Math.hypot(b.x - n.x, b.z - n.z) * 3.0 : 0;
+    }
+
+    private boolean bad(int x, int y, int z) {
+        return y < context.avoidBelowY && y < start.y
+                || baritone.behavior.FallFloor.deadly(context.get(x, y - 1, z).getBlock(), x, y, z)
+                || baritone.api.utils.IPlayerContext.smallFloor(context.get(x, y, z).getBlock());
+    }
+
+    private boolean stand(int x, int y, int z) {
+        long k = BlockPos.asLong(x, y, z);
+        byte b = standable.getOrDefault(k, (byte) -1);
+        if (b < 0) {
+            b = (byte) (context.isLoaded(x, z) && TungstenJumps.destOk(context, x, y, z) && !bad(x, y, z) ? 1 : 0);
+            standable.put(k, b);
+        }
+        return b == 1;
+    }
+
+    // every step there might be from n: what the grid moves do (sure), and every jump of a shape that could work
+    private List<Edge> expand(Node n) {
+        List<Edge> out = new ArrayList<>();
+        int x = n.x, y = n.y, z = n.z;
+        boolean water = TungstenJumps.waterCell(context, x, y, z);
+        boolean offGrid = TungstenJumps.rimNode(context, x, y, z) || water && !MovementHelper.canWalkOn(context, x, y - 1, z);
+        java.util.Set<Node> sure = new java.util.HashSet<>();
+        if (!offGrid) {
+            MutableMoveResult res = new MutableMoveResult();
+            for (Moves m : moves) {
+                int nx = x + m.xOffset, nz = z + m.zOffset;
+                if (!context.isLoaded(nx, nz) || y + m.yOffset > context.maxY || y + m.yOffset < context.minY) {
+                    continue;
+                }
+                res.reset();
+                m.apply(context, x, y, z, res);
+                if (res.cost >= ActionCosts.COST_INF || bad(res.x, res.y, res.z)) {
+                    continue;
+                }
+                Node to = node(res.x, res.y, res.z);
+                Edge e = new Edge(n, to, MOVE, res.cost, SURE);
+                out.add(e);
+                to.in.add(e);
+                sure.add(to);
+            }
+        }
+        if (!TungstenJumps.takeoff(context, x, y, z)) {
+            return out;
+        }
+        int up = water ? TungstenJumps.WATER_TOP : TungstenJumps.MAX_UP + 1;
+        int down = Math.min(TungstenJumps.maxDown(context), context.maxFallHeightNoWater);
+        for (int dy = up; dy >= -down; dy--) {
+            for (int dx = -TungstenJumps.RANGE; dx <= TungstenJumps.RANGE; dx++) {
+                for (int dz = -TungstenJumps.RANGE; dz <= TungstenJumps.RANGE; dz++) {
+                    if (dx == 0 && dz == 0 || !TungstenJumps.plainCandidate(context, x, y, z, dx, dy, dz, false)
+                            && !TungstenJumps.samePillar(context, x, y, z, dx, dy, dz) || bad(x + dx, y + dy, z + dz)) {
+                        continue;
+                    }
+                    Node to = node(x + dx, y + dy, z + dz);
+                    if (sure.contains(to)) {
+                        continue;
+                    }
+                    double dist = Math.sqrt(dx * dx + dz * dz), reach = TungstenJumps.reach(context, dy);
+                    Edge e = new Edge(n, to, JUMP, 8 + dist * ActionCosts.SPRINT_ONE_BLOCK_COST, GUESS);
+                    e.doubt = 40 * Math.max(0, dist / reach - 0.7);
+                    out.add(e);
+                    to.in.add(e);
+                }
+            }
+        }
+        bounces(n, out);
+        return out;
+    }
+
+    // down onto slime somewhere under us and up off it to somewhere no jump goes
+    private void bounces(Node n, List<Edge> out) {
+        int x = n.x, y = n.y, z = n.z, r = SLIME_AROUND;
+        TungstenJumps.Cache cache = context.tungsten();
+        List<int[]> slimes = new ArrayList<>();
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dz = -r; dz <= r; dz++) {
+                if (dx * dx + dz * dz > r * r || dx * dx + dz * dz < 2 || !context.isLoaded(x + dx, z + dz) || !cache.bounceBelow(context, x + dx, y, z + dz)) {
+                    continue;
+                }
+                for (int d = 1; d <= TungstenJumps.BOUNCE_DEPTH; d++) {
+                    if (TungstenJumps.bouncy(context.get(x + dx, y - d, z + dz))) {
+                        if (d >= 2) {
+                            slimes.add(new int[]{x + dx, y - d, z + dz});
+                        }
+                        break;
+                    }
+                    if (!MovementHelper.fullyPassable(context, x + dx, y - d, z + dz)) {
+                        break;
+                    }
+                }
+            }
+        }
+        // one spot per patch of it, three apart: the nearest first
+        slimes.sort((a, b) -> Integer.compare(sq(a[0] - x, a[2] - z), sq(b[0] - x, b[2] - z)));
+        List<int[]> spots = new ArrayList<>();
+        for (int[] s : slimes) {
+            boolean near = false;
+            for (int[] t : spots) {
+                near |= t[1] == s[1] && sq(t[0] - s[0], t[2] - s[2]) < 9;
+            }
+            if (!near && spots.size() < 6) {
+                spots.add(s);
+            }
+        }
+        for (int[] s : spots) {
+            int fall = y - s[1] - 1; // how far down onto it
+            int top = s[1] + 1 + Math.max(1, (int) Math.ceil(fall * 0.85 + 1));
+            int q = (int) Math.ceil(OFF_SLIME);
+            for (int dy = Math.min(top, y + 1); dy > s[1]; dy--) {
+                for (int dx = -q; dx <= q; dx++) {
+                    for (int dz = -q; dz <= q; dz++) {
+                        int tx = s[0] + dx, tz = s[2] + dz;
+                        if (dx * dx + dz * dz > OFF_SLIME * OFF_SLIME || tx == x && tz == z || !stand(tx, dy, tz)
+                                || TungstenJumps.bouncy(context.get(tx, dy - 1, tz))) {
+                            continue;
+                        }
+                        double across = Math.sqrt(sq(tx - x, tz - z));
+                        if (across <= TungstenJumps.reach(context, dy - y) - 1 || across > TungstenJumps.BOUNCE_LEAP_MAX) {
+                            continue; // (a jump does that)
+                        }
+                        Edge e = new Edge(n, node(tx, dy, tz), BOUNCE, 30 + across * ActionCosts.SPRINT_ONE_BLOCK_COST, NOT_BY_RULE);
+                        e.slime = new double[]{s[0] + 0.5, s[2] + 0.5};
+                        e.doubt = BOUNCE_DOUBT - DOUBT[NOT_BY_RULE] + 10 * Math.max(0, Math.sqrt(dx * dx + dz * dz) - 4);
+                        out.add(e);
+                    }
+                }
+            }
+        }
+    }
+
+    private static int sq(int a, int b) {
+        return a * a + b * b;
+    }
+
+    // looks into the steps of the way that aren't sure yet, the cheapest look first. true when they all are
+    private boolean work(List<Edge> way, ExecutorService pool, long until) {
+        List<Edge> guesses = new ArrayList<>(), later = new ArrayList<>();
+        for (Edge e : way) {
+            if (e.stage == GUESS) {
+                guesses.add(e);
+            } else if (e.stage != SURE) {
+                later.add(e);
+            }
+        }
+        for (Edge e : guesses) {
+            rule++;
+            TungstenJumps.Jump j = context.tungsten().jump(context, e.from.pos(), e.to.pos(), true, true);
+            if (j != null) {
+                sure(e, j.cost(), j.plan());
+            } else {
+                e.stage = NOT_BY_RULE;
+            }
+        }
+        if (!guesses.isEmpty()) {
+            return false;
+        }
+        if (later.isEmpty()) {
+            return true;
+        }
+        // (the ones a quick look hasn't been taken at before the ones it has, and as many at once as there are threads)
+        later.sort((a, b) -> Integer.compare(a.stage, b.stage));
+        int stage = later.get(0).stage;
+        List<Edge> batch = new ArrayList<>();
+        List<Future<TungstenSearch.Plan>> asked = new ArrayList<>();
+        for (Edge e : later) {
+            if (e.stage != stage || batch.size() >= threads) {
+                break;
+            }
+            Landing land = TungstenJumps.landing(context, e.to.pos());
+            BetterBlockPos src = e.from.pos();
+            double[] at = TungstenJumps.standAt(world, src.x, src.y, src.z);
+            if (Double.isNaN(at[2]) || land.water()) {
+                e.stage = NO;
+                continue;
+            }
+            TungstenSearch.Region region = NeoSearches.region(src, land);
+            SnapshotCollision snap = NeoSearches.snapshot(world, src, land, region, e.kind == BOUNCE ? NeoSearches.BOUNCE_LEAP : NeoSearches.NEO);
+            double[] via = via(e, land);
+            boolean isQuick = stage == NOT_BY_RULE;
+            batch.add(e);
+            asked.add(pool.submit(() -> {
+                TungstenSearch.CANCELLED.set(() -> cancelled.getAsBoolean() || Thread.currentThread().isInterrupted() || System.currentTimeMillis() > until);
+                try {
+                    return look(e.kind, snap, src, at[2], land, region, via, isQuick);
+                } catch (RuntimeException ex) {
+                    return null;
+                } finally {
+                    TungstenSearch.CANCELLED.remove();
+                }
+            }));
+        }
+        for (int i = 0; i < batch.size(); i++) {
+            Edge e = batch.get(i);
+            TungstenSearch.Plan plan;
+            long t = System.currentTimeMillis();
+            try {
+                plan = asked.get(i).get();
+            } catch (Exception ex) {
+                plan = null;
+            }
+            if (stage == NOT_BY_RULE) {
+                quick++;
+            } else {
+                deep++;
+            }
+            if (LOG) {
+                System.out.println("[scout] " + (stage == NOT_BY_RULE ? "quick " : "deep ") + (e.kind == BOUNCE ? "bounce " : e.kind == LEAP ? "leap " : "") + e.from.pos() + " -> " + e.to.pos() + ": "
+                        + (plan == null ? "no" : plan.ticks() + " ticks") + ", " + (System.currentTimeMillis() - t) + " ms");
+            }
+            if (plan != null && plan.ticks() > 0) {
+                sure(e, plan.ticks() * TungstenJumps.LEAP_COST, plan);
+            } else {
+                e.stage = stage == NOT_BY_RULE && e.kind == JUMP ? NOT_AT_A_GLANCE : NO;
+                e.doubt = 0;
+                if (stage == NOT_BY_RULE && e.kind == JUMP) {
+                    leaps(e);
+                }
+            }
+        }
+        return false;
+    }
+
+    // the jump e that doesn't go from standing: from the blocks before it, in one go with the jump (or the run) onto it
+    private void leaps(Edge e) {
+        Landing land = TungstenJumps.landing(context, e.to.pos());
+        if (land.grab() || land.water()) {
+            return;
+        }
+        double ex = e.to.x - e.from.x, ez = e.to.z - e.from.z, el = Math.hypot(ex, ez), ux = ex / el, uz = ez / el;
+        // (and from a block or two further back along the floor before that one: a longer run at it)
+        Map<Node, Double> starts = new HashMap<>();
+        for (Edge w : e.from.in) {
+            if (w.stage == NO) {
+                continue;
+            }
+            leapFrom(starts, w.from, e, w.cost, ux, uz);
+            for (Edge back : w.from.in) {
+                if (back.kind == MOVE && back.from != e.from && back.from.y == w.from.y) {
+                    leapFrom(starts, back.from, e, w.cost + back.cost, ux, uz);
+                }
+            }
+        }
+        List<Map.Entry<Node, Double>> order = new ArrayList<>(starts.entrySet());
+        order.sort((a, b) -> Double.compare(a.getValue() - 10 * cos(a.getKey(), e.from, ux, uz), b.getValue() - 10 * cos(b.getKey(), e.from, ux, uz)));
+        for (int n = 0; n < order.size() && n < LEAP_FROM; n++) {
+            Node from = order.get(n).getKey();
+            Edge leap = new Edge(from, e.to, LEAP, order.get(n).getValue() + e.cost, NOT_BY_RULE);
+            leap.doubt = LEAP_DOUBT - DOUBT[NOT_BY_RULE];
+            from.out.add(leap);
+        }
+    }
+
+    private void leapFrom(Map<Node, Double> starts, Node from, Edge e, double cost, double ux, double uz) {
+        if (from.out == null || Math.hypot(e.from.x - from.x, e.from.z - from.z) < 1.9 || cos(from, e.from, ux, uz) < LEAP_COS || e.to.y - from.y > TungstenJumps.TRAIL_LEAP_UP
+                || Math.hypot(e.to.x - from.x, e.to.z - from.z) > TungstenJumps.TRAIL_LEAP_MAX || from.y - e.to.y > context.maxFallHeightNoWater) {
+            return;
+        }
+        starts.merge(from, cost, Math::min);
+    }
+
+    private static double cos(Node from, Node to, double ux, double uz) {
+        double wx = to.x - from.x, wz = to.z - from.z;
+        return (wx * ux + wz * uz) / Math.hypot(wx, wz);
+    }
+
+    private static void sure(Edge e, double cost, TungstenSearch.Plan plan) {
+        e.stage = SURE;
+        e.cost = cost;
+        e.plan = plan;
+    }
+
+    private double[] via(Edge e, Landing land) {
+        if (e.slime != null) {
+            return e.slime;
+        }
+        BetterBlockPos src = e.from.pos();
+        int dx = e.to.x - src.x, dy = e.to.y - src.y, dz = e.to.z - src.z;
+        int[] neo = land.grab() ? null : TungstenJumps.neoSide(context, src.x, src.y, src.z, dx, dy, dz);
+        if (neo != null) {
+            return neo[3] == 1 ? new double[]{(src.x + 0.5 + land.centerX()) / 2 + neo[0] * 0.5, (src.z + 0.5 + land.centerZ()) / 2 + neo[1] * 0.5}
+                    : NeoSearches.via(src, land, neo[0], neo[1]);
+        }
+        double[] corner = land.grab() ? null : TungstenJumps.cornerVia(context, src.x, src.y, src.z, dx, dy, dz);
+        return corner != null ? corner : land.grab() ? null : TungstenJumps.bounceBeside(context, src.x, src.y, src.z, dx, dz);
+    }
+
+    private static TungstenSearch.Plan look(int kind, SnapshotCollision snap, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Region region,
+                                            double[] via, boolean isQuick) {
+        if (kind == BOUNCE) {
+            return NeoSearches.solveBounce(snap, src, floorY, land, region, via);
+        }
+        if (kind == LEAP) {
+            return NeoSearches.leapByHops(snap, src, floorY, land);
+        }
+        if (isQuick) {
+            TungstenSearch.Plan hop = NeoSearches.leapByHops(snap, src, floorY, land);
+            if (hop != null) {
+                return hop;
+            }
+            NeoSearches.QUICK.set(true);
+            try {
+                return NeoSearches.solve(snap, src, floorY, land, region, via);
+            } finally {
+                NeoSearches.QUICK.set(false);
+            }
+        }
+        TungstenSearch.Plan chain = land.grab() ? null : Ledges.plan(snap, src, floorY, land);
+        return chain != null ? chain : NeoSearches.solve(snap, src, floorY, land, region, via);
+    }
+}
