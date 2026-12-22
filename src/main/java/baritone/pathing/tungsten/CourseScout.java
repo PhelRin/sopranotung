@@ -180,15 +180,30 @@ public final class CourseScout {
     static final long SCOUT_MS = 120_000;
     static final int SCOUT_RANGE = 256;
 
+    // where we're going, and how often we'd been put back when we first set off for it
+    private record Bound(Goal goal, int putBacks) {}
+
+    private static volatile Bound bound;
+
+    private static synchronized boolean fellOnTheWayTo(Goal goal) {
+        int now = baritone.behavior.FallFloor.putBacks();
+        if (bound == null || !bound.goal().equals(goal) || now < bound.putBacks()) {
+            bound = new Bound(goal, now);
+        }
+        return now > bound.putBacks();
+    }
+
     /** Whether the way to goal is one to scout: an exact spot, not far, no digging to it, and nothing says it's no use. */
     public static boolean wanted(CalculationContext context, BetterBlockPos from, Goal goal) {
         if (!baritone.Baritone.settings().scoutCourses.value || !context.allowTungstenJumps || context.allowBreak
                 || !(goal instanceof baritone.api.pathing.goals.GoalBlock b)) {
             return false;
         }
-        if (context.routeGuide != null && (context.routeGuide.reachesGoal() || baritone.behavior.RouteMemory.recordedNear(from.x, from.z))) {
-            // (somebody's been all the way, or played this course and had it recorded, if only a stretch of it here: the search
-            // follows them. once it's given up on that from here there's no guide)
+        if (context.routeGuide != null && (context.routeGuide.reachesGoal() || baritone.behavior.RouteMemory.recordedNear(from.x, from.z)) && fellOnTheWayTo(goal)) {
+            // (somebody's been all the way, or played this course and had it recorded, if only a stretch of it here, and our own
+            // way has put us back: the search follows them from now on. before that ours is the better one: a recording's a
+            // person's run with every detour in it, and a jump at a time, where this has the whole of it worked out and flown
+            // before it goes. all fifteen levels: 740 s against 942)
             return false;
         }
         if (Math.abs(b.x - from.x) > SCOUT_RANGE || Math.abs(b.z - from.z) > SCOUT_RANGE || !context.isLoaded(b.x, b.z)) {

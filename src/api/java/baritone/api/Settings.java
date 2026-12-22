@@ -283,7 +283,8 @@ public final class Settings {
 
     /**
      * With allowNeos, the triple neo from right behind the wall (a wall three thick, the landing on the block right after
-     * it, level): a run of bunny hops along a runway of 12 blocks or more, off the very edge, pressed along the wall's side.
+     * it, level): a run of bunny hops along a runway of 7 blocks or more, off the very edge, pressed along the wall's side.
+     * And several of them in a row, each wall right behind the last one's landing block, with jump held all the way.
      * No standing start gets round one of those.
      */
     public final Setting<Boolean> allowRunningNeos = new Setting<>(true);
@@ -889,9 +890,10 @@ public final class Settings {
     public final Setting<Boolean> useRouteMemory = new Setting<>(true);
 
     /**
-     * On a course nobody has shown the bot: when a path can't be found all the way to an exact goal nearby, stand still and
-     * work out the whole way through, jump by jump, before setting off, instead of going as near as it can and seeing from
-     * there. Takes up to a couple of minutes on a long hard one. Needs allowTungstenJumps, and allowBreak off.
+     * On a parkour course: when a path can't be found all the way to an exact goal nearby, stand still and work out the
+     * whole way through, jump by jump, before setting off, instead of going as near as it can and seeing from there. A few
+     * seconds, more on a long hard one. A remembered way (useRouteMemory) is followed instead once this one's had a fall, or
+     * finds nothing. Needs allowTungstenJumps, and allowBreak off.
      */
     public final Setting<Boolean> scoutCourses = new Setting<>(true);
 
