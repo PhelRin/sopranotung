@@ -27,6 +27,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.BarrierBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.LeavesBlock;
@@ -104,6 +105,40 @@ final class SceneryLook {
     // everywhere else)
     private static boolean by(int ax, int ay, int az, int x, int y, int z) {
         return Math.abs(ax - x) <= BY && Math.abs(ay - y) <= 1 && Math.abs(az - z) <= BY;
+    }
+
+    /**
+     * What a jump costs for what it runs over between its two blocks: the run up along the next block over, a step to a stop.
+     * (Wheat: from one block of the course to the next, by way of the leaves beside it.)
+     */
+    double brushed(TungstenJumps.Jump jump) {
+        if (jump.trace() == null) {
+            return 0;
+        }
+        double most = 0;
+        BetterBlockPos a = jump.src(), b = jump.dest();
+        for (SimState st : jump.trace()) {
+            if (!st.onGround) {
+                continue;
+            }
+            // the block that holds us up and the one the middle of us is over: a server may go by either
+            if (st.hasSupport) {
+                most = Math.max(most, brushed(a, b, st.supportX, st.supportY, st.supportZ));
+            }
+            most = Math.max(most, brushed(a, b, Mth.floor(st.x), Mth.floor(st.y - 0.01), Mth.floor(st.z)));
+        }
+        return most;
+    }
+
+    private double brushed(BetterBlockPos a, BetterBlockPos b, int x, int y, int z) {
+        if (x == a.x && z == a.z || x == b.x && z == b.z || MovementHelper.fullyPassable(context, x, y, z)
+                || by(start.x, start.y, start.z, x, y + 1, z) || goal != null && by(goal.x, goal.y, goal.z, x, y + 1, z)) {
+            return 0;
+        }
+        Block block = context.get(x, y, z).getBlock();
+        Piece p = piece(x, y, z, block);
+        // (along the same piece as either end of it is no news)
+        return p.known || TungstenJumps.bouncy(context.get(x, y, z)) || p == under(a.x, a.y, a.z) || p == under(b.x, b.y, b.z) ? 0 : look(p);
     }
 
     double look(Piece p) {

@@ -448,10 +448,10 @@ public class MovementDiagonal extends Movement {
         return nbrX == otherX && nbrZ == otherZ;
     }
 
-    // half a block down with the middle of us over the corner: on the low half of the stair we're leaving or getting to, still
-    // on our way. given up on there, the path was dropped in the middle of the step and we slid off
+    // up to half a block down with the middle of us over the corner: on the low half of the stair we're leaving or getting to,
+    // or on the way down to it, and still on our way. given up on there, the path was dropped in the middle of the step and we
+    // slid off (Aqua's ring of stairs)
     private boolean offTheLowStep() {
-        double y = ctx.player().position().y;
-        return ctx.player().onGround() && y - Math.floor(y) > 0.4 && y - Math.floor(y) < 0.6 && getValidPositions().contains(ctx.playerFeet().above());
+        return ctx.player().position().y > Math.min(src.y, dest.y) - 0.55 && getValidPositions().contains(ctx.playerFeet().above());
     }
 }

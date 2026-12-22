@@ -649,7 +649,8 @@ public final class CourseScout {
             }
             rule++;
             TungstenJumps.Jump j = context.tungsten().jump(context, e.from.pos(), e.to.pos(), true, true);
-            if (j != null) {
+            // (one that brushes something on the way that looks like it puts us back: see if the search has a cleaner one)
+            if (j != null && (look == null || look.brushed(j) == 0)) {
                 sure(e, j);
             } else {
                 e.stage = NOT_BY_RULE;
@@ -823,8 +824,11 @@ public final class CourseScout {
         return (wx * ux + wz * uz) / Math.hypot(wx, wz);
     }
 
-    private static void sure(Edge e, TungstenJumps.Jump jump) {
+    private void sure(Edge e, TungstenJumps.Jump jump) {
         e.stage = SURE;
+        if (look != null && e.jump == null) {
+            e.missed += look.brushed(jump);
+        }
         e.cost = jump.cost();
         e.jump = jump;
     }
