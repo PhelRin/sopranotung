@@ -373,6 +373,55 @@ public enum Moves {
         }
     },
 
+    // running neos one straight after the other, up to MovementNeo.MAX_CHAIN of them: one move, there's no stopping in between
+    NEO_CHAIN_NORTH(0, 0, -20, true, false) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return MovementNeo.chain(context, src, Direction.NORTH);
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementNeo.chain(context, x, y, z, Direction.NORTH, result);
+        }
+    },
+
+    NEO_CHAIN_SOUTH(0, 0, +20, true, false) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return MovementNeo.chain(context, src, Direction.SOUTH);
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementNeo.chain(context, x, y, z, Direction.SOUTH, result);
+        }
+    },
+
+    NEO_CHAIN_EAST(+20, 0, 0, true, false) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return MovementNeo.chain(context, src, Direction.EAST);
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementNeo.chain(context, x, y, z, Direction.EAST, result);
+        }
+    },
+
+    NEO_CHAIN_WEST(-20, 0, 0, true, false) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return MovementNeo.chain(context, src, Direction.WEST);
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementNeo.chain(context, x, y, z, Direction.WEST, result);
+        }
+    },
+
     // 7 is MomentumJump.MAX_DIST, which is package private over in movements. dy is wherever the landing is, so y is dynamic too.
     // the PAD ones land on a block in the middle, jump again, and end at the far landing: one dest per move, so they need their own
     MOMENTUM_NORTH(0, 0, -7, true, true) {

@@ -847,10 +847,31 @@ def build():
     for dz in (-1, 0, 1):
         c.put(fx, fy - 1, fz + dz, "emerald_block")
     c.jumps.append({"from": [wx, y + 4, wz], "to": [fx, fy, fz], "kind": "walk", "block": "emerald_block"})
-    finish = {"id": len(c.checkpoints), "x": fx, "y": fy, "z": fz, "name": "Finish"}
-    c.checkpoints.append(finish)
-    c.labels.append((fx + 0.5, fy + 2.2, fz + 0.5, "Finish"))
-    c.sections[-1]["to"] = finish["id"]
+    top = {"id": len(c.checkpoints), "x": fx, "y": fy, "z": fz, "name": "27: Triple neos in a row"}
+    c.checkpoints.append(top)
+    c.labels.append((fx + 0.5, fy + 2.2, fz + 0.5, top["name"]))
+    c.sections[-1]["to"] = top["id"]
+
+    # 27. triple neos in a row (after the finale, so nothing before it moves): three of the proper kind, straight in line,
+    # each block in between with the next wall right behind it. there's no stopping on those and no run up off them: the
+    # speed has to come off the runway and be kept, jump held, the block touched for the one tick. then the same with the
+    # open side on the other hand
+    c.start_section("Triple neos in a row", "Three proper triple neos back to back, straight in line, one block between: "
+                    "bunny hops along a fourteen block runway, off its edge, and jump held all the way. Then three more "
+                    "round the other side.", "RUNNING NEO, a row of them")
+    c.cur = (fx, fy, fz)
+    def neo_row(side, block, n=3):
+        c.jump(3, 0, 0, block)
+        c.walk(13, block)
+        for _ in range(n):
+            x, y, z = c.cur
+            wall(x + 1, x + 3, min(z, z - 3 * side), max(z, z - 3 * side), y)
+            c.jump(4, 0, 0, block, kind="triple neo, one of a row")
+    neo_row(1, "polished_deepslate")
+    c.walk(2, "polished_deepslate")
+    neo_row(-1, "polished_deepslate")
+    c.walk(2, "polished_deepslate")
+    c.end_section(3, 0, 0, "Finish")
     return c
 
 

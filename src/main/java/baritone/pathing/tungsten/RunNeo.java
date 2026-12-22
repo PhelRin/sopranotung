@@ -38,6 +38,14 @@ import baritone.pathing.sim.PlayerSim;
  * <li>and it's played closed loop: every tick the rest of the run is rolled out in the sim for a handful of turn outs (where
  * the last hop swings out over the wall's side line, and how hard) and the best of them is pressed.</li>
  * </ul>
+ * And several of them, one straight after the other: the block behind the wall has the next wall right behind it. There's no
+ * stopping on it and no run up from it, so it's touched and not landed on, which is what holding jump does: down for the one
+ * tick and straight back up, the speed kept. Four blocks a bounce is a third of a block a tick, and going flat out this way
+ * is 0.356, so nothing can be given away. The touch itself: pressed into the wall's side all the way along, the box goes in
+ * behind the wall by a hundredth the tick it's past its end, which is over the block; the next tick it comes down, and is
+ * turned out again on that same tick, past the side line before the next wall's face. That leaves a tenth of a block along
+ * the run for the tick before the touchdown to be in, got by letting go of the keys for a tick or two on the way over.
+ * <p>
  * The frame: u along the run from the middle of the takeoff block (the last block of the runway, the wall's face at
  * u = 0.5), v sideways towards the open side (the wall's side face at v = 0.5, the runway's side edge too).
  */
@@ -46,8 +54,11 @@ public final class RunNeo {
     final CollisionProvider world;
     final double ox, oz, floorY;
     final int dx, dz, sx, sz;
-    // where the wall ends (its far face), in u
+    // where the last wall ends (its far face), in u
     final double endU;
+    // how many neos there are in a row, and from one block to the next
+    final int neos;
+    final double period;
     // the lane the hops go along before the turn out
     static final double LANE = 0.68;
     // the line the box has to be past to clear the wall's side (and on the runway, inside it to still be stood on it)
@@ -75,6 +86,11 @@ public final class RunNeo {
     public double spare;
 
     public RunNeo(CollisionProvider world, int srcX, int srcZ, double floorY, int dx, int dz, int sx, int sz, int wallLength) {
+        this(world, srcX, srcZ, floorY, dx, dz, sx, sz, wallLength, 1);
+    }
+
+    /** neos: how many in a row, each off the block the one before it comes to, all with a wall wallLength long. */
+    public RunNeo(CollisionProvider world, int srcX, int srcZ, double floorY, int dx, int dz, int sx, int sz, int wallLength, int neos) {
         this.world = world;
         this.ox = srcX + 0.5;
         this.oz = srcZ + 0.5;
@@ -83,7 +99,9 @@ public final class RunNeo {
         this.dz = dz;
         this.sx = sx;
         this.sz = sz;
-        this.endU = 0.5 + wallLength;
+        this.neos = neos;
+        this.period = wallLength + 1;
+        this.endU = 0.5 + wallLength + (neos - 1) * period;
     }
 
     public double u(double x, double z) {
@@ -252,8 +270,12 @@ public final class RunNeo {
     // coming down further than `brake` past the wall's end, pushing back against the speed too
     PlayerSim.Controls airKeys(PlayerSim s, double in, double brake, double hug) {
         double u = u(s);
+        if (s.onGround && u < endU) {
+            return new PlayerSim.Controls(1, 0, true, true, heading(0)); // (touched the one before: up again)
+        }
         if (u < endU + 0.3) {
-            return new PlayerSim.Controls(1, 0, false, true, heading(-hug));
+            // (at the end of a row of them there's no speed to spare: the last one comes down the way the others did)
+            return new PlayerSim.Controls(1, 0, false, true, heading(neos == 1 ? -hug : airTicks(s) == 1 ? -DIP : -toWall(s)));
         }
         int n = airTicks(s);
         double lands = u + Math.max(0, s.vx * dx + s.vz * dz) * (n + 1) * 0.95;
@@ -298,6 +320,10 @@ public final class RunNeo {
                     launched = true;
                     // (stood off the runway's side for good from a standing start, touchRoom never got set: no room)
                     sideRoom = Double.isNaN(touchRoom) ? 0 : touchRoom;
+                    if (neos > 1) {
+                        double chain = through(s, false);
+                        return chain > 0 ? Math.min(chain, sideRoom) : chain;
+                    }
                 } else if (!ground0 && s.onGround) {
                     if (u > EDGE) {
                         return -4 - (u - EDGE); // came down past the edge: the next takeoff is into the wall's face
@@ -330,6 +356,127 @@ public final class RunNeo {
         return -10;
     }
 
+    // ---- one after the other ----
+
+    // turned out on the tick that touches down (past the side line again by the end of it), pressed into the wall otherwise
+    // (over 8 degrees into it is running into it, which is the end of the sprint: 5 leaves room for the aim being a bit off)
+    static final double OUT = 70, PRESS = 5;
+    // the tick before the touchdown is the one that goes past the wall's end: harder in, there's nothing to run into any more
+    static final double DIP = 17;
+    // and with room to the wall still, back to it: a touchdown turned out a bit far drifts off it otherwise
+    static final double BACK = 20;
+    // the room along the run a touchdown has at the best of times, for telling a good one from one that will do
+    static final double GOOD = 0.02;
+
+    // which block we're on the way to, the first after the takeoff's 1
+    int pad(PlayerSim s) {
+        return Math.max(1, (int) Math.floor(u(s) / period) + 1);
+    }
+
+    // the keys on the way to a block that's only touched: let go on the ticks in `off` (by how many are left to the touchdown)
+    PlayerSim.Controls throughKeys(PlayerSim s, int off) {
+        if (s.onGround) {
+            return new PlayerSim.Controls(1, 0, true, true, heading(0));
+        }
+        int n = airTicks(s);
+        boolean go = n > 30 || (off >> n & 1) == 0;
+        return new PlayerSim.Controls(go ? 1 : 0, 0, true, true, heading(n == 0 ? OUT : n == 1 ? -DIP : -toWall(s)));
+    }
+
+    // how hard to press towards the wall's side: harder for as long as that doesn't get to it this tick
+    private double toWall(PlayerSim s) {
+        double left = v(s) + (s.vx * sx + s.vz * sz) - CLEAR;
+        return left > AIR_PUSH * Math.sin(Math.toRadians(BACK)) + 0.002 ? BACK : PRESS;
+    }
+
+    private double touch;
+
+    // from s to the touchdown on the next block, null if it doesn't get there. the room it had goes in `touch`
+    private PlayerSim toTouch(PlayerSim from, int off) {
+        PlayerSim s = from.copy();
+        double at = pad(from) * period;
+        for (int i = 0; i < 30; i++) {
+            boolean ground0 = s.onGround;
+            double u0 = u(s) - at, v0 = v(s);
+            if (!Keys.step(s, throughKeys(s, off)) || s.horizontalCollision && !s.minorHorizontalCollision || s.y < floorY - 0.5) {
+                return null;
+            }
+            if (!ground0 && s.onGround) {
+                double u = u(s) - at, v = v(s);
+                // in behind the last wall when it started, out past the side line and short of the next one's face when it ended
+                touch = Math.min(Math.min(u0 + 0.2, 0.2 - u), Math.min(CLEAR - v0, v - CLEAR));
+                return touch > 0 ? s : null;
+            }
+        }
+        return null;
+    }
+
+    /** the room there is over the rest of the chain from s, just taken off or on the way over, negative if it doesn't go. */
+    double through(PlayerSim s, boolean fine) {
+        PlayerSim at = s;
+        double room = GOOD;
+        while (pad(at) < neos) {
+            int off = nextOff(at, fine);
+            if (off < 0) {
+                return -1;
+            }
+            at = toTouch(at, off);
+            room = Math.min(room, touch);
+            fine = false;
+        }
+        double last = -9;
+        for (double br : AIR_BRAKE) {
+            last = Math.max(last, rollout(at, 0, 0, 0, 0, true, IN, br, PRESS));
+        }
+        return last <= 0 ? last : Math.min(room, last);
+    }
+
+    // which ticks to let go on for the next touchdown: the fastest of the ones with enough room, or the one with the most.
+    // -1 if there are none. fine: pairs of ticks as well as single ones
+    private int nextOff(PlayerSim s, boolean fine) {
+        int best = -1;
+        double score = 0;
+        for (int i = -1; i < 12; i++) {
+            for (int j = i; j < (fine ? 12 : i + 1); j++) {
+                int off = (i < 0 ? 0 : 1 << i) | (j < 0 ? 0 : 1 << j);
+                PlayerSim e = toTouch(s, off);
+                if (e == null) {
+                    continue;
+                }
+                double sc = Math.min(touch, GOOD) * 100 + (e.vx * dx + e.vz * dz);
+                if (sc > score) {
+                    score = sc;
+                    best = off;
+                }
+            }
+        }
+        return best;
+    }
+
+    // this tick of the chain: every way of letting go on the way to the next block, with the rest of the chain after it
+    private PlayerSim.Controls chainKeys(PlayerSim live) {
+        int bOff = 0;
+        double best = Double.NEGATIVE_INFINITY;
+        for (int i = -1; i < 12; i++) {
+            for (int j = i; j < 12; j++) {
+                int off = (i < 0 ? 0 : 1 << i) | (j < 0 ? 0 : 1 << j);
+                PlayerSim e = toTouch(live, off);
+                if (e == null) {
+                    continue;
+                }
+                double here = touch, m = Math.min(here, through(e, false));
+                double sc = m + 0.001 * (e.vx * dx + e.vz * dz);
+                if (sc > best) {
+                    best = sc;
+                    bOff = off;
+                    spare = m;
+                }
+            }
+        }
+        lastWhy = String.format("to %d of %d, let go %s, spare %.3f", pad(live), neos, Integer.toBinaryString(bOff), best == Double.NEGATIVE_INFINITY ? -1 : spare);
+        return throughKeys(live, bOff);
+    }
+
     /**
      * this tick's keys, from the start spot on
      */
@@ -338,11 +485,14 @@ public final class RunNeo {
             launched = true;
         }
         int tick = t++;
+        if (launched && pad(live) < neos) {
+            return chainKeys(live);
+        }
         if (launched) {
             double best = Double.NEGATIVE_INFINITY, bIn = IN, bBrake = 0.9, bHug = HUG;
             for (double in : AIR_IN) {
                 for (double br : AIR_BRAKE) {
-                    for (double hg : AIR_HUG) {
+                    for (double hg : neos > 1 ? new double[]{PRESS} : AIR_HUG) {
                         double m = rollout(live, 0, 0, tick, 0, true, in, br, hg);
                         if (m > best) {
                             best = m;
