@@ -1,0 +1,164 @@
+/*
+ * This file is part of Baritone.
+ *
+ * Baritone is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Baritone is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with Baritone.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package baritone.pathing.tungsten;
+
+import baritone.api.pathing.goals.Goal;
+import baritone.api.pathing.goals.GoalBlock;
+import baritone.api.utils.BetterBlockPos;
+import baritone.behavior.FallFloor;
+import baritone.pathing.movement.CalculationContext;
+import baritone.pathing.movement.MovementHelper;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.BarrierBlock;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.LiquidBlock;
+
+/**
+ * What a player sees before the first jump: which blocks are the course and which are what it's built over. Nothing in the
+ * blocks says which ones put you back, but the course is odds and ends hung in the way, and the rest is a river, a beach, a
+ * wood: a lot of the same thing side by side. What counts is what shows, not what it's joined to underneath: River's stepping
+ * stones are the top of a rock of a hundred thousand blocks, and four of them stick out of the water. (On fifteen recorded
+ * levels nearly every block stood on shows a patch of 22 or less of its kind, nearly every one beside the course that puts you
+ * back 60 or more, and nobody ever stood on leaves.) It's a price and not a no: now and then the way does go along the ground.
+ */
+final class SceneryLook {
+
+    // how much of the same side by side (corners and a step up or down count) starts to look like scenery, and when it can't
+    // be anything else
+    static final int PIECE = 24, ALL_ONE = 60;
+    // most of what stepping on it costs: a fall is half a minute, 600 ticks, and more often than not that's what it is
+    static final double MOST = N("M", 4000), LEAVES = N("L", 3000);
+    static final double SAME_PIECE = N("S", 300);
+    static double N(String k, double d) { String v = System.getenv("LOOK_" + k); return v == null ? d : Double.parseDouble(v); }
+    private static final double CHANGE = N("C", 30);
+    private static final int BY = 2;
+    private static final double DOWN = N("D", 100);
+
+    static final class Piece {
+        final Block block;
+        int size;
+        // it's been stood on and was fine
+        boolean known;
+
+        private Piece(Block block) {
+            this.block = block;
+        }
+    }
+
+    private final CalculationContext context;
+    private final Long2ObjectOpenHashMap<Piece> pieces = new Long2ObjectOpenHashMap<>();
+    private final BetterBlockPos start;
+    private final GoalBlock goal;
+    // the lower of the start and the finish
+    private final int line;
+
+    SceneryLook(CalculationContext context, BetterBlockPos start, Goal goal) {
+        this.context = context;
+        this.start = start;
+        this.goal = goal instanceof GoalBlock g ? g : null;
+        this.line = this.goal == null ? start.y : Math.min(start.y, this.goal.y);
+    }
+
+    /** What standing at x y z costs for how it looks, coming from fx fy fz. */
+    double price(int fx, int fy, int fz, int x, int y, int z) {
+        // further down than both ends of it is towards where a fall puts you back
+        double down = y < fy && y < line ? DOWN * (Math.min(fy, line) - y) : 0;
+        Piece p = under(x, y, z);
+        if (p == null || p.known || by(start.x, start.y, start.z, x, y, z) || goal != null && by(goal.x, goal.y, goal.z, x, y, z)) {
+            return down;
+        }
+        double look = look(p);
+        Piece from = under(fx, fy, fz);
+        // (a course mostly goes on in what it's made of: a little for changing, to choose between two ways as good as each other)
+        double change = from != null && from.block != p.block ? CHANGE : 0;
+        return down + change + (look > 0 && from == p ? Math.min(look, SAME_PIECE) : look);
+    }
+
+    // right by the start or the finish: fine there, whatever it is (Desert's finish is on the sand that's the end of you
+    // everywhere else)
+    private static boolean by(int ax, int ay, int az, int x, int y, int z) {
+        return Math.abs(ax - x) <= BY && Math.abs(ay - y) <= 1 && Math.abs(az - z) <= BY;
+    }
+
+    double look(Piece p) {
+        double big = p.size <= PIECE ? 0 : MOST * Math.min(1, Math.log((double) p.size / PIECE) / Math.log((double) ALL_ONE / PIECE));
+        if (p.block instanceof LeavesBlock || p.block instanceof BarrierBlock) {
+            // (a tree, or something nobody can see is there)
+            big = Math.max(big, LEAVES);
+        }
+        return big;
+    }
+
+    // the piece of what a player with their feet in the cell is stood on (or in), null for a ladder and the like
+    Piece under(int x, int y, int z) {
+        Block block = context.get(x, y - 1, z).getBlock();
+        if (!MovementHelper.fullyPassable(context, x, y - 1, z)) {
+            return piece(x, y - 1, z, block);
+        }
+        block = context.get(x, y, z).getBlock();
+        return block instanceof LiquidBlock ? piece(x, y, z, block) : null;
+    }
+
+    private Piece piece(int x, int y, int z, Block block) {
+        Piece had = pieces.get(BlockPos.asLong(x, y, z));
+        if (had != null) {
+            return had;
+        }
+        Piece p = new Piece(block);
+        LongOpenHashSet in = new LongOpenHashSet();
+        LongArrayList todo = new LongArrayList();
+        in.add(BlockPos.asLong(x, y, z));
+        todo.add(BlockPos.asLong(x, y, z));
+        for (int i = 0; i < todo.size() && in.size() < ALL_ONE; i++) {
+            long c = todo.getLong(i);
+            int cx = BlockPos.getX(c), cy = BlockPos.getY(c), cz = BlockPos.getZ(c);
+            for (int k = 0; k < 27; k++) {
+                int nx = cx + k % 3 - 1, ny = cy + k / 3 % 3 - 1, nz = cz + k / 9 - 1;
+                long n = BlockPos.asLong(nx, ny, nz);
+                if (in.contains(n) || !context.isLoaded(nx, nz) || context.get(nx, ny, nz).getBlock() != block || !shows(nx, ny, nz)) {
+                    continue;
+                }
+                Piece other = pieces.get(n);
+                if (other != null) {
+                    // (run into one that was too big to go round all of: it's more of that)
+                    for (long own : in) {
+                        pieces.put(own, other);
+                    }
+                    return other;
+                }
+                in.add(n);
+                todo.add(n);
+            }
+        }
+        p.size = in.size();
+        for (long own : in) {
+            pieces.put(own, p);
+            p.known |= FallFloor.stoodFine(block, own);
+        }
+        return p;
+    }
+
+    // whether there's room over a block to be stood on it
+    private boolean shows(int x, int y, int z) {
+        return MovementHelper.fullyPassable(context, x, y + 1, z) && MovementHelper.fullyPassable(context, x, y + 2, z);
+    }
+}

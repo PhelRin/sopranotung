@@ -142,6 +142,9 @@ public final class CourseScout {
     private static final int BIG_FLOOR = 60;
     private static final double ONTO_FLOOR = 150, ALONG_FLOOR = 8;
     private final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap floors = new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
+    // what's course and what's scenery, by the look of it
+    private SceneryLook look;
+    static final boolean LOOK = !"0".equals(System.getenv("SOPRANO_SCOUT_LOOK"));
     static final boolean LOG = System.getenv("SOPRANO_SCOUT_LOG") != null;
 
     // what came of looking into a jump, for the next time through the same course: after a fall, or with more ruled out. the
@@ -282,6 +285,7 @@ public final class CourseScout {
         boolean exhausted = false;
         List<Step> steps = null;
         context.claimSearchCaches();
+        look = LOOK ? new SceneryLook(context, start, goal) : null;
         try {
             while (System.currentTimeMillis() - t0 < ms && !cancelled.getAsBoolean()) {
                 List<Edge> way = way();
@@ -400,7 +404,7 @@ public final class CourseScout {
     // extra, for where a step ends
     private double ground(Node from, int x, int y, int z) {
         double more = relaxed && putsBack(x, y, z) ? BAD : 0;
-        return more + (!bigFloor(x, y, z) ? 0 : bigFloor(from.x, from.y, from.z) ? ALONG_FLOOR : ONTO_FLOOR);
+        return more + (look != null ? look.price(from.x, from.y, from.z, x, y, z) : !bigFloor(x, y, z) ? 0 : bigFloor(from.x, from.y, from.z) ? ALONG_FLOOR : ONTO_FLOOR);
     }
 
     // stood on, or as good as, that's joined to a lot more of the same height

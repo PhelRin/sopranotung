@@ -6,6 +6,7 @@ import baritone.api.Settings;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.utils.BetterBlockPos;
 import baritone.pathing.tungsten.CourseScout;
+import baritone.pathing.tungsten.SceneryLookPeek;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -85,8 +86,23 @@ public class ScoutDebug {
         System.out.println("SCOUT " + name + ": " + (r.steps() != null ? "a way, " + r.steps().size() + " steps" : r.exhausted() ? "there's none" : "out of time") + ", "
                 + r.ms() + " ms, " + r.nodes() + " nodes, looked into " + r.rule() + " by the rule, " + r.quick() + " quickly, " + r.deep() + " in full");
         if (r.steps() != null) {
+            // how many of its steps are onto what puts you back on this level (the scout isn't told, unless SCOUT_RULES)
+            java.util.Set<String> fail = new java.util.HashSet<>();
+            course.getAsJsonArray("failBlocks").forEach(b -> fail.add("minecraft:" + b.getAsString()));
+            int onto = 0;
+            VineLogPathTest.Ctx seen = new VineLogPathTest.Ctx(w);
+            StringBuilder what = new StringBuilder();
             for (CourseScout.Step st : r.steps()) {
-                System.out.println("SCOUT   " + (st.kind() == 0 ? "move  " : st.kind() == 1 ? "jump  " : "bounce ") + st.from().x + " " + st.from().y + " " + st.from().z + " -> "
+                String on = BuiltInRegistries.BLOCK.getKey(seen.get(st.to().x, st.to().y - 1, st.to().z).getBlock()).toString();
+                if (st.to().y <= course.get("fallY").getAsInt() || fail.contains(on)) {
+                    onto++;
+                    what.append(' ').append(st.to().x).append(',').append(st.to().y).append(',').append(st.to().z).append(':').append(on.substring(10));
+                }
+            }
+            System.out.println("SCOUT-BAD " + name + ": " + onto + " of " + r.steps().size() + (what.length() > 400 ? what.substring(0, 400) : what));
+            SceneryLookPeek peek = new SceneryLookPeek(seen, from, new GoalBlock(to));
+            for (CourseScout.Step st : r.steps()) {
+                System.out.println("SCOUT   " + peek.say(st) + ' ' + (st.kind() == 0 ? "move  " : st.kind() == 1 ? "jump  " : "bounce ") + st.from().x + " " + st.from().y + " " + st.from().z + " -> "
                         + st.to().x + " " + st.to().y + " " + st.to().z + " " + Math.round(st.cost()) + (st.plan() != null ? " searched, " + st.plan().ticks() + " ticks" : ""));
             }
         }
