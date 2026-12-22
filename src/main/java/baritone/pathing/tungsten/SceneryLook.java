@@ -46,16 +46,18 @@ final class SceneryLook {
     // how much of the same side by side (corners and a step up or down count) starts to look like scenery, and when it can't
     // be anything else
     static final int PIECE = 24, ALL_ONE = 60;
-    // most of what stepping on it costs: a fall is half a minute, 600 ticks, and more often than not that's what it is
-    static final double MOST = N("M", 4000), LEAVES = N("L", 3000);
-    static final double SAME_PIECE = N("S", 300);
-    static double N(String k, double d) { String v = System.getenv("LOOK_" + k); return v == null ? d : Double.parseDouble(v); }
-    private static final double CHANGE = N("C", 30), OFF_COLOUR = N("O", 120);
+    // what stepping on it costs, in ticks: more than any amount of looking for a way that doesn't
+    static final double MOST = 4000, LEAVES = 3000;
+    // and each step along it after that
+    static final double SAME_PIECE = 300;
+    private static final double CHANGE = 30, OFF_COLOUR = 120;
     // that many loose bits of what both ends stand on, and the course may well be all of it (Wheat's orange, past a windmill's
     // sails; both Endurances' wool). a nudge and no more: Chess has a hundred bits of its start's planks and isn't made of them
     private static final int LOOSE_BITS = 30, AROUND = 24, UP_DOWN = 16;
+    // how near the start or the finish what it's on is sure to be fine
     private static final int BY = 2;
-    private static final double DOWN = N("D", 100);
+    // a block further down than both ends of the course
+    private static final double DOWN = 100;
 
     static final class Piece {
         final Block block;
@@ -91,7 +93,7 @@ final class SceneryLook {
         // further down than both ends of it is towards where a fall puts you back
         double down = y < fy && y < line ? DOWN * (Math.min(fy, line) - y) : 0;
         Piece p = under(x, y, z);
-        if (p == null || p.known || by(start.x, start.y, start.z, x, y, z) || goal != null && by(goal.x, goal.y, goal.z, x, y, z)) {
+        if (p == null || p.known || atAnEnd(p, x, y, z)) {
             return down;
         }
         double look = look(p);
@@ -101,8 +103,13 @@ final class SceneryLook {
         return down + change + (look > 0 && from == p ? Math.min(look, SAME_PIECE) : look);
     }
 
-    // right by the start or the finish: fine there, whatever it is (Desert's finish is on the sand that's the end of you
-    // everywhere else)
+    // on what the start or the finish is on, right by it: fine there, whatever it is (Desert's finish is on the sand that's the
+    // end of you everywhere else). only what it's on: a start on a bank has the river right beside it
+    private boolean atAnEnd(Piece p, int x, int y, int z) {
+        return by(start.x, start.y, start.z, x, y, z) && p == under(start.x, start.y, start.z)
+                || goal != null && by(goal.x, goal.y, goal.z, x, y, z) && p == under(goal.x, goal.y, goal.z);
+    }
+
     private static boolean by(int ax, int ay, int az, int x, int y, int z) {
         return Math.abs(ax - x) <= BY && Math.abs(ay - y) <= 1 && Math.abs(az - z) <= BY;
     }
@@ -130,15 +137,20 @@ final class SceneryLook {
         return most;
     }
 
+    /** Whether the ground at x y z looks like what puts you back: stepping stones level with the water are jumped between. */
+    boolean notGround(int x, int y, int z) {
+        Piece p = under(x, y, z);
+        return p != null && !p.known && look(p) > 0 && !atAnEnd(p, x, y, z);
+    }
+
     private double brushed(BetterBlockPos a, BetterBlockPos b, int x, int y, int z) {
-        if (x == a.x && z == a.z || x == b.x && z == b.z || MovementHelper.fullyPassable(context, x, y, z)
-                || by(start.x, start.y, start.z, x, y + 1, z) || goal != null && by(goal.x, goal.y, goal.z, x, y + 1, z)) {
+        if (x == a.x && z == a.z || x == b.x && z == b.z || MovementHelper.fullyPassable(context, x, y, z)) {
             return 0;
         }
         Block block = context.get(x, y, z).getBlock();
         Piece p = piece(x, y, z, block);
         // (along the same piece as either end of it is no news)
-        return p.known || TungstenJumps.bouncy(context.get(x, y, z)) || p == under(a.x, a.y, a.z) || p == under(b.x, b.y, b.z) ? 0 : look(p);
+        return p.known || atAnEnd(p, x, y + 1, z) || TungstenJumps.bouncy(context.get(x, y, z)) || p == under(a.x, a.y, a.z) || p == under(b.x, b.y, b.z) ? 0 : look(p);
     }
 
     double look(Piece p) {
@@ -160,7 +172,7 @@ final class SceneryLook {
         return block instanceof LiquidBlock ? piece(x, y, z, block) : null;
     }
 
-    private Piece piece(int x, int y, int z, Block block) {
+    private synchronized Piece piece(int x, int y, int z, Block block) {
         Piece had = pieces.get(BlockPos.asLong(x, y, z));
         if (had != null) {
             return had;

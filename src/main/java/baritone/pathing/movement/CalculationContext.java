@@ -131,6 +131,12 @@ public class CalculationContext {
     public baritone.behavior.RouteMemory.Guide routeGuide;
     // and what that way stands on (RouteMemory.floors): landing on anything else costs more, or null
     public java.util.Set<net.minecraft.world.level.block.Block> trailFloors;
+    // ground that looks to put you back (the course scout's, null otherwise): as good as a hole, there to be jumped over
+    public CellTest notGround;
+
+    public interface CellTest {
+        boolean at(int x, int y, int z);
+    }
     public final int avoidBelowY;
     // a context that raises maxFallHeightNoWater because it wants the fall (the elytra walk off) doesn't want it priced as
     // damage or swapped for a ladder either, see MovementDescend.dynamicFallCost
