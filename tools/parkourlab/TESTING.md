@@ -1,8 +1,58 @@
-# Parkour Lab v8 (bot v23)
+# Parkour Lab v8 (bot v24)
 
 A test course for Soprano's parkour: 26 sections, each aimed at one kind of jump, ending in a finale that strings a bit of every section together. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
 
 The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs east (+x) for about 890 blocks. Gold pads are checkpoints. Fall below y 140, or into lava, and you're put back on your last one.
+
+## What's new in bot v24 (same course, same fifteen levels)
+
+**The bot finishes levels nobody has shown it the way through.** Up to v23 a hard level needed a recording: with nothing remembered v23 finished 4 of the 15. v24 finishes all 15.
+
+What was in the way was not the jumps, it was knowing which ones to look at. A* works out every jump it might take from a block before it goes on to the next one, runs out of time a few blocks out, and hands back whatever got nearest the finish in a straight line; courses wind, so that's a dead end. Everything that made the hard jumps happen in v18 to v23 was hung on the remembered way.
+
+- **`CourseScout`**: when the search can't get all the way to an exact goal nearby, the bot stands still and works out the *whole* way first. Every jump whose shape says it could be one is taken to work, at a price; the cheapest whole way to the goal is found on that promise; only the jumps on it are worked out (the rule, then a quick search, then the full one), and the way is found again. What nobody needs is never worked out. What has been looked into is remembered, so the next time round after a put back takes seconds.
+- A jump that misses makes the ones like it dearer (from about there to about there): a roof over a path is three hundred leaps down that all miss.
+- Big floors are looked at last: under a course, that's what puts you back.
+- When nothing gets there that keeps off everything that has put us back, some of that was wrong: through as little of it as there's a way with.
+- Setting: `scoutCourses` (on). It needs `allowTungstenJumps`, and `allowBreak` off. A recording near the bot wins over it for as long as it works.
+
+**What a put back means** (`FallFloor`), wrong in seven ways:
+
+- One put back ruled out every block of that kind for 64 blocks round. River's trees put you back and are made of the logs the course goes over. Now it's that block and what it's joined to; three separate ones with none ever fine are the kind.
+- Put back in the air, it was the height that was ruled out ("stay above y 94", with the finish at y 92), or the block it had *taken off* from. It's the block about to be landed on.
+- Leaving a practice mode counted as a put back, and ruled out the block the level starts on.
+- The server not taking a move and pulling you back to where you were a moment ago isn't a put back. (The first time. The same block twice is the block.)
+- A put back to the same height, off a level hop, taught nothing at all, so the bot did it again.
+- For a tick after a teleport the game still says which block you were on before it. "Put onto this, so it's fine" then cleared the block that had just put us back: the reason a floor was tried again and again.
+- The move that missed wasn't always the one that got the blame (`RouteMemory.jumped`): a hop that came down on the floor under the course, and the first step along that floor was marked down for it.
+
+**In game, nothing remembered** (test client, settings of a real install, empty `routes.json`, one try each; harness/scout.sh):
+
+| Level | v23 | v24, first full pass | the pass before last | v24 as it is | v24 as it is, again |
+|---|---|---|---|---|---|
+| Snow | not done | 20 s, 0 falls | 28 s, 0 falls | **24 s, 0 falls** | **22 s, 0 falls** |
+| Candy | 26 s, 1 fall | 26 s, 0 falls | 28 s, 0 falls | **28 s, 0 falls** | **26 s, 0 falls** |
+| Chess | 46 s, 0 falls | 46 s, 0 falls | 50 s, 0 falls | **50 s, 0 falls** | **48 s, 0 falls** |
+| Dam | 40 s, 0 falls | 48 s, 1 fall | 56 s, 1 fall | **50 s, 1 fall** | **50 s, 1 fall** |
+| Aqua | checkpoint 4 of 8 | 42 s, 0 falls | 42 s, 0 falls | **40 s, 0 falls** | **50 s, 0 falls** |
+| Aqua 3, the water part | not done | 40 s, 1 fall | not done | **24 s, 0 falls** | **20 s, 0 falls** |
+| Hell | checkpoint 3 of 8 | 54 s, 0 falls | 56 s, 0 falls | **58 s, 0 falls** | **56 s, 0 falls** |
+| Desert | checkpoint 3 of 8 | 86 s, 2 falls | 82 s, 2 falls | **82 s, 2 falls** | **86 s, 2 falls** |
+| River | 34 s, 2 falls | 134 s, 6 falls | 124 s, 9 falls | **110 s, 7 falls** | **162 s, 10 falls** |
+| Wheat | not done | 134 s, 3 falls | 106 s, 1 fall | **122 s, 1 fall** | **124 s, 1 fall** |
+| Chess (hard) | checkpoint 3 of 8 | 104 s, 0 falls | 124 s, 0 falls | **136 s, 0 falls** | **120 s, 0 falls** |
+| Desert 2 | checkpoint 1 of 6 | 164 s, 1 fall | 242 s, 1 fall | **266 s, 1 fall** | **222 s, 1 fall** |
+| Endurance | checkpoint 20 of 43 | 126 s, 1 fall | 132 s, 1 fall | **132 s, 1 fall** | **130 s, 1 fall** |
+| Endurance 2 | checkpoint 1 of 20 | 352 s, 11 falls | 246 s, 5 falls | **254 s, 5 falls** | **246 s, 6 falls** |
+| Chess (harder) | not done | 104 s, 0 falls | 96 s, 0 falls | **106 s, 0 falls** | **96 s, 0 falls** |
+
+(The first two passes are earlier builds, each with what it showed up fixed after it; the last two are the same build, 30 levels out of 30; the game started afresh before each, once. The water part of Aqua 3 was the one that didn't always go: a drop into a lone block of water goes a block and a half under before it turns, and that was called a fall. Since that was fixed: six out of six. Endurance 2's and River's falls are fewer since a put back stopped clearing the very block that did it.)
+
+The times include the working out. Most of the falls are the bot finding out what puts it back: nothing in the blocks says so, and a player finds out the same way. **These are the fifteen levels it was made on.** How it does on one it has never seen is not known until it's tried on some.
+
+**With the recorded ways** (harness/routes24.sh), one try each: all fifteen finished with 0 falls. River 24 s, Snow 56 s (three more the same day: 60, 22 and 22 s), Candy 20 s, Chess 42 s, Dam 76 s, Aqua 40 s, Hell 46 s, Desert 48 s, Aqua 3 water 16 s, Wheat 34 s, Chess (hard) 52 s, Desert 2 134 s, Endurance 182 s, Endurance 2 142 s, Chess (harder) 68 s. The Lab as one `#goto`: 343 s, 0 falls (v23: 323 s). The Lab from its checkpoints: 414 s with one fall (v23: 377 s, none). **The fall is section 15's neo from 1514 157 1021**, one of Baritone's own moves, and it fell once more in five tries of that section on its own. Nothing in v24 touches that move, but I haven't run v23 enough times on it to say it did the same.
+
+Offline: `CourseScoutTest` (a course that winds away from its finish, round the outside of a floor that puts you back, through it when there's no other way, under a low ceiling, and no way at all) and `FallFloorTest` are new. harness/offline/scoutall.sh scouts every level without the game.
 
 ## What's new in bot v23 (same course, v8, and six more levels)
 

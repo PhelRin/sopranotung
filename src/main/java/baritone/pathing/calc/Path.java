@@ -70,6 +70,9 @@ class Path extends PathBase {
 
     private volatile boolean verified;
 
+    // the way the course scout found, not A*'s
+    boolean scouted;
+
     Path(BetterBlockPos realStart, PathNode start, PathNode end, int numNodes, Goal goal, CalculationContext context) {
         this.end = new BetterBlockPos(end.x, end.y, end.z);
         this.numNodes = numNodes;
@@ -133,6 +136,14 @@ class Path extends PathBase {
 
     private Movement runBackwards(BetterBlockPos src, BetterBlockPos dest, double cost) {
         Movement first = null;
+        if (scouted) {
+            // (the scout says which of its steps are jumps, and has worked them out)
+            Movement jump = baritone.pathing.movement.movements.MovementTungsten.scouted(context, src, dest);
+            if (jump != null) {
+                jump.override(cost);
+                return jump;
+            }
+        }
         for (Moves moves : Moves.values()) {
             Movement move = moves.apply0(context, src);
             if (move.getDest().equals(dest)) {

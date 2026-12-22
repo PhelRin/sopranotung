@@ -889,6 +889,13 @@ public final class Settings {
     public final Setting<Boolean> useRouteMemory = new Setting<>(true);
 
     /**
+     * On a course nobody has shown the bot: when a path can't be found all the way to an exact goal nearby, stand still and
+     * work out the whole way through, jump by jump, before setting off, instead of going as near as it can and seeing from
+     * there. Takes up to a couple of minutes on a long hard one. Needs allowTungstenJumps, and allowBreak off.
+     */
+    public final Setting<Boolean> scoutCourses = new Setting<>(true);
+
+    /**
      * How many more times a #goto asks again when no path is found from where it's standing, a couple of seconds apart,
      * before it gives up. Each time it's stuck in the same place it looks wider (exploring, going lower, the jumps still
      * being worked out in the background), so on a parkour course the next ask often finds a way where the last didn't.

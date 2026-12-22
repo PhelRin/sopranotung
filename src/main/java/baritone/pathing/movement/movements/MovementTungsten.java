@@ -37,6 +37,7 @@ import baritone.pathing.tungsten.JumpPilot;
 import baritone.pathing.tungsten.JumpPolicy;
 import baritone.pathing.tungsten.Keys;
 import baritone.pathing.tungsten.Landing;
+import baritone.pathing.tungsten.CourseScout;
 import baritone.pathing.tungsten.SafeCollision;
 import baritone.pathing.tungsten.SimState;
 import baritone.pathing.tungsten.TungstenJumps;
@@ -130,6 +131,12 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             return new MovementTungsten(context.getBaritone(), src, src, null, List.of(), null);
         }
         return new MovementTungsten(context.getBaritone(), src, j.dest(), j.variant(), j.trace(), j.plan(), j.carry());
+    }
+
+    // a jump on the way the course scout found, null if it isn't one
+    public static MovementTungsten scouted(CalculationContext context, BetterBlockPos src, BetterBlockPos dest) {
+        TungstenJumps.Jump j = TungstenJumps.scoutedJump(context, src, dest);
+        return j == null ? null : new MovementTungsten(context.getBaritone(), src, dest, j.variant(), j.trace(), j.plan(), -1);
     }
 
     // a leap along the remembered way (TungstenJumps.trailLeap)
@@ -256,7 +263,9 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         Landing land = landing();
         // (below the planner's flight and below the one the pilot's really flying, which may go lower: Lab 17's walk off
         // onto the slime and up to the ladder, called a fall half way down, and the bounce came up with no path to follow)
-        if (feet.y < Math.min(lowestPlanned, pilot == null ? Integer.MAX_VALUE : pilot.lowest()) - 1) {
+        // (nor in the water: swum up out of again. dropping into a lone block of it at speed goes a block and a half under
+        // before it turns, and the water part of Aqua 3 was given up on there every other time)
+        if (feet.y < Math.min(lowestPlanned, pilot == null ? Integer.MAX_VALUE : pilot.lowest()) - (player.isInWater() ? 3 : 1)) {
             RouteMemory.jumped(src, dest, false);
             logDebug("tungsten jump: fell");
             dumpTrace("fell");
@@ -364,7 +373,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
                 return state.setStatus(MovementStatus.SUCCESS);
             case STUCK:
                 if (++stuckTicks > STUCK + SEARCH_WAIT) {
-                    logDebug("tungsten jump: can't get going");
+                    refused("can't get going");
                     return state.setStatus(MovementStatus.UNREACHABLE);
                 }
                 return noRuleFromHere(state, player, land);
@@ -521,7 +530,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             if (!searching.isDone()) {
                 if (++waitTicks > SEARCH_WAIT) {
                     searching.cancel(true);
-                    logDebug("tungsten jump: the search is taking too long");
+                    refused("the search is taking too long");
                     return state.setStatus(MovementStatus.UNREACHABLE);
                 }
                 return state; // stand still while it thinks
@@ -529,7 +538,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             TungstenSearch.Plan found = searching.isCompletedExceptionally() ? null : searching.getNow(null);
             searching = null;
             if (found == null || found.ticks() == 0) {
-                logDebug("tungsten jump: nothing works from here");
+                refused("nothing works from here");
                 return state.setStatus(MovementStatus.UNREACHABLE);
             }
             logDebug("tungsten jump: searched " + found.nodes() + " nodes for a " + found.ticks() + " tick plan");
@@ -544,8 +553,15 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             pilot.track(found);
             return state; // the plan starts from where we stand now, next tick
         }
-        logDebug("tungsten jump: nothing works from here");
+        refused("nothing works from here");
         return state.setStatus(MovementStatus.UNREACHABLE);
+    }
+
+    // stood at the start of it and it won't go: the way isn't by this jump the way it was worked out
+    private void refused(String why) {
+        logDebug("tungsten jump: " + why);
+        dumpTrace(why);
+        CourseScout.refused(src, dest);
     }
 
     // what a searched plan stands on between the takeoff and the landing that the course doesn't: a block that's put us back

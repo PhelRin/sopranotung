@@ -225,6 +225,16 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
     private int fallLogAt;
     private int fallsSeen = -1;
 
+    private int putBacksSeen = -1;
+    // the move we were on the tick before
+    private baritone.api.pathing.movement.IMovement lastMove;
+    private int stoodSince;
+    // the move we were in the middle of when its path was given up on, off the ground, and when
+    private baritone.api.pathing.movement.IMovement droppedMove;
+    private PathExecutor lastExecutor;
+    private long droppedAt;
+    private static final int DROPPED_LATELY = 60;
+
     private void noteForFallLog() {
         int falls = FallFloor.falls();
         if (fallsSeen >= 0 && falls != fallsSeen) {
@@ -258,14 +268,43 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
             java.util.Arrays.fill(fallLog, null);
         }
         fallsSeen = falls;
+        // put back in the middle of a move: that move's got it coming to it next time, whatever it was that did it
+        int putBacks = FallFloor.putBacks();
+        if (putBacksSeen >= 0 && putBacks != putBacksSeen && lastMove != null && !FallFloor.steppedOffLately()) {
+            RouteMemory.jumped(lastMove.getSrc(), lastMove.getDest(), false);
+        }
+        if (putBacksSeen >= 0 && putBacks != putBacksSeen && droppedMove != null && !FallFloor.steppedOffLately()) {
+            if (tickCount - droppedAt <= DROPPED_LATELY && droppedMove != lastMove) {
+                // (and the one whose path was given up in mid air, if another was started from where it came down: a hop that
+                // ended on River's glass, and the first step along the glass got the blame, ten times)
+                RouteMemory.jumped(droppedMove.getSrc(), droppedMove.getDest(), false);
+            }
+            droppedMove = null;
+        }
+        if (putBacks != putBacksSeen) {
+            lastMove = null;
+        }
+        putBacksSeen = putBacks;
         net.minecraft.client.player.LocalPlayer p = ctx.player();
         PathExecutor ex = current;
+        if (ex != lastExecutor) {
+            if (lastExecutor != null && lastMove != null && p != null && !p.onGround() && !p.onClimbable() && !p.isInWater()) {
+                droppedMove = lastMove;
+                droppedAt = tickCount;
+            }
+            lastExecutor = ex;
+        }
         String what;
         if (ex == null) {
             what = inProgress != null ? "searching" : "no path";
+            if (p.onGround() && lastMove != null && ++stoodSince > 5) {
+                lastMove = null; // (the path dropped in the middle of a fall: it's still that move's until we've stood somewhere)
+            }
         } else {
             int pos = ex.getPosition();
             baritone.api.pathing.movement.IMovement m = pos < ex.getPath().movements().size() ? ex.getPath().movements().get(pos) : null;
+            lastMove = m;
+            stoodSince = 0;
             what = m == null ? "path end" : m.getClass().getSimpleName() + " " + m.getSrc() + " -> " + m.getDest();
         }
         fallLog[fallLogAt] = what + (p.onGround() ? " (on the ground at y " + Math.round(p.getY() * 10) / 10.0 + ")" : " (in the air)");
