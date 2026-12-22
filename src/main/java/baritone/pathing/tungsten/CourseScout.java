@@ -486,11 +486,11 @@ public final class CourseScout {
                 double missed = e.missed;
                 e.missed += ground(n, res.x, res.y, res.z);
                 out.add(e);
-                if (slime && !(res.x == x && res.z == z) && Math.max(Math.abs(res.x - x), Math.abs(res.z - z)) >= 2) {
-                    e.missed += OFF_SLIME_HOP; // (the grid's hop doesn't know its floor is throwing it about)
-                }
-                if ((missed > 0 || slime) && Math.max(Math.abs(res.x - x), Math.abs(res.z - z)) >= 2) {
-                    // (a hop the grid's own way of doing it has missed: the same one worked out with the sim as well)
+                if (Math.max(Math.abs(res.x - x), Math.abs(res.z - z)) >= 2) {
+                    // a hop: the grid goes by how far it is, and flies it by feel. one worked out with the sim if there's one,
+                    // and the grid's own if not (Endurance's 1543 96 1155 to 1543 97 1153, off a single block just stepped up
+                    // onto, was missed the first time in every run)
+                    e.missed += slime ? OFF_SLIME_HOP : BY_FEEL;
                     Edge j = edge(n, to, JUMP, res.cost, GUESS);
                     j.missed = missed / 2 + ground(n, res.x, res.y, res.z);
                     out.add(j);
@@ -553,7 +553,8 @@ public final class CourseScout {
     }
 
     private static final int SQUEEZE = 5;
-    private static final double OFF_SLIME_HOP = 200;
+    // (the grid's hop doesn't know its floor is throwing it about)
+    private static final double OFF_SLIME_HOP = 200, BY_FEEL = 90;
     private static final long QUICK_BOUNCE_MS = 400, DEEP_MS = 2500;
 
     private boolean lowRoom(int x, int y, int z) {

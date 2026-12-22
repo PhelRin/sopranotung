@@ -49,7 +49,10 @@ final class SceneryLook {
     static final double MOST = N("M", 4000), LEAVES = N("L", 3000);
     static final double SAME_PIECE = N("S", 300);
     static double N(String k, double d) { String v = System.getenv("LOOK_" + k); return v == null ? d : Double.parseDouble(v); }
-    private static final double CHANGE = N("C", 30);
+    private static final double CHANGE = N("C", 30), OFF_COLOUR = N("O", 120);
+    // that many loose bits of what both ends stand on, and the course may well be all of it (Wheat's orange, past a windmill's
+    // sails; both Endurances' wool). a nudge and no more: Chess has a hundred bits of its start's planks and isn't made of them
+    private static final int LOOSE_BITS = 30, AROUND = 24, UP_DOWN = 16;
     private static final int BY = 2;
     private static final double DOWN = N("D", 100);
 
@@ -70,12 +73,16 @@ final class SceneryLook {
     private final GoalBlock goal;
     // the lower of the start and the finish
     private final int line;
+    // what the whole course looks to be made of, if it's one thing
+    private final Block colour;
 
     SceneryLook(CalculationContext context, BetterBlockPos start, Goal goal) {
         this.context = context;
         this.start = start;
         this.goal = goal instanceof GoalBlock g ? g : null;
         this.line = this.goal == null ? start.y : Math.min(start.y, this.goal.y);
+        Piece from = under(start.x, start.y, start.z), to = this.goal == null || !context.isLoaded(this.goal.x, this.goal.z) ? null : under(this.goal.x, this.goal.y, this.goal.z);
+        this.colour = from != null && to != null && from.block == to.block && looseBits(from.block) ? from.block : null;
     }
 
     /** What standing at x y z costs for how it looks, coming from fx fy fz. */
@@ -89,7 +96,7 @@ final class SceneryLook {
         double look = look(p);
         Piece from = under(fx, fy, fz);
         // (a course mostly goes on in what it's made of: a little for changing, to choose between two ways as good as each other)
-        double change = from != null && from.block != p.block ? CHANGE : 0;
+        double change = colour != null ? p.block == colour ? 0 : OFF_COLOUR : from != null && from.block != p.block ? CHANGE : 0;
         return down + change + (look > 0 && from == p ? Math.min(look, SAME_PIECE) : look);
     }
 
@@ -160,5 +167,26 @@ final class SceneryLook {
     // whether there's room over a block to be stood on it
     private boolean shows(int x, int y, int z) {
         return MovementHelper.fullyPassable(context, x, y + 1, z) && MovementHelper.fullyPassable(context, x, y + 2, z);
+    }
+
+    // whether there are LOOSE_BITS separate small pieces of block round the start, the finish and between
+    private boolean looseBits(Block block) {
+        java.util.Set<Piece> bits = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (int x = Math.min(start.x, goal.x) - AROUND; x <= Math.max(start.x, goal.x) + AROUND; x++) {
+            for (int z = Math.min(start.z, goal.z) - AROUND; z <= Math.max(start.z, goal.z) + AROUND; z++) {
+                if (!context.isLoaded(x, z)) {
+                    continue;
+                }
+                for (int y = Math.min(start.y, goal.y) - UP_DOWN; y <= Math.max(start.y, goal.y) + UP_DOWN; y++) {
+                    if (context.get(x, y, z).getBlock() == block && shows(x, y, z)) {
+                        Piece p = piece(x, y, z, block);
+                        if (p.size < PIECE && bits.add(p) && bits.size() >= LOOSE_BITS) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
     }
 }
