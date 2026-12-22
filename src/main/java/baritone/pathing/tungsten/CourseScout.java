@@ -74,7 +74,7 @@ public final class CourseScout {
     }
 
     /** What came of it. steps null: no way found (exhausted: there is none, with the jumps we know). */
-    public record Result(List<Step> steps, boolean exhausted, int nodes, int rule, int quick, int deep, long ms) {}
+    public record Result(List<Step> steps, boolean exhausted, int nodes, int rule, int quick, int deep, long ms, boolean relaxed) {}
 
     private static final class Node {
         final int x, y, z;
@@ -202,6 +202,9 @@ public final class CourseScout {
         try {
             Result r = new CourseScout(context, from, goal, threads, cancelled).search(SCOUT_MS);
             String took = String.format(java.util.Locale.ROOT, "%.1f s", r.ms() / 1000.0);
+            if (r.relaxed()) {
+                System.out.println("[scout] nothing keeps off all that has put us back: through some of it");
+            }
             if (r.steps() != null) {
                 List<TungstenJumps.Jump> jumps = new ArrayList<>();
                 StringBuilder way = new StringBuilder("[scout] ").append(from).append(" in ").append(took).append(':');
@@ -283,7 +286,7 @@ public final class CourseScout {
             context.releaseSearchCaches();
             pool.shutdownNow();
         }
-        return new Result(steps, exhausted, nodes.size(), rule, quick, deep, System.currentTimeMillis() - t0);
+        return new Result(steps, exhausted, nodes.size(), rule, quick, deep, System.currentTimeMillis() - t0, relaxed);
     }
 
     private Node node(int x, int y, int z) {

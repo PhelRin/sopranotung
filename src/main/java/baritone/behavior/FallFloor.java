@@ -472,6 +472,10 @@ public final class FallFloor {
                         lowY = net.minecraft.core.BlockPos.getY(under) + 1;
                     }
                 }
+                if (Baritone.settings().chatDebug.value) {
+                    System.out.println("[put back] from " + lastX + " " + lastY + " " + lastZ + ", down on " + lowBlock + (lowBlock == null ? "" : " " + net.minecraft.core.BlockPos.of(lowCell).toShortString()
+                            + (FINE.contains(new Fine(lowBlock, lowCell)) ? ", fine before" : "") + (PULLED.contains(lowCell) ? ", pulled back from it before" : "")));
+                }
                 if (lowBlock != null) {
                     // came down on lowBlock and got put back: standing on that, that low, is what does it
                     int feet = (int) Math.floor(lowY + 0.1251);
