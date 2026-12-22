@@ -409,6 +409,13 @@ public class PathExecutor implements IPathExecutor, Helper {
         if (end - start > 0) {
             System.out.println("Recalculating break and place took " + (end - start) + "ms");
         }*/
+        int neo = neoFromHere(movement);
+        if (neo > pathPosition) {
+            pathPosition = neo;
+            onChangeInPathPosition();
+            onTick();
+            return true;
+        }
         if (pathPosition < path.movements().size() - 1) {
             IMovement next = path.movements().get(pathPosition + 1);
             if (!behavior.baritone.bsi.worldContainsLoadedChunk(next.getDest().x, next.getDest().z)) {
@@ -540,6 +547,24 @@ public class PathExecutor implements IPathExecutor, Helper {
             }
         }
         return canCancel && flight == null; // movement is in progress, but if it reports cancellable, PathingBehavior is good to cut onto the next path
+    }
+
+    // walking up along the runway of a neo further on, and at the spot its run up starts from: that one's go now. up to the
+    // wall and then back to the spot was the same blocks three times over. -1 when there's none
+    private int neoFromHere(Movement movement) {
+        if (!(movement instanceof MovementTraverse) || !ctx.player().onGround()) {
+            return -1;
+        }
+        for (int i = pathPosition + 1; i < path.movements().size() && i <= pathPosition + MovementNeo.RUN_MAX_RUNWAY + 1; i++) {
+            IMovement m = path.movements().get(i);
+            if (m instanceof MovementNeo neo) {
+                return neo.startsHere(ctx.player()) && movement.safeToCancel() ? i : -1;
+            }
+            if (!(m instanceof MovementTraverse) || !m.getDirection().equals(movement.getDirection())) {
+                return -1;
+            }
+        }
+        return -1;
     }
 
     private void smoothSteering(Movement movement, BlockStateInterface bsi) {

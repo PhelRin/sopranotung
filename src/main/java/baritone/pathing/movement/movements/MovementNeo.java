@@ -63,7 +63,7 @@ public class MovementNeo extends Movement implements CurvedMovement {
 
     // the triple neo from right behind the wall: off a run of bunny hops, see RunNeo. the runway it wants (counted further
     // than the table's MAX_RUNWAY) and the most it looks for
-    static final int RUN_MIN_RUNWAY = 7, RUN_MAX_RUNWAY = 14;
+    public static final int RUN_MIN_RUNWAY = 7, RUN_MAX_RUNWAY = 14;
     // the most of them one straight after the other it goes for (see RunNeo), four blocks each
     static final int MAX_CHAIN = 5;
     private static final boolean RUN_LOG = System.getenv("SOPRANO_NEO_LOG") != null;
@@ -388,6 +388,17 @@ public class MovementNeo extends Movement implements CurvedMovement {
             }
         }
         return set;
+    }
+
+    /** Whether the player, on the way here along the runway, is at (or a step past) where the run up starts. */
+    public boolean startsHere(LocalPlayer player) {
+        Vec3 pos = player.position().subtract(src.x + 0.5, src.y, src.z + 0.5);
+        double u = pos.x * direction.getStepX() + pos.z * direction.getStepZ(), v = pos.x * side.getStepX() + pos.z * side.getStepZ();
+        NeoJump.Staging st = run ? null : NeoJump.stagingIfKnown(dist, walls, runway, openBeyond);
+        if (dist == 0 || !run && st == null || Math.abs(pos.y) > 0.01 || Math.abs(v) > 0.8 || cantFly(player) != null) {
+            return false;
+        }
+        return u >= (run ? RunNeo.STARTS[0] : st.u()) - 0.2 && u < 0.5 && u > -runway - 0.5;
     }
 
     @Override

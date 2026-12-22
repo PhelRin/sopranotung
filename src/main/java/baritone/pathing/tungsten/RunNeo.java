@@ -81,7 +81,7 @@ public final class RunNeo {
     // one a tick of hopping apart, the nearest first. two hops on the way and up; off one it's a coin toss some of the time
     // (a hundred goes from each with the aim wobbling: all of them, against 67 to 95). the same for one neo and for five
     // in a row, the speed round the first being the speed round the rest
-    static final double[] STARTS = {-6.79, -7.33, -7.75, -8.1, -8.43, -8.73, -9.02, -9.31, -9.59, -11.01, -11.56, -12.0, -12.36, -12.68, -12.99, -13.28};
+    public static final double[] STARTS = {-6.79, -7.33, -7.75, -8.1, -8.43, -8.73, -9.02, -9.31, -9.59, -11.01, -11.56, -12.0, -12.36, -12.68, -12.99, -13.28};
 
     // the plan: where the run starts (u), and the ticks before the first hop
     public double startU = Double.NaN;
