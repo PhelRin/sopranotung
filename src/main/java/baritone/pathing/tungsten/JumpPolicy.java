@@ -420,10 +420,33 @@ public final class JumpPolicy {
         }
     }
 
+    // whether the water we've just come down in stops us: space held from here on, are we still in it? a block of it hanging in
+    // the air doesn't, falling fast enough: four blocks down onto one of Desert's and it's out of the bottom, ten times over
+    private static boolean catches(PlayerSim sim, Landing land) {
+        PlayerSim p = sim.copy();
+        p.vy -= CATCH_SPARE; // (how high the bob was that we jumped off is worth that much: caught by the skin of its teeth isn't)
+        for (int t = 0; t < CATCH_TICKS; t++) {
+            if (!Keys.step(p, tread(p, land.centerX(), land.centerZ(), land)) || p.onGround) {
+                return true;
+            }
+            if (!p.inWater && p.vy < 0 && p.y < land.y()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static final int CATCH_TICKS = 40;
+    private static final double CATCH_SPARE = 0.1;
+
     // the phase the state we were just handed puts us in
     private static void advance(SimState now, Landing land, Memo memo, Variant variant, PlayerSim sim) {
         if (land.water() && (memo.phase == Phase.AIR || memo.phase == Phase.RUN) && land.reached(now, 0)) {
-            memo.phase = Phase.DONE; // in the water: no settling, it holds us up
+            if (catches(sim, land)) {
+                memo.phase = Phase.DONE; // in the water: no settling, it holds us up
+            } else {
+                memo.fail("goes straight through the water");
+            }
             return;
         }
         if (memo.phase == Phase.BACK && !now.onGround) {
