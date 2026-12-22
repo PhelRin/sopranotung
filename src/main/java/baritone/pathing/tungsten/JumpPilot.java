@@ -226,6 +226,16 @@ public final class JumpPilot {
     }
 
     public Decision tick(PlayerSim live) {
+        boolean was = JumpPolicy.FLYING.get();
+        JumpPolicy.FLYING.set(!live.onGround && !live.copy().waterNow());
+        try {
+            return tick0(live);
+        } finally {
+            JumpPolicy.FLYING.set(was);
+        }
+    }
+
+    private Decision tick0(PlayerSim live) {
         lastWork = "";
         if (live.onGround) {
             if (!flew) {

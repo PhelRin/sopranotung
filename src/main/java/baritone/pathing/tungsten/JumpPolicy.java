@@ -424,7 +424,7 @@ public final class JumpPolicy {
     // the air doesn't, falling fast enough: four blocks down onto one of Desert's and it's out of the bottom, ten times over
     private static boolean catches(PlayerSim sim, Landing land) {
         PlayerSim p = sim.copy();
-        p.vy -= CATCH_SPARE; // (how high the bob was that we jumped off is worth that much: caught by the skin of its teeth isn't)
+        p.vy -= FLYING.get() ? 0 : CATCH_SPARE; // (how high the bob was that we jumped off is worth that much: caught by the skin of its teeth isn't)
         for (int t = 0; t < CATCH_TICKS; t++) {
             if (!Keys.step(p, tread(p, land.centerX(), land.centerZ(), land)) || p.onGround) {
                 return true;
@@ -438,6 +438,10 @@ public final class JumpPolicy {
 
     private static final int CATCH_TICKS = 40;
     private static final double CATCH_SPARE = 0.1;
+    // the pilot's asking half way through a jump: with something to spare is for choosing one to go by. up there it's going
+    // to come down in the water one way or another, and the way that's caught by a little is still the way (Aqua 3's column
+    // of single blocks, called off in mid air)
+    static final ThreadLocal<Boolean> FLYING = ThreadLocal.withInitial(() -> false);
 
     // the phase the state we were just handed puts us in
     private static void advance(SimState now, Landing land, Memo memo, Variant variant, PlayerSim sim) {
