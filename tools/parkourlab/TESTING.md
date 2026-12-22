@@ -16,37 +16,41 @@ What was in the way was not the jumps, it was knowing which ones to look at. A* 
 - When nothing gets there that keeps off everything that has put us back, some of that was wrong: through as little of it as there's a way with.
 - Setting: `scoutCourses` (on). It needs `allowTungstenJumps`, and `allowBreak` off. A recording near the bot wins over it for as long as it works.
 
-**What a put back means** (`FallFloor`), wrong in five ways:
+**What a put back means** (`FallFloor`), wrong in seven ways:
 
 - One put back ruled out every block of that kind for 64 blocks round. River's trees put you back and are made of the logs the course goes over. Now it's that block and what it's joined to; three separate ones with none ever fine are the kind.
 - Put back in the air, it was the height that was ruled out ("stay above y 94", with the finish at y 92), or the block it had *taken off* from. It's the block about to be landed on.
 - Leaving a practice mode counted as a put back, and ruled out the block the level starts on.
 - The server not taking a move and pulling you back to where you were a moment ago isn't a put back. (The first time. The same block twice is the block.)
 - A put back to the same height, off a level hop, taught nothing at all, so the bot did it again.
+- For a tick after a teleport the game still says which block you were on before it. "Put onto this, so it's fine" then cleared the block that had just put us back: the reason a floor was tried again and again.
+- The move that missed wasn't always the one that got the blame (`RouteMemory.jumped`): a hop that came down on the floor under the course, and the first step along that floor was marked down for it.
 
-**In game, nothing remembered** (test client, settings of a real install, empty `routes.json`, one try each, all on one build; harness/scout.sh):
+**In game, nothing remembered** (test client, settings of a real install, empty `routes.json`, one try each; harness/scout.sh):
 
-| Level | v23 | v24 | v24, second pass |
-|---|---|---|---|
-| Snow | not done | 20 s, 0 falls | @snow@ |
-| Candy | 26 s, 1 fall | 26 s, 0 falls | @candy@ |
-| Chess | 46 s, 0 falls | 46 s, 0 falls | @chess@ |
-| Dam | 40 s, 0 falls | 48 s, 1 fall | @dam@ |
-| Aqua | checkpoint 4 of 8 | 42 s, 0 falls | @aqua@ |
-| Aqua 3, the water part | not done | 40 s, 1 fall | @aqua3water@ |
-| Hell | checkpoint 3 of 8 | 54 s, 0 falls | @hell@ |
-| Desert | checkpoint 3 of 8 | 86 s, 2 falls | @desert@ |
-| River | 34 s, 2 falls | 134 s, 6 falls | @river@ |
-| Wheat | not done | 134 s, 3 falls | @wheat@ |
-| Chess (hard) | checkpoint 3 of 8 | 104 s, 0 falls | @chesshard@ |
-| Desert 2 | checkpoint 1 of 6 | 164 s, 1 fall | @desert2@ |
-| Endurance | checkpoint 20 of 43 | 126 s, 1 fall | @endurance@ |
-| Endurance 2 | checkpoint 1 of 20 | 352 s, 11 falls | @endurance2@ |
-| Chess (harder) | not done | 104 s, 0 falls | @chessharder@ |
+| Level | v23 | v24, first full pass | the pass before last | v24 as it is | v24 as it is, again |
+|---|---|---|---|---|---|
+| Snow | not done | 20 s, 0 falls | 28 s, 0 falls | **24 s, 0 falls** | **22 s, 0 falls** |
+| Candy | 26 s, 1 fall | 26 s, 0 falls | 28 s, 0 falls | **28 s, 0 falls** | **26 s, 0 falls** |
+| Chess | 46 s, 0 falls | 46 s, 0 falls | 50 s, 0 falls | **50 s, 0 falls** | **48 s, 0 falls** |
+| Dam | 40 s, 0 falls | 48 s, 1 fall | 56 s, 1 fall | **50 s, 1 fall** | **50 s, 1 fall** |
+| Aqua | checkpoint 4 of 8 | 42 s, 0 falls | 42 s, 0 falls | **40 s, 0 falls** | **50 s, 0 falls** |
+| Aqua 3, the water part | not done | 40 s, 1 fall | not done | **24 s, 0 falls** | **20 s, 0 falls** |
+| Hell | checkpoint 3 of 8 | 54 s, 0 falls | 56 s, 0 falls | **58 s, 0 falls** | **56 s, 0 falls** |
+| Desert | checkpoint 3 of 8 | 86 s, 2 falls | 82 s, 2 falls | **82 s, 2 falls** | **86 s, 2 falls** |
+| River | 34 s, 2 falls | 134 s, 6 falls | 124 s, 9 falls | **110 s, 7 falls** | **162 s, 10 falls** |
+| Wheat | not done | 134 s, 3 falls | 106 s, 1 fall | **122 s, 1 fall** | **124 s, 1 fall** |
+| Chess (hard) | checkpoint 3 of 8 | 104 s, 0 falls | 124 s, 0 falls | **136 s, 0 falls** | **120 s, 0 falls** |
+| Desert 2 | checkpoint 1 of 6 | 164 s, 1 fall | 242 s, 1 fall | **266 s, 1 fall** | **222 s, 1 fall** |
+| Endurance | checkpoint 20 of 43 | 126 s, 1 fall | 132 s, 1 fall | **132 s, 1 fall** | **130 s, 1 fall** |
+| Endurance 2 | checkpoint 1 of 20 | 352 s, 11 falls | 246 s, 5 falls | **254 s, 5 falls** | **246 s, 6 falls** |
+| Chess (harder) | not done | 104 s, 0 falls | 96 s, 0 falls | **106 s, 0 falls** | **96 s, 0 falls** |
+
+(The first two passes are earlier builds, each with what it showed up fixed after it; the last two are the same build, 30 levels out of 30; the game started afresh before each, once. The water part of Aqua 3 was the one that didn't always go: a drop into a lone block of water goes a block and a half under before it turns, and that was called a fall. Since that was fixed: six out of six. Endurance 2's and River's falls are fewer since a put back stopped clearing the very block that did it.)
 
 The times include the working out. Most of the falls are the bot finding out what puts it back: nothing in the blocks says so, and a player finds out the same way. **These are the fifteen levels it was made on.** How it does on one it has never seen is not known until it's tried on some.
 
-**With the recorded ways** (harness/final24.sh, rep24.sh): all fifteen finished. River 24 s, Snow 22 s to 70 s, Candy 22 s, Chess 40 s, Dam 70 s, Aqua 38 s, Hell 46 s, Aqua 3 water 16 s, Wheat 34 s, Chess (hard) 56 s, Desert 2 132 s, Endurance 182 s, Endurance 2 154 s, Chess (harder) 72 s, all with 0 falls; Desert 56 s, 76 s and 64 s with 0 falls (84 s and 3 falls on the build before, where the scout took over from a recording that comes in two parts). The Lab as one `#goto`: 351 s, 0 falls. The Lab from its checkpoints: 418 s, 0 falls (v23: 377 s).
+**With the recorded ways** (harness/routes24.sh), one try each: all fifteen finished with 0 falls. River 24 s, Snow 56 s (three more the same day: 60, 22 and 22 s), Candy 20 s, Chess 42 s, Dam 76 s, Aqua 40 s, Hell 46 s, Desert 48 s, Aqua 3 water 16 s, Wheat 34 s, Chess (hard) 52 s, Desert 2 134 s, Endurance 182 s, Endurance 2 142 s, Chess (harder) 68 s. The Lab as one `#goto`: 343 s, 0 falls (v23: 323 s). The Lab from its checkpoints: 414 s with one fall (v23: 377 s, none). **The fall is section 15's neo from 1514 157 1021**, one of Baritone's own moves, and it fell once more in five tries of that section on its own. Nothing in v24 touches that move, but I haven't run v23 enough times on it to say it did the same.
 
 Offline: `CourseScoutTest` (a course that winds away from its finish, round the outside of a floor that puts you back, through it when there's no other way, under a low ceiling, and no way at all) and `FallFloorTest` are new. harness/offline/scoutall.sh scouts every level without the game.
 
