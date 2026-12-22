@@ -44,6 +44,28 @@ public final class FallFloor {
     private record Deadly(net.minecraft.world.level.block.Block block, int x, int z, int maxFeetY) {}
 
     private static final java.util.List<Deadly> DEADLY = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    // which of a course's blocks put you back goes by where they are, not only by what they are: the logs of the trees beside
+    // CubeCraft's River do, and the logs in the course itself, a block lower, don't. so one put back is about the block
+    // that did it and what of the same kind it's joined to (a floor of sand, a river of glass, a tree), and only that: with
+    // every oak log for 64 blocks round ruled out for one tree there was no way left through the course at all
+    private record Patch(net.minecraft.world.level.block.Block block, int x, int z, int maxFeetY, it.unimi.dsi.fastutil.longs.LongSet cells) {}
+
+    private static final java.util.List<Patch> PATCHES = new java.util.concurrent.CopyOnWriteArrayList<>();
+    // as many separate patches of one kind as this, and that kind never once fine to stand on round here: then it is the kind
+    static final int PATCHES_FOR_KIND = 3;
+    static final int PATCH_CELLS = 8192;
+    // somewhere we stood and went on from without being put back for this long after
+    static final int FINE_AFTER = 40;
+
+    private record Fine(net.minecraft.world.level.block.Block block, long cell) {}
+
+    private static final java.util.Set<Fine> FINE = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    // the blocks stood on in the last FINE_AFTER ticks, and when: not known to be fine yet
+    private record Trying(Fine at, long tick) {}
+
+    private static final java.util.ArrayDeque<Trying> TRYING = new java.util.ArrayDeque<>();
+    private static long ticks;
     private static Level world;
     // since the last time on the ground at the top of a fall
     private static double lastX, lastY, lastZ = Double.NaN;
@@ -52,6 +74,13 @@ public final class FallFloor {
     private static boolean landedSincePut = true;
     // what we last came down on below the top of the fall, if we did
     private static net.minecraft.world.level.block.Block lowBlock;
+    private static long lowCell;
+    // ticks since the player last flew, or since the server let them fly or stopped: a practice mode flown round in and left
+    // again puts them back at the start, and whatever they had last touched down on had nothing to do with it (CubeCraft: the
+    // clay River starts and finishes on, ruled out before the bot had taken a step)
+    static final int FLEW_LATELY = 100;
+    private static int sinceFlight = FLEW_LATELY;
+    private static boolean couldFly;
     // what we stood on last tick, if we were on the ground: a server that puts you back the moment you step onto its floor (a
     // desert's sand) does it with no fall at all
     private static net.minecraft.world.level.block.Block standBlock;
@@ -109,7 +138,102 @@ public final class FallFloor {
                 return true;
             }
         }
+        for (Patch d : PATCHES) {
+            if (Math.abs(d.x() - x) <= AROUND && Math.abs(d.z() - z) <= AROUND) {
+                return true;
+            }
+        }
         return RouteMemory.floorsNear(x, z) != null;
+    }
+
+    // what kind of block is at x y z (the level, or a test's)
+    interface Blocks {
+        net.minecraft.world.level.block.Block at(int x, int y, int z);
+    }
+
+    // the blocks of the same kind as the one at cell that it's joined to (edges and corners count), no higher than it is and
+    // no further than AROUND
+    static it.unimi.dsi.fastutil.longs.LongSet patch(Blocks blocks, long cell) {
+        int x0 = net.minecraft.core.BlockPos.getX(cell), y0 = net.minecraft.core.BlockPos.getY(cell), z0 = net.minecraft.core.BlockPos.getZ(cell);
+        net.minecraft.world.level.block.Block kind = blocks.at(x0, y0, z0);
+        it.unimi.dsi.fastutil.longs.LongOpenHashSet in = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+        it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue todo = new it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue();
+        in.add(cell);
+        todo.enqueue(cell);
+        while (!todo.isEmpty() && in.size() < PATCH_CELLS) {
+            long c = todo.dequeueLong();
+            int x = net.minecraft.core.BlockPos.getX(c), y = net.minecraft.core.BlockPos.getY(c), z = net.minecraft.core.BlockPos.getZ(c);
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        int nx = x + dx, ny = y + dy, nz = z + dz;
+                        if (ny > y0 || Math.abs(nx - x0) > AROUND || Math.abs(nz - z0) > AROUND || y0 - ny > AROUND) {
+                            continue;
+                        }
+                        long n = net.minecraft.core.BlockPos.asLong(nx, ny, nz);
+                        if (!in.contains(n) && blocks.at(nx, ny, nz) == kind) {
+                            in.add(n);
+                            todo.enqueue(n);
+                        }
+                    }
+                }
+            }
+        }
+        return in;
+    }
+
+    // standing on the block at cell got us put back. false if there's nothing to learn from it (that very block has been fine
+    // before: something else did it, a level started over, a way out of a practice mode)
+    static boolean learn(Blocks blocks, long cell, int feetY) {
+        int x = net.minecraft.core.BlockPos.getX(cell), y = net.minecraft.core.BlockPos.getY(cell), z = net.minecraft.core.BlockPos.getZ(cell);
+        net.minecraft.world.level.block.Block kind = blocks.at(x, y, z);
+        if (FINE.contains(new Fine(kind, cell))) {
+            return false;
+        }
+        it.unimi.dsi.fastutil.longs.LongSet cells = patch(blocks, cell);
+        boolean fineHere = false;
+        for (Fine f : FINE) {
+            if (f.block() == kind) {
+                // (joined to it or not, a block that's been fine stays one we may stand on)
+                cells.remove(f.cell());
+                fineHere |= Math.abs(net.minecraft.core.BlockPos.getX(f.cell()) - x) <= AROUND && Math.abs(net.minecraft.core.BlockPos.getZ(f.cell()) - z) <= AROUND;
+            }
+        }
+        PATCHES.add(new Patch(kind, x, z, feetY, cells));
+        if (!fineHere) {
+            int n = 0, top = feetY;
+            for (Patch p : PATCHES) {
+                if (p.block() == kind && Math.abs(p.x() - x) <= AROUND && Math.abs(p.z() - z) <= AROUND) {
+                    n++;
+                    top = Math.max(top, p.maxFeetY());
+                }
+            }
+            if (n >= PATCHES_FOR_KIND) {
+                DEADLY.add(new Deadly(kind, x, z, top));
+            }
+        }
+        generation++;
+        return true;
+    }
+
+    // stood on the block at cell and nothing came of it: that kind isn't what puts us back round here, wherever else it did
+    static void fine(net.minecraft.world.level.block.Block block, long cell) {
+        if (!FINE.add(new Fine(block, cell))) {
+            return;
+        }
+        int x = net.minecraft.core.BlockPos.getX(cell), z = net.minecraft.core.BlockPos.getZ(cell);
+        if (DEADLY.removeIf(d -> d.block() == block && d.x() != Integer.MIN_VALUE && Math.abs(d.x() - x) <= AROUND && Math.abs(d.z() - z) <= AROUND)) {
+            generation++;
+        }
+        for (Patch p : PATCHES) {
+            if (p.block() == block && p.cells().contains(cell)) {
+                it.unimi.dsi.fastutil.longs.LongOpenHashSet less = new it.unimi.dsi.fastutil.longs.LongOpenHashSet(p.cells());
+                less.remove(cell);
+                PATCHES.remove(p);
+                PATCHES.add(new Patch(p.block(), p.x(), p.z(), p.maxFeetY(), less));
+                generation++;
+            }
+        }
     }
 
     // bouncing off slime isn't standing on it: what put us back is what came after
@@ -120,6 +244,9 @@ public final class FallFloor {
     public static void forget() {
         FLOORS.clear();
         DEADLY.clear();
+        PATCHES.clear();
+        FINE.clear();
+        TRYING.clear();
         seenCount = seenNext = 0;
         seenLast = Long.MIN_VALUE;
     }
@@ -171,8 +298,15 @@ public final class FallFloor {
 
     // standing on block (in cell y - 1, feet at y) at x z is somewhere the server puts us back from
     public static boolean deadly(net.minecraft.world.level.block.Block block, int x, int feetY, int z) {
-        if (DEADLY.isEmpty() || !Baritone.settings().learnFallFloor.value) {
+        if (DEADLY.isEmpty() && PATCHES.isEmpty() || !Baritone.settings().learnFallFloor.value) {
             return false;
+        }
+        for (Patch p : PATCHES) {
+            // (the block is the one under the feet, or a slab the feet are half way up)
+            if (p.block() == block && (p.cells().contains(net.minecraft.core.BlockPos.asLong(x, feetY - 1, z))
+                    || p.cells().contains(net.minecraft.core.BlockPos.asLong(x, feetY, z)))) {
+                return true;
+            }
         }
         for (Deadly d : DEADLY) {
             if (d.block() == block && feetY <= d.maxFeetY()
@@ -194,6 +328,11 @@ public final class FallFloor {
 
     public static int falls() {
         return falls;
+    }
+
+    private static Blocks blocks(Level level) {
+        net.minecraft.core.BlockPos.MutableBlockPos at = new net.minecraft.core.BlockPos.MutableBlockPos();
+        return (x, y, z) -> level.getBlockState(at.set(x, y, z)).getBlock();
     }
 
     // the last time the bot stepped off on purpose to be put back (System.currentTimeMillis), for the fall log
@@ -232,8 +371,17 @@ public final class FallFloor {
             lastZ = Double.NaN;
             topY = lowY = Double.NaN;
             sinceTeleport = 0;
+            sinceFlight = FLEW_LATELY;
+            couldFly = p.getAbilities().mayfly;
         }
         sinceTeleport++;
+        ticks++;
+        if (p.getAbilities().flying || p.getAbilities().mayfly != couldFly) {
+            couldFly = p.getAbilities().mayfly;
+            sinceFlight = 0;
+        } else if (sinceFlight < FLEW_LATELY) {
+            sinceFlight++;
+        }
         if (sinceCommand < OWN_COMMAND_TICKS) {
             sinceCommand++;
         }
@@ -267,8 +415,9 @@ public final class FallFloor {
             boolean teleported = across || dy > 2.5;
             // put back: up from where the fall got to, or anywhere well away (a server that catches you a block under the
             // course puts you back on a checkpoint at the same height, somewhere else)
-            boolean settling = sinceTeleport < SETTLE_TICKS || sinceCommand < OWN_COMMAND_TICKS;
+            boolean settling = sinceTeleport < SETTLE_TICKS || sinceCommand < OWN_COMMAND_TICKS || sinceFlight < FLEW_LATELY;
             if (teleported) {
+                TRYING.clear();
                 sinceTeleport = 0;
                 landedSincePut = false;
                 sinceCommand = OWN_COMMAND_TICKS; // (the one teleport that command gets; the next is something else)
@@ -279,11 +428,10 @@ public final class FallFloor {
             if (teleported && !settling && !fell && standBlock != null && !standGoal && standTicks <= JUST_STEPPED && across && dx * dx + dz * dz < PUT_BACK_RANGE * PUT_BACK_RANGE
                     && beenNear(x, y, z)) {
                 // walked onto it and got put back straight away, back to where we'd been
-                if (!deadly(standBlock, (int) Math.floor(lastX), standFeet, (int) Math.floor(lastZ)) && !RouteMemory.trailFloor(standBlock, lastX, lastZ)) {
-                    DEADLY.add(new Deadly(standBlock, (int) Math.floor(lastX), (int) Math.floor(lastZ), standFeet));
-                    generation++;
+                int sx = net.minecraft.core.BlockPos.getX(standCell), sz = net.minecraft.core.BlockPos.getZ(standCell);
+                if (!deadly(standBlock, sx, standFeet, sz) && !RouteMemory.trailFloor(standBlock, lastX, lastZ) && learn(blocks(p.level()), standCell, standFeet)) {
                     if (Baritone.settings().learnFallFloor.value) {
-                        Helper.HELPER.logDirect("Stepping onto " + standBlock.getName().getString() + " at y " + standFeet + " put us back, so the paths round here keep off it there and lower now (#set learnFallFloor false to stop that)");
+                        Helper.HELPER.logDirect("Stepping onto " + standBlock.getName().getString() + " at y " + standFeet + " put us back, so the paths keep off that one and what it's joined to now (#set learnFallFloor false to stop that)");
                     }
                 }
             }
@@ -294,11 +442,10 @@ public final class FallFloor {
                     int feet = (int) Math.floor(lowY + 0.1251);
                     // (but not something the trail we're on stands on: that went fine for whoever laid it, it was
                     // touching something else on the way, a wall of the wrong block, that did it)
-                    if (!deadly(lowBlock, (int) Math.floor(lastX), feet, (int) Math.floor(lastZ)) && !RouteMemory.trailFloor(lowBlock, lastX, lastZ) && !bouncy(lowBlock)) {
-                        DEADLY.add(new Deadly(lowBlock, (int) Math.floor(lastX), (int) Math.floor(lastZ), feet));
-                        generation++;
+                    int sx = net.minecraft.core.BlockPos.getX(lowCell), sz = net.minecraft.core.BlockPos.getZ(lowCell);
+                    if (!deadly(lowBlock, sx, feet, sz) && !RouteMemory.trailFloor(lowBlock, lastX, lastZ) && !bouncy(lowBlock) && learn(blocks(p.level()), lowCell, feet)) {
                         if (Baritone.settings().learnFallFloor.value) {
-                            Helper.HELPER.logDirect("Landing on " + lowBlock.getName().getString() + " at y " + feet + " put us back, so the paths round here keep off it there and lower now (#set learnFallFloor false to stop that)");
+                            Helper.HELPER.logDirect("Landing on " + lowBlock.getName().getString() + " at y " + feet + " put us back, so the paths keep off that one and what it's joined to now (#set learnFallFloor false to stop that)");
                         }
                     }
                 } else {
@@ -328,6 +475,10 @@ public final class FallFloor {
                 standGoal = goal != null && goal.isInGoal((int) Math.floor(x), (int) Math.floor(y + 0.1251), (int) Math.floor(z));
             }
             standTicks++;
+            // (let to fly but not in creative: a server's practice mode, which doesn't put anyone back for anything)
+            if (standTicks == 1 && !bouncy(on) && (!p.getAbilities().mayfly || p.getAbilities().instabuild)) {
+                TRYING.add(new Trying(new Fine(on, onCell), ticks));
+            }
             standBlock = on;
             standFeet = (int) Math.floor(y + 0.1251);
             if (sinceTeleport < SETTLE_TICKS && standTicks == 1 && !landedSincePut) {
@@ -336,8 +487,11 @@ public final class FallFloor {
                 // like one, and then the checkpoint itself was somewhere the paths kept off: nothing could be planned
                 final net.minecraft.world.level.block.Block here = on;
                 final int fx = (int) Math.floor(x), fz = (int) Math.floor(z), ff = standFeet;
-                if (DEADLY.removeIf(d -> d.block() == here && ff <= d.maxFeetY()
-                        && (d.x() == Integer.MIN_VALUE || Math.abs(d.x() - fx) <= AROUND && Math.abs(d.z() - fz) <= AROUND))) {
+                boolean wasDeadly = deadly(here, net.minecraft.core.BlockPos.getX(onCell), ff, net.minecraft.core.BlockPos.getZ(onCell));
+                DEADLY.removeIf(d -> d.block() == here && ff <= d.maxFeetY()
+                        && (d.x() == Integer.MIN_VALUE || Math.abs(d.x() - fx) <= AROUND && Math.abs(d.z() - fz) <= AROUND));
+                fine(here, onCell);
+                if (wasDeadly) {
                     generation++;
                     Helper.HELPER.logDebug("Put back onto " + here.getName().getString() + ": that's not what resets us here after all");
                 }
@@ -356,6 +510,10 @@ public final class FallFloor {
         } else {
             standBlock = null;
         }
+        while (!TRYING.isEmpty() && ticks - TRYING.peek().tick() > FINE_AFTER) {
+            Fine f = TRYING.poll().at();
+            fine(f.block(), f.cell());
+        }
         groundTicks = p.onGround() || p.onClimbable() ? groundTicks + 1 : 0;
         if (p.onGround() || p.onClimbable()) {
             // on the ground: the start of the next fall, unless this is the bottom of one (and still there a second later,
@@ -368,6 +526,7 @@ public final class FallFloor {
                 lowY = Math.min(lowY, y);
                 net.minecraft.core.BlockPos on = p.getOnPos();
                 lowBlock = p.level().getBlockState(on).getBlock();
+                lowCell = on.asLong();
             }
         } else if (!Double.isNaN(lowY)) {
             lowY = Math.min(lowY, y);
