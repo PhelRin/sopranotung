@@ -845,6 +845,29 @@ public final class NeoSearches {
         return sim;
     }
 
+    // (a third of a tenth: we're already stood where it starts, give or take the last of the slide)
+    private static final double HERE_SCALE = 0.35;
+
+    // lands from just as we are now, slide and all, and from a centimetre off to every side: Hell's six blocks across and two
+    // down landed from the spot with seven millimetres to spare, and hit the side of the block
+    private static boolean solid(SnapshotCollision snap, PlayerSim at, BetterBlockPos src, Landing land, TungstenSearch.Plan plan) {
+        PlayerSim live = standing(snap, src, at.y);
+        live.vx = at.vx;
+        live.vz = at.vz;
+        if (fly(live, land, plan, at.x, at.z, 0, 0, true) != null) {
+            return false;
+        }
+        for (int i = 0; i < EXACT_STARTS.length; i++) {
+            PlayerSim sim = standing(snap, src, at.y);
+            sim.x += EXACT_STARTS[i][0] * HERE_SCALE;
+            sim.z += EXACT_STARTS[i][1] * HERE_SCALE;
+            if (roomAt(snap, sim.x, sim.y, sim.z) && standsAt(sim) && fly(sim, land, plan, at.x, at.z, i, 0, true) != null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // where on the block this thread's jumps start from, if not where they usually do (fromHere)
     private static final ThreadLocal<double[]> START_AT = new ThreadLocal<>();
 
@@ -859,15 +882,18 @@ public final class NeoSearches {
         }
         SnapshotCollision snap = snapshot(world, src, land, region(src, land));
         START_AT.set(new double[]{at.x, at.z});
+        START_SCALE.set(HERE_SCALE);
         QUICK.set(true);
         try {
-            TungstenSearch.Plan hop = HopChain.plan(snap, src, at.y, land);
-            if (hop != null && flight(snap, src, at.y, land, hop, 0) == null) {
+            TungstenSearch.Plan hop = HopChain.plan(snap, src, at.y, land, p -> solid(snap, at, src, land, p));
+            if (hop != null) {
                 return hop;
             }
-            return solve(snap, src, at.y, land, region(src, land), null);
+            TungstenSearch.Plan plan = solve(snap, src, at.y, land, region(src, land), null);
+            return plan != null && solid(snap, at, src, land, plan) ? plan : null;
         } finally {
             QUICK.set(false);
+            START_SCALE.set(1.0);
             START_AT.remove();
         }
     }
@@ -875,9 +901,63 @@ public final class NeoSearches {
     // the executor's pilot flying a searched plan against a player whose aim is off the way LookBehavior's is
     // (randomLooking113, up to a degree either side every tick, and the mouse's 0.15 degree steps). null when it lands
     public static String fly(PlayerSim real, Landing land, TungstenSearch.Plan plan, double startX, double startZ, long seed, double jitter) {
+        return fly(real, land, plan, startX, startZ, seed, jitter, false);
+    }
+
+    // stood still on the spot, and a centimetre and a bit off it: where the staging leaves us (JumpPilot.STAGE_OFF_EXACT)
+    private static final double[][] REHEARSE_FROM = {{0, 0}, {0.01, 0.01}, {-0.01, -0.01}, {0.01, -0.01}, {-0.01, 0.01}};
+
+    /**
+     * the jump the rule came up with, flown start to finish by the pilot that'll do it: over to its spot, off it, down and
+     * stood still. what the rule says from the middle of the block isn't always there when the pilot asks again from where
+     * it's come to a stop. null when it lands every time, what went wrong otherwise
+     */
+    static String rehearse(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, JumpPolicy.Variant variant, int lowest) {
+        for (double[] from : REHEARSE_FROM) {
+            PlayerSim sim = standing(world, src, floorY);
+            double startX = sim.x, startZ = sim.z;
+            sim.x += from[0];
+            sim.z += from[1];
+            if (!standsAt(sim)) {
+                continue;
+            }
+            JumpPilot pilot = new JumpPilot(land, startX, startZ, variant);
+            String went = "timeout";
+            for (int t = 0; t < 400; t++) {
+                JumpPilot.Decision d = pilot.tick(sim);
+                if (d.status() == JumpPilot.Status.DONE) {
+                    went = null;
+                    break;
+                }
+                if (d.status() != JumpPilot.Status.PRESS) {
+                    went = d.status() + " " + d.why();
+                    break;
+                }
+                if (!Keys.step(sim, d.keys())) {
+                    went = "sim: " + sim.failure();
+                    break;
+                }
+                if (sim.y < lowest - 3) {
+                    went = "fell";
+                    break;
+                }
+            }
+            if (went != null) {
+                return went;
+            }
+        }
+        return null;
+    }
+
+    // now: straight off from where it is, no going over to the plan's own start first
+    private static String fly(PlayerSim real, Landing land, TungstenSearch.Plan plan, double startX, double startZ, long seed, double jitter, boolean now) {
         Random rnd = new Random(seed);
         JumpPilot pilot = new JumpPilot(land, startX, startZ, JumpPolicy.Variant.EDGE);
-        pilot.fallback(plan);
+        if (now) {
+            pilot.track(plan);
+        } else {
+            pilot.fallback(plan);
+        }
         float yaw = 0F;
         for (int t = 0; t < 400; t++) {
             JumpPilot.Decision d = pilot.tick(real);

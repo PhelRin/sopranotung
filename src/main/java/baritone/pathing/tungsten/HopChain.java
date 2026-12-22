@@ -58,6 +58,11 @@ public final class HopChain {
     static final String TRACE = System.getenv("SOPRANO_HOP_TRACE");
 
     public static TungstenSearch.Plan plan(CollisionProvider world, BetterBlockPos src, double floorY, Landing land) {
+        return plan(world, src, floorY, land, p -> true);
+    }
+
+    /** the first of them that will do: one that won't isn't the end of it, the next run up at it may be a better one. */
+    static TungstenSearch.Plan plan(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, java.util.function.Predicate<TungstenSearch.Plan> willDo) {
         if (land.water()) {
             return null;
         }
@@ -93,7 +98,7 @@ public final class HopChain {
                     double ax = aim[0], az = aim[1];
                     TungstenSearch.Plan p = fly(world, src, floorY, land, back, run, ax, az, Double.NaN, Double.NaN, 0F);
                     if (p != null && fly(world, src, floorY, land, back, run, ax, az, Double.NaN, Double.NaN, JITTER) != null
-                            && fly(world, src, floorY, land, back, run, ax, az, Double.NaN, Double.NaN, -JITTER) != null) {
+                            && fly(world, src, floorY, land, back, run, ax, az, Double.NaN, Double.NaN, -JITTER) != null && willDo.test(p)) {
                         return p;
                     }
                 }
@@ -123,7 +128,7 @@ public final class HopChain {
                         TungstenSearch.Plan p = fly(world, src, floorY, land, 0, run, ax, az, Double.NaN, Double.NaN, 0F, 1.0, spot, soft);
                         if (p != null && fly(world, src, floorY, land, 0, run, ax, az, Double.NaN, Double.NaN, VIA_JITTER, 1.0, spot, soft) != null
                                 && fly(world, src, floorY, land, 0, run, ax, az, Double.NaN, Double.NaN, -VIA_JITTER, 1.0, spot, soft) != null
-                                && fly(world, src, floorY, land, 0, run, ax, az, Double.NaN, Double.NaN, 0F, VIA_DRAG, spot, soft) != null) {
+                                && fly(world, src, floorY, land, 0, run, ax, az, Double.NaN, Double.NaN, 0F, VIA_DRAG, spot, soft) != null && willDo.test(p)) {
                             if (LOG) {
                                 System.out.printf("[hop chain] %s: from %.2f %.2f aim %.2f %.2f%n", soft ? "a hop on the spot first" : "a run from a spot", spot[0], spot[1], ax, az);
                             }
@@ -149,7 +154,7 @@ public final class HopChain {
                             TungstenSearch.Plan p = fly(world, src, floorY, land, back, run, aim[0], aim[1], vx, vz, 0F);
                             if (p != null && fly(world, src, floorY, land, back, run, aim[0], aim[1], vx, vz, VIA_JITTER) != null
                                     && fly(world, src, floorY, land, back, run, aim[0], aim[1], vx, vz, -VIA_JITTER) != null
-                                    && fly(world, src, floorY, land, back, run, aim[0], aim[1], vx, vz, 0F, VIA_DRAG) != null) {
+                                    && fly(world, src, floorY, land, back, run, aim[0], aim[1], vx, vz, 0F, VIA_DRAG) != null && willDo.test(p)) {
                                 if (LOG) {
                                     System.out.printf("[hop chain] by way of %d %d: back %d run %d inset %.2f%n", (int) via[0], (int) via[1], back, run, inset);
                                 }

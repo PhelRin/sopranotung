@@ -104,6 +104,7 @@ public final class CourseScout {
         double[] slime;
         TungstenJumps.Jump jump;
         double doubt;
+        boolean rehearsed;
         // ticks played out the last time it was looked into (for the log)
         volatile long worked;
         // what it costs for having been missed in the game before (RouteMemory)
@@ -637,7 +638,7 @@ public final class CourseScout {
             return false;
         }
         if (later.isEmpty()) {
-            return true;
+            return rehearse(way, pool);
         }
         // (the ones a quick look hasn't been taken at before the ones it has, and as many at once as there are threads)
         later.sort((a, b) -> Integer.compare(a.stage, b.stage));
@@ -713,6 +714,58 @@ public final class CourseScout {
         }
         return false;
     }
+
+    // the whole way is there, on the rule's word for most of it: those jumps flown by the pilot itself before we set off. one
+    // that doesn't go is looked into the way the rest are (Chess (hard)'s wall top after stop 4: it stood there five seconds
+    // looking for another way across, and then for another way round)
+    private boolean rehearse(List<Edge> way, ExecutorService pool) {
+        List<Edge> todo = new ArrayList<>();
+        List<Future<String>> asked = new ArrayList<>();
+        for (Edge e : way) {
+            if (e.jump == null || e.jump.plan() != null || e.rehearsed || REHEARSED.contains(e.jump)) {
+                continue;
+            }
+            Landing land = TungstenJumps.landing(context, e.to.pos());
+            BetterBlockPos src = e.from.pos();
+            double[] at = TungstenJumps.standAt(world, src.x, src.y, src.z);
+            if (Double.isNaN(at[2]) || land.water()) {
+                continue;
+            }
+            SnapshotCollision snap = NeoSearches.snapshot(world, src, land, NeoSearches.region(src, land), NeoSearches.NEO);
+            JumpPolicy.Variant variant = e.jump.variant();
+            todo.add(e);
+            asked.add(pool.submit(() -> NeoSearches.rehearse(snap, src, at[2], land, variant, Math.min(src.y, e.to.y))));
+        }
+        boolean all = true;
+        for (int i = 0; i < todo.size(); i++) {
+            Edge e = todo.get(i);
+            String went;
+            try {
+                went = asked.get(i).get();
+            } catch (Exception ex) {
+                went = cancelled.getAsBoolean() ? null : "" + ex.getCause();
+            }
+            if (LOG && went != null) {
+                System.out.println("[scout] rehearsed " + e.from.pos() + " -> " + e.to.pos() + ": " + went);
+            }
+            e.rehearsed = true;
+            if (went == null) {
+                if (REHEARSED.size() > 20_000) {
+                    REHEARSED.clear();
+                }
+                REHEARSED.add(e.jump);
+                continue;
+            }
+            all = false;
+            e.stage = NOT_BY_RULE;
+            e.jump = null;
+            keep(e);
+        }
+        return all && !cancelled.getAsBoolean();
+    }
+
+    // (by identity: worked out again after the blocks change, it's another jump)
+    private static final java.util.Set<TungstenJumps.Jump> REHEARSED = java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
 
     private void notFound(Edge e, int stage) {
         boolean first = e.kind == JUMP && e.stage < NOT_AT_A_GLANCE;
