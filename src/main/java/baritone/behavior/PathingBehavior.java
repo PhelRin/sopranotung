@@ -47,6 +47,7 @@ import baritone.utils.ExperimentalMovement;
 import baritone.utils.PathRenderer;
 import baritone.utils.PathingCommandContext;
 import baritone.utils.pathing.Favoring;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -234,6 +235,8 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
     private PathExecutor lastExecutor;
     private long droppedAt;
     private static final int DROPPED_LATELY = 60;
+    // (every tick, what it's at and how fast it's going: where a course's time goes)
+    private static final boolean TIME_LOG = System.getenv("SOPRANO_TIME_LOG") != null;
 
     private void noteForFallLog() {
         int falls = FallFloor.falls();
@@ -309,6 +312,11 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
         }
         fallLog[fallLogAt] = what + (p.onGround() ? " (on the ground at y " + Math.round(p.getY() * 10) / 10.0 + ")" : " (in the air)");
         fallLogAt = (fallLogAt + 1) % fallLog.length;
+        if (TIME_LOG) {
+            Vec3 v = p.getDeltaMovement();
+            System.out.println("[time] " + tickCount + " " + (p.onGround() ? "G" : "A") + " " + Math.round(1000 * v.horizontalDistance()) + " "
+                    + Math.round(1000 * v.y) + " " + (baritone.getPathingControlManager().mostRecentInControl().isPresent() ? "on" : "off") + " " + what);
+        }
     }
 
     @Override
