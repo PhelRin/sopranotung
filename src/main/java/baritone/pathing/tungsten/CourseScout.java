@@ -115,7 +115,7 @@ public final class CourseScout {
             this.cost = cost;
             this.stage = stage;
             this.like = like;
-            this.missed = MISSED * baritone.behavior.RouteMemory.penalty(from.x, from.y, from.z, to.x, to.y, to.z);
+            this.missed = Math.min(MISSED_MOST, MISSED * baritone.behavior.RouteMemory.penalty(from.x, from.y, from.z, to.x, to.y, to.z));
         }
 
         double price() {
@@ -320,7 +320,8 @@ public final class CourseScout {
     private static final double MISS_LIKE = 40;
     private static final int MISS_MOST = 30;
     // a miss on a course is all the way back again: more than what it's worth to A* (RouteMemory.penalty)
-    private static final double MISSED = 4;
+    // (but never as bad as stepping on what puts us back: a jump that only goes one time in three is still the way)
+    private static final double MISSED = 4, MISSED_MOST = 900;
 
     private Edge edge(Node from, Node to, int kind, double cost, int stage) {
         long k = BlockPos.asLong(from.x >> 2, from.y >> 2, from.z >> 2) * 31 + BlockPos.asLong(to.x >> 2, to.y >> 2, to.z >> 2);

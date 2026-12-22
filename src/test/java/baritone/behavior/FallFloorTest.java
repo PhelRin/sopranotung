@@ -121,4 +121,13 @@ public class FallFloorTest {
         // and back to a checkpoint we weren't on just now
         assertFalse(FallFloor.pulledBack(14.5, 95.0, 101.5, BlockPos.asLong(40, 93, 97)));
     }
+
+    @Test
+    public void notStillOnTheBlockWeWerePutBackFrom() {
+        // the tick after a teleport the game still says which block we stood on before it
+        assertTrue(FallFloor.under(new BlockPos(10, 63, 10), 10.5, 64, 10.5));
+        assertTrue(FallFloor.under(new BlockPos(10, 63, 10), 11.29, 64.5, 10.5));
+        assertFalse(FallFloor.under(new BlockPos(1578, 33, 1353), 1572.5, 37, 1354.5));
+        assertFalse(FallFloor.under(new BlockPos(10, 60, 10), 10.5, 64, 10.5));
+    }
 }

@@ -580,7 +580,10 @@ public final class FallFloor {
             }
         }
         been(x, y, z);
-        if (p.onGround()) {
+        // (for a tick after a teleport the game still has us on the block we were on before it: that very block, the one that put
+        // us back, was then "what we've been put on, so it's fine", and forgotten again as soon as it was learned)
+        boolean grounded = p.onGround() && under(p.getOnPos(), x, y, z);
+        if (grounded) {
             net.minecraft.world.level.block.Block on = p.level().getBlockState(p.getOnPos()).getBlock();
             long onCell = p.getOnPos().asLong();
             if (onCell != standCell) {
@@ -628,8 +631,8 @@ public final class FallFloor {
             Fine f = TRYING.poll().at();
             fine(f.block(), f.cell());
         }
-        groundTicks = p.onGround() || p.onClimbable() ? groundTicks + 1 : 0;
-        if (p.onGround() || p.onClimbable()) {
+        groundTicks = grounded || p.onClimbable() ? groundTicks + 1 : 0;
+        if (grounded || p.onClimbable()) {
             // on the ground: the start of the next fall, unless this is the bottom of one (and still there a second later,
             // it's just somewhere lower down, walked or dropped to)
             if (Double.isNaN(topY) || y >= topY - 1 || groundTicks > 20) {
@@ -652,6 +655,11 @@ public final class FallFloor {
     }
 
     private static double fallSpeed;
+
+    // whether the block at can be what a player with their feet at x y z stands on
+    static boolean under(net.minecraft.core.BlockPos at, double x, double y, double z) {
+        return Math.abs(at.getX() + 0.5 - x) < 1.5 && Math.abs(at.getZ() + 0.5 - z) < 1.5 && at.getY() < y + 0.1 && at.getY() > y - 2.6;
+    }
 
     // the block a player falling at speed from x y z comes down on in the next couple of ticks, Long.MIN_VALUE for none
     private static long about(Level level, double x, double y, double z, double speed) {
