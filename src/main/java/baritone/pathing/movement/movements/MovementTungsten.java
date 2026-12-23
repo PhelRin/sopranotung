@@ -92,6 +92,9 @@ public class MovementTungsten extends Movement implements CurvedMovement {
     private int waitTicks, stuckTicks;
     // ticks spent holding on to a ladder we've just caught (see DONE)
     private int gripTicks;
+    // ticks spent letting slime we've come down on settle (see DONE), and the most of them
+    private int settleTicks;
+    private static final int SETTLE_MOST = 60;
     // stopping on the top of the ladder we went for (see updateState)
     private int topTicks;
     // stood on the ground at some point since this movement started (see the climb up onto src in updateState)
@@ -192,7 +195,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         }
         searching = null;
         searched = false;
-        waitTicks = stuckTicks = gripTicks = topTicks = 0;
+        waitTicks = stuckTicks = gripTicks = settleTicks = topTicks = 0;
         stoodOn = false;
     }
 
@@ -310,6 +313,13 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             RouteMemory.jumped(src, dest, true);
             return state.setStatus(MovementStatus.SUCCESS);
         }
+        if (settleTicks > 0) {
+            // down on slime and thrown back up off it (see DONE): sneaking takes the bounce out of it the next time down
+            if ((!player.onGround() || Math.abs(player.getDeltaMovement().y) > 0.08 || player.getDeltaMovement().horizontalDistance() > 0.03) && settleTicks++ < SETTLE_MOST) {
+                return state.setInput(Input.SNEAK, true);
+            }
+            return state.setStatus(MovementStatus.SUCCESS);
+        }
         if (gripTicks > 0) {
             // holding on to the ladder we caught (see DONE): until it's stopped us, a few ticks at most
             if (player.onClimbable() && player.getDeltaMovement().y < -0.01 && gripTicks++ < 5) {
@@ -370,6 +380,12 @@ public class MovementTungsten extends Movement implements CurvedMovement {
                 }
                 if (pilot.flew()) {
                     RouteMemory.jumped(src, dest, true);
+                }
+                if (player.getDeltaMovement().y > 0.08 && TungstenJumps.bouncy(BlockStateInterface.get(ctx, dest.below()))) {
+                    // the slime was where this one ends, and it's thrown us up again: whatever comes next was worked out from
+                    // stood on it, not from half way up (River's second slime, Dam's between the pillars: off the side every time)
+                    settleTicks = 1;
+                    return state.setInput(Input.SNEAK, true);
                 }
                 return state.setStatus(MovementStatus.SUCCESS);
             case STUCK:

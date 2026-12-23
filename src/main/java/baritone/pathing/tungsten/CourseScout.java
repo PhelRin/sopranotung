@@ -119,7 +119,9 @@ public final class CourseScout {
             this.cost = cost;
             this.stage = stage;
             this.like = like;
-            this.missed = Math.min(MISSED_MOST, MISSED * baritone.behavior.RouteMemory.penalty(from.x, from.y, from.z, to.x, to.y, to.z));
+            int never = baritone.behavior.RouteMemory.neverLanded(from.x, from.y, from.z, to.x, to.y, to.z);
+            this.missed = never > 0 ? NEVER[Math.min(never, NEVER.length) - 1]
+                    : Math.min(MISSED_MOST, MISSED * baritone.behavior.RouteMemory.penalty(from.x, from.y, from.z, to.x, to.y, to.z));
         }
 
         double price() {
@@ -322,6 +324,9 @@ public final class CourseScout {
     // a miss on a course is all the way back again: more than what it's worth to A* (RouteMemory.penalty)
     // (but never as bad as stepping on what puts us back: a jump that only goes one time in three is still the way)
     private static final double MISSED = 4, MISSED_MOST = 900;
+    // missed once, twice, three times and never landed yet: worked out the same way it goes the same way, and by then what it
+    // costs is more than anything that only looks wrong (River: the same jump off the same slime for five minutes)
+    private static final double[] NEVER = {400, 1500, 4000};
 
     private Edge edge(Node from, Node to, int kind, double cost, int stage) {
         long k = BlockPos.asLong(from.x >> 2, from.y >> 2, from.z >> 2) * 31 + BlockPos.asLong(to.x >> 2, to.y >> 2, to.z >> 2);

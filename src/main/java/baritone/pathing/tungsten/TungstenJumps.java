@@ -1606,7 +1606,7 @@ public final class TungstenJumps {
         return false;
     }
 
-    static boolean bouncy(BlockState state) {
+    public static boolean bouncy(BlockState state) {
         return !state.is(net.minecraft.tags.BlockTags.SUPPRESSES_BOUNCE) && state.getBlock().getBounceRestitution() > 0;
     }
 

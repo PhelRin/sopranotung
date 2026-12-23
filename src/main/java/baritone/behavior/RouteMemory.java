@@ -541,6 +541,17 @@ public final class RouteMemory {
         return missRate * MISS_PENALTY * Math.min(v[1], 5);
     }
 
+    /** How often that jump's been missed in the game, when it's never once landed; 0 when it has. */
+    public static int neverLanded(int x, int y, int z, int tx, int ty, int tz) {
+        if (JUMPS.isEmpty() || !Baritone.settings().useRouteMemory.value) {
+            return 0;
+        }
+        synchronized (RouteMemory.class) {
+            int[] v = JUMPS.get(jumpKey(x, y, z, tx, ty, tz));
+            return v == null || v[0] > 0 ? 0 : v[1];
+        }
+    }
+
     static final double MISS_PENALTY = 20;
     // missed this many times in the game and never landed: as good as no jump at all
     static final int NEVER_LANDS = 4;
