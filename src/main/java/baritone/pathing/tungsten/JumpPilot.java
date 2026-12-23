@@ -226,6 +226,16 @@ public final class JumpPilot {
     }
 
     public Decision tick(PlayerSim live) {
+        boolean was = JumpPolicy.FLYING.get();
+        JumpPolicy.FLYING.set(!live.onGround && !live.copy().waterNow());
+        try {
+            return tick0(live);
+        } finally {
+            JumpPolicy.FLYING.set(was);
+        }
+    }
+
+    private Decision tick0(PlayerSim live) {
         lastWork = "";
         if (live.onGround) {
             if (!flew) {
@@ -546,6 +556,11 @@ public final class JumpPilot {
             onFallback = true;
             tracking = true;
             return Decision.press(track(live, plan, planAt++));
+        }
+        if (fallback != null && off > STAGE_OFF_EXACT && ++fineTicks <= FINE_GIVE_UP) {
+            // near enough for most, and not for this one: the rest of the way to the spot before calling it off (Hell's six
+            // blocks across, from two hundredths off the middle: five seconds' search, and another way round)
+            return Decision.press(fineStage(live));
         }
         return new Decision(Status.STUCK, null, fallback != null ? "the searched plan doesn't fly from its own start" : "the rule has nothing from here");
     }

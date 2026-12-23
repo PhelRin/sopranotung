@@ -240,7 +240,7 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
                 | ((long) ((z >> CELL_BITS_Z) & 0xFFFFFFF) << 8)
                 | ((y >> CELL_BITS_Y) & 0xFF);
         PathNode[] cell;
-        if (cellKey == prevCellKey) {
+        if (cellKey == prevCellKey && prevCell != null) {
             cell = prevCell;
         } else {
             cell = cells.get(cellKey);
@@ -665,6 +665,13 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
 
     public BetterBlockPos getStart() {
         return new BetterBlockPos(startX, startY, startZ);
+    }
+
+    // as if nothing had been looked at yet, for the same search to be done over
+    protected void forgetNodes() {
+        cells.clear();
+        prevCell = null;
+        numNodesCreated = 0;
     }
 
     protected int mapSize() {

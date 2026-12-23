@@ -136,6 +136,16 @@ public final class InflatedCollision implements CollisionProvider {
     }
 
     @Override
+    public double spill() {
+        return world.spill() + Math.max(0, Math.max(margin, -floorMargin));
+    }
+
+    @Override
+    public double spillUp() {
+        return world.spillUp();
+    }
+
+    @Override
     public boolean plain(int x, int y, int z) {
         return world.plain(x, y, z);
     }

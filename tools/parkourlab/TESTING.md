@@ -1,10 +1,63 @@
-# Parkour Lab v8 (bot v25)
+# Parkour Lab v9 (bot v26)
 
-A test course for Soprano's parkour: 26 sections, each aimed at one kind of jump, ending in a finale that strings a bit of every section together. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
+A test course for Soprano's parkour: 27 sections, each aimed at one kind of jump, with a finale that strings a bit of every section together, and three proper triple neos in a row after it. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
 
-The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs east (+x) for about 890 blocks. Gold pads are checkpoints. Fall below y 140, or into lava, and you're put back on your last one.
+The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs east (+x) for about 955 blocks. Gold pads are checkpoints. Fall below y 140, or into lava, and you're put back on your last one.
 
-## What's new in bot v25 (same course, same fifteen levels)
+## What's new in bot v26 (course v9: section 27 is new, nothing before it has moved)
+
+**Three proper triple neos in a row** (section 27, "Triple neos in a row"): straight in line, each wall three thick and right behind the block the last neo came down on, one block in between. Then the same three with the open side on the other hand.
+
+There's no stopping on the blocks between and no run up off them. So a row of them is one move, from the runway to the last block (`MovementNeo.chain`, `RunNeo` with `neos` > 1): hop along the runway, off its edge, jump held, each block between touched for the one tick, the box tucked in behind the wall's end for that tick and out past the next wall's side on the jump. Every tick the rest of it is played out in the sim, two walls ahead, and the speed's kept to what the row wants (four blocks a bounce) by letting go of the keys for a tick here and there. Up to five in a row.
+
+- The running neo needs **seven blocks of runway, not twelve**. Which spots a run lands from comes in stretches about a quarter of a block long, one a tick of hopping apart, the same for one neo or five in a row. From the middle of one, with two hops on the way: 100 of 100 goes with the aim wobbling (one neo), 40 of 40 from each of six spots (three and five in a row). Off a single hop it's 67 to 95 of 100, so it doesn't.
+- No more working the run up out for seconds: it starts from the nearest of those spots.
+- A neo's run up starts from its spot in passing, not from up at the wall and back.
+- The path executor's stopwatch doesn't cancel a jump in mid air any more ("this movement has taken too long").
+
+**Faster.** Where a pass over the fifteen levels went, with a stopwatch in the log (`SOPRANO_TIME_LOG`, harness/tt.py): of 1010 s, 358 were spent standing at the start working the way out, 36 standing before a jump, and most of the rest in the air. So the jumps are left alone and it's the thinking that's cut:
+
+- No long search before the course scout. The path search looked at the clock every 64 blocks, and on a course that's five seconds, for an answer that was thrown away. It hands over after 0.4 s now, if it's slow going.
+- Looking into a jump is limited by the work done (ticks of sim) and not by the time taken. Most of the time went on jumps that don't exist. It also means **the way found is the same every time and on every computer**: a busy moment used to be enough for a jump not to be found and another way taken (one of them by way of a block on Wheat that puts you back).
+- The sim only looks as far round the player as blocks can stick out of their cells: the same answers, tick for tick (`SpillTest`), for a sixth of the looking.
+- The whole way is **rehearsed** before setting off: every jump on it flown by the pilot that will do it. What the planner believes and the pilot won't do is replaced up front, where it used to be five seconds' standing about in the middle of the course.
+- A jump that won't go from exactly where the bot has come to a stop is planned again from right there, a tenth of a second, and has to land from a centimetre round it.
+- **The bot's own way first, a recorded one if that has a fall or finds nothing.** A recording is a person's run with every detour in it. Following them this build took 942 s for the fifteen, its own way 740.
+
+And what had it fall on the way here:
+
+- Standing on the *edge* of a block next door counted as standing on nothing in particular. On a course all of one thing that's now a price (Wheat: the lip of an upside down stair on a balcony).
+- A jump out of water went without its sprint for a tick, the game's own "in water" being a tick old (section 25, short by 4 cm). The real jumps out of water are now where the sim says to 0.0000.
+- Falling fast into a single block of water isn't a landing: it goes out of the bottom. Now it has to stop the fall, with some to spare, and without the feet hanging far out of the bottom (Desert, Aqua 3).
+
+**In game, one build, one try each** (harness/final26.sh). 0 falls in all of it:
+
+| Level | nothing remembered: v25 | v26 | with the recorded ways there: v25 | v26 |
+|---|---|---|---|---|
+| Snow | 24 s | 18 s | 48 s | 18 s |
+| Candy | 28 s | 24 s | 22 s | 24 s |
+| Chess | 56 s | 48 s | 42 s | 48 s |
+| Dam | 44 s | 32 s | 84 s | 34 s |
+| Aqua | 90 s | 48 s | 40 s | 50 s |
+| Aqua 3, the water part | 22 s | 16 s | 16 s | 14 s |
+| Hell | 78 s | 48 s | 44 s | 50 s |
+| Desert | 50 s | 48 s | 50 s | 48 s |
+| River | 36 s | 28 s | 24 s | 30 s |
+| Wheat | 70 s | 38 s | 34 s | 38 s |
+| Chess (hard) | 80 s | 48 s | 58 s | 50 s |
+| Desert 2 | 80 s | 54 s | 134 s | 60 s |
+| Endurance | 156 s | 144 s | 210 s | 124 s |
+| Endurance 2 | 114 s | 92 s | 158 s | 92 s |
+| Chess (harder) | 102 s | 68 s | 78 s | 68 s |
+| **All fifteen** | 1030 s | **754 s** | 1042 s | **748 s** |
+| The Lab as one `#goto` | | | 359 s (26 sections) | **287 s** (27) |
+| The Lab from its checkpoints | 436 s (26) | **371 s** (27) | 390 s (26) | **377 s** (27) |
+
+Section 27 on its own: 6 of 6 the first time it was flown, 17 to 18 s since. The levels with water in them again after the last fix: Aqua 3 ten times, Desert three, section 25 three, 0 falls. Earlier builds on the way here had seven falls between them (Hell, Wheat twice, Chess (harder) following its recording, Aqua 3 twice, section 25), and Desert going round in circles once; each is one of the fixes above, but for Chess (harder)'s, which was following the recording and hasn't been looked into.
+
+This was all on a two core machine that draws the game on the processor as well. The thinking uses up to four at once, so it should be shorter on a real one; not measured.
+
+## What was new in bot v25 (same course, same fifteen levels)
 
 **It finishes levels nobody has shown it without falling.** v24 found its own way through, and paid for it: most of the falls in a pass were the bot finding out which blocks put it back, by standing on them. A player doesn't have to: they look. So does the bot now (`SceneryLook`).
 
@@ -745,8 +798,9 @@ To test one section, teleport to its start checkpoint, then `#goto` the next one
 | 24 | Soul sand (new) | `/function parkourlab:cp/23` | `#goto 1758 162 994` |
 | 25 | Water blocks (new) | `/function parkourlab:cp/24` | `#goto 1774 159 994` |
 | 26 | Finale | `/function parkourlab:cp/25` | `#goto 1890 163 992` |
+| 27 | Triple neos in a row (new) | `/function parkourlab:cp/26` | `#goto 1954 163 992` |
 
-Full run: `/function parkourlab:start`, then `#goto 1890 163 992`.
+Full run: `/function parkourlab:start`, then `#goto 1954 163 992`.
 
 ## What changed in the bot in v5
 

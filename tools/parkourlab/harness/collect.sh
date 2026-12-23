@@ -4,7 +4,7 @@ tag=$1; n=${2:-3}
 mkdir -p /root/harness/runs
 for i in $(seq 1 $n); do
   [ "$i" = 1 ] && [ -n "$SKIP_FIRST_RESTART" ] || /root/harness/restart.sh > /root/harness/runs/$tag.$i.restart 2>&1
-  python3 /root/harness/drive.py course 0 25 300 > /root/harness/runs/$tag.$i.txt 2>&1
+  python3 /root/harness/drive.py course 0 26 300 > /root/harness/runs/$tag.$i.txt 2>&1
   cp /root/harness/client.log /root/harness/runs/$tag.$i.client.log
   cp /home/claude/sopranotung/fabric/run/client/logs/latest.log /root/harness/runs/$tag.$i.latest.log
   echo "run $i: $(python3 -c "

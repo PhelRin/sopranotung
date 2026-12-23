@@ -420,10 +420,41 @@ public final class JumpPolicy {
         }
     }
 
+    // whether the water we've just come down in stops us: space held from here on, are we still in it? a block of it hanging in
+    // the air doesn't, falling fast enough: four blocks down onto one of Desert's and it's out of the bottom, ten times over
+    private static boolean catches(PlayerSim sim, Landing land) {
+        PlayerSim p = sim.copy();
+        p.vy -= FLYING.get() ? 0 : CATCH_SPARE; // (how high the bob was that we jumped off is worth that much: caught by the skin of its teeth isn't)
+        double lowest = Math.min(land.y(), columnBottom(sim.world(), land)) - HANG;
+        for (int t = 0; t < CATCH_TICKS; t++) {
+            if (!Keys.step(p, tread(p, land.centerX(), land.centerZ(), land)) || p.onGround) {
+                return true;
+            }
+            if (!p.inWater && p.vy < 0 && p.y < land.y() || p.y < lowest) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static final int CATCH_TICKS = 40;
+    private static final double CATCH_SPARE = 0.1;
+    // how far out of the bottom of the water the feet may hang before it's pulled us up: whatever puts you back is somewhere
+    // down there (Aqua 3: two blocks under the last column, and the feet went one and a half)
+    private static final double HANG = 1.5;
+    // the pilot's asking half way through a jump: with something to spare is for choosing one to go by. up there it's going
+    // to come down in the water one way or another, and the way that's caught by a little is still the way (Aqua 3's column
+    // of single blocks, called off in mid air)
+    static final ThreadLocal<Boolean> FLYING = ThreadLocal.withInitial(() -> false);
+
     // the phase the state we were just handed puts us in
     private static void advance(SimState now, Landing land, Memo memo, Variant variant, PlayerSim sim) {
         if (land.water() && (memo.phase == Phase.AIR || memo.phase == Phase.RUN) && land.reached(now, 0)) {
-            memo.phase = Phase.DONE; // in the water: no settling, it holds us up
+            if (catches(sim, land)) {
+                memo.phase = Phase.DONE; // in the water: no settling, it holds us up
+            } else {
+                memo.fail("goes straight through the water");
+            }
             return;
         }
         if (memo.phase == Phase.BACK && !now.onGround) {

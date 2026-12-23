@@ -523,9 +523,10 @@ public final class PlayerSim {
         boolean found = false;
         double best = Double.MAX_VALUE;
         int bx0 = 0, by0 = 0, bz0 = 0;
-        for (int bx = Mth.floor(minX - 1.0E-7) - 1; bx <= Mth.floor(maxX + 1.0E-7) + 1; bx++) {
-            for (int by = Mth.floor(minY - 1.0E-7) - 1; by <= Mth.floor(maxY + 1.0E-7); by++) {
-                for (int bz = Mth.floor(minZ - 1.0E-7) - 1; bz <= Mth.floor(maxZ + 1.0E-7) + 1; bz++) {
+        double side = world.spill() + 1.0E-7, up = world.spillUp() + 1.0E-7;
+        for (int bx = Mth.floor(minX - side); bx <= Mth.floor(maxX + side); bx++) {
+            for (int by = Mth.floor(minY - up); by <= Mth.floor(maxY + 1.0E-7); by++) {
+                for (int bz = Mth.floor(minZ - side); bz <= Mth.floor(maxZ + side); bz++) {
                     cell.clear();
                     world.boxes(bx, by, bz, cell);
                     boolean hits = false;
@@ -814,9 +815,11 @@ public final class PlayerSim {
     // really overlap it
     private void gather(double[] q, BoxList into) {
         into.clear();
-        int x0 = Mth.floor(q[0] - 1.0E-7) - 1, x1 = Mth.floor(q[3] + 1.0E-7) + 1;
-        int y0 = Mth.floor(q[1] - 1.0E-7) - 1, y1 = Mth.floor(q[4] + 1.0E-7) + 1;
-        int z0 = Mth.floor(q[2] - 1.0E-7) - 1, z1 = Mth.floor(q[5] + 1.0E-7) + 1;
+        // (only the cells whose boxes can get this far. most of a search was looking a block further every way than that)
+        double side = world.spill() + 1.0E-7, up = world.spillUp() + 1.0E-7;
+        int x0 = Mth.floor(q[0] - side), x1 = Mth.floor(q[3] + side);
+        int y0 = Mth.floor(q[1] - up), y1 = Mth.floor(q[4] + side);
+        int z0 = Mth.floor(q[2] - side), z1 = Mth.floor(q[5] + side);
         for (int bx = x0; bx <= x1; bx++) {
             for (int by = y0; by <= y1; by++) {
                 for (int bz = z0; bz <= z1; bz++) {

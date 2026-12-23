@@ -71,21 +71,40 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
         // actually fall far (a bucket, a clutch item). goals don't get to see the context so the thread carries it
         GoalYLevel.setDescentTicksPerBlock(calcContext.descentTicksPerBlock());
         try {
+            // (a course: a hundred nodes in, five seconds later, and never near the end of it. the scout does those, so it
+            // gets to start on it as soon as it looks like one, and only if it comes to nothing is the search done properly)
+            handOver = scoutable();
             Optional<IPath> found = search(primaryTimeout, failureTimeout);
+            boolean cutShort = handOver && slow;
             if (cancelRequested || found.isPresent() && goal.isInGoal(found.get().getDest())) {
                 return found;
             }
             Optional<IPath> way = scout();
-            return way.isPresent() ? way : found;
+            if (way.isPresent() || !cutShort || cancelRequested) {
+                return way.isPresent() ? way : found;
+            }
+            handOver = slow = false;
+            forgetNodes();
+            return search(primaryTimeout, failureTimeout);
         } finally {
             GoalYLevel.resetDescentTicksPerBlock();
         }
     }
 
+    // whether the search stops for the scout once it turns out to be slow going, and whether it did
+    private boolean handOver, slow;
+    // slow going: this few nodes in this long. anywhere but on a course it's thousands
+    private static final long SLOW_AFTER_MS = 400;
+    private static final int SLOW_NODES = 40;
+
+    private boolean scoutable() {
+        return !quiet && !planningAhead && movesOverride == null && CourseScout.wanted(calcContext, new BetterBlockPos(startX, startY, startZ), goal);
+    }
+
     // a parkour course with no recorded way through it: the whole way to the goal first, and then go (CourseScout)
     private Optional<IPath> scout() {
         BetterBlockPos from = new BetterBlockPos(startX, startY, startZ);
-        if (quiet || planningAhead || movesOverride != null || !CourseScout.wanted(calcContext, from, goal)) {
+        if (!scoutable()) {
             return Optional.empty();
         }
         CourseScout.Result r = CourseScout.scout(calcContext, from, goal, () -> cancelRequested);
@@ -161,6 +180,12 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                 if (now - failureTimeoutTime >= 0 || (!failing && now - primaryTimeoutTime >= 0)) {
                     break;
                 }
+            }
+            if (handOver && numNodes < SLOW_NODES && System.currentTimeMillis() - startTime > SLOW_AFTER_MS) {
+                slow = true;
+                this.numNodesConsidered = numNodes;
+                this.numMovementsConsidered = numMovementsConsidered;
+                return Optional.empty();
             }
             if (slowPath) {
                 try {

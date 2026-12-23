@@ -531,6 +531,29 @@ public final class TungstenJumps {
         // (keyed by the packed position, not a hash of it: one key, one column. no boxing either, A* asks this a lot)
         private final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap bounceColumns = new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
 
+        // whether there's slime (or a bed) anywhere a jump from here could come off: asked once for the block, not for every
+        // place there is to go from it. mostly there's none for miles
+        private final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap bounceNear = new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
+
+        synchronized boolean bounceNear(CalculationContext context, int x, int y, int z) {
+            long key = net.minecraft.core.BlockPos.asLong(x, y, z);
+            if (bounceNear.containsKey(key)) {
+                return bounceNear.get(key);
+            }
+            int r = (int) BOUNCE_REACH;
+            boolean near = false;
+            for (int dx = -r; dx <= r && !near; dx++) {
+                for (int dz = -r; dz <= r && !near; dz++) {
+                    near = context.isLoaded(x + dx, z + dz) && bounceBelow(context, x + dx, y, z + dz);
+                }
+            }
+            if (bounceNear.size() > 50_000) {
+                bounceNear.clear();
+            }
+            bounceNear.put(key, near);
+            return near;
+        }
+
         synchronized boolean bounceBelow(CalculationContext context, int x, int y, int z) {
             long key = net.minecraft.core.BlockPos.asLong(x, y, z);
             byte known = bounceColumns.getOrDefault(key, (byte) -1);
@@ -1565,6 +1588,9 @@ public final class TungstenJumps {
             return false;
         }
         Cache cache = context.tungsten();
+        if (!cache.bounceNear(context, x, y, z)) {
+            return false;
+        }
         double ux = dx / dist, uz = dz / dist;
         // (on the line, or a block to one side of it: a dam's slime is beside the way from pillar to pillar, and the jump
         // goes out at it and comes off it straight on)

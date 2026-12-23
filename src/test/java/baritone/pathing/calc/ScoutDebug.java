@@ -29,6 +29,11 @@ public class ScoutDebug {
         String json = System.getenv("SCOUT_JSON");
         Assume.assumeTrue("set SCOUT_JSON", json != null);
         ItemFixture.boot();
+        String tables = System.getenv("SCOUT_TABLES"); // (a baritone folder: its jump tables, instead of working them out meanwhile)
+        if (tables != null) {
+            baritone.pathing.movement.movements.MovementNeo.setTableFile(java.nio.file.Path.of(tables, "neo-table.txt"));
+            baritone.pathing.movement.movements.MovementMomentum.setTableFile(java.nio.file.Path.of(tables, "momentum-table.txt"));
+        }
         Settings s = BaritoneAPI.getSettings();
         s.allowParkour.value = true;
         s.allowParkourAscend.value = true;
@@ -61,6 +66,25 @@ public class ScoutDebug {
         JsonArray cps = course.getAsJsonArray("checkpoints");
         BetterBlockPos from = at(cps, Integer.parseInt(System.getenv().getOrDefault("SCOUT_FROM", "0")));
         BetterBlockPos to = at(cps, Integer.parseInt(System.getenv().getOrDefault("SCOUT_TO", "" + (cps.size() - 1))));
+        if (System.getenv("SCOUT_HERE") != null) {
+            // stood still at a spot on a block, the jump from right there: "x y z  px py pz  tx ty tz"
+            for (String go : System.getenv("SCOUT_HERE").split(";")) {
+                double[] q = java.util.Arrays.stream(go.trim().split("\\s+")).mapToDouble(Double::parseDouble).toArray();
+                VineLogPathTest.Ctx c = new VineLogPathTest.Ctx(w);
+                baritone.pathing.tungsten.SafeCollision world = new baritone.pathing.tungsten.SafeCollision(c.bsi);
+                baritone.pathing.sim.PlayerSim at = new baritone.pathing.sim.PlayerSim(baritone.pathing.sim.PlayerSim.Params.vanilla(), world);
+                at.x = q[3];
+                at.y = q[4];
+                at.z = q[5];
+                at.vy = -0.0784;
+                at.onGround = true;
+                long t0 = System.nanoTime();
+                baritone.pathing.tungsten.TungstenSearch.Plan p = baritone.pathing.tungsten.NeoSearches.fromHere(world, at, new BetterBlockPos((int) q[0], (int) q[1], (int) q[2]),
+                        baritone.pathing.tungsten.TungstenJumps.landing(c, new BetterBlockPos((int) q[6], (int) q[7], (int) q[8])));
+                System.out.println("SCOUT here " + go.trim() + ": " + (p == null ? "nothing" : p.ticks() + " ticks") + ", " + (System.nanoTime() - t0) / 1_000_000 + " ms");
+            }
+            return;
+        }
         if (System.getenv("SCOUT_GO") != null) {
             // from anywhere to anywhere: "x y z x y z", ';' between several
             for (String go : System.getenv("SCOUT_GO").split(";")) {

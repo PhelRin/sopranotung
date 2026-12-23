@@ -23,6 +23,7 @@ import baritone.api.utils.BetterBlockPos;
 import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.Moves;
+import baritone.pathing.sim.PlayerSim;
 import baritone.utils.pathing.MutableMoveResult;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
@@ -103,6 +104,9 @@ public final class CourseScout {
         double[] slime;
         TungstenJumps.Jump jump;
         double doubt;
+        boolean rehearsed;
+        // ticks played out the last time it was looked into (for the log)
+        volatile long worked;
         // what it costs for having been missed in the game before (RouteMemory)
         double missed;
         // how many like it have been looked into and found nothing: from about there to about here
@@ -176,15 +180,30 @@ public final class CourseScout {
     static final long SCOUT_MS = 120_000;
     static final int SCOUT_RANGE = 256;
 
+    // where we're going, and how often we'd been put back when we first set off for it
+    private record Bound(Goal goal, int putBacks) {}
+
+    private static volatile Bound bound;
+
+    private static synchronized boolean fellOnTheWayTo(Goal goal) {
+        int now = baritone.behavior.FallFloor.putBacks();
+        if (bound == null || !bound.goal().equals(goal) || now < bound.putBacks()) {
+            bound = new Bound(goal, now);
+        }
+        return now > bound.putBacks();
+    }
+
     /** Whether the way to goal is one to scout: an exact spot, not far, no digging to it, and nothing says it's no use. */
     public static boolean wanted(CalculationContext context, BetterBlockPos from, Goal goal) {
         if (!baritone.Baritone.settings().scoutCourses.value || !context.allowTungstenJumps || context.allowBreak
                 || !(goal instanceof baritone.api.pathing.goals.GoalBlock b)) {
             return false;
         }
-        if (context.routeGuide != null && (context.routeGuide.reachesGoal() || baritone.behavior.RouteMemory.recordedNear(from.x, from.z))) {
-            // (somebody's been all the way, or played this course and had it recorded, if only a stretch of it here: the search
-            // follows them. once it's given up on that from here there's no guide)
+        if (context.routeGuide != null && (context.routeGuide.reachesGoal() || baritone.behavior.RouteMemory.recordedNear(from.x, from.z)) && fellOnTheWayTo(goal)) {
+            // (somebody's been all the way, or played this course and had it recorded, if only a stretch of it here, and our own
+            // way has put us back: the search follows them from now on. before that ours is the better one: a recording's a
+            // person's run with every detour in it, and a jump at a time, where this has the whole of it worked out and flown
+            // before it goes. all fifteen levels: 740 s against 942)
             return false;
         }
         if (Math.abs(b.x - from.x) > SCOUT_RANGE || Math.abs(b.z - from.z) > SCOUT_RANGE || !context.isLoaded(b.x, b.z)) {
@@ -217,6 +236,7 @@ public final class CourseScout {
         synchronized (CourseScout.class) {
             working++;
         }
+        NeoSearches.dropQueued();
         try {
             Result r = new CourseScout(context, from, goal, threads, cancelled).search(SCOUT_MS);
             String took = String.format(java.util.Locale.ROOT, "%.1f s", r.ms() / 1000.0);
@@ -516,7 +536,11 @@ public final class CourseScout {
     private static final int SQUEEZE = 5;
     // (the grid's hop doesn't know its floor is throwing it about)
     private static final double OFF_SLIME_HOP = 200, BY_FEEL = 90, TURN_ON_ICE = 60;
-    private static final long QUICK_BOUNCE_MS = 400, DEEP_MS = 2500;
+    // how much looking into a jump gets, in ticks played out in the sim. not in time: what's found in a second depends on the
+    // computer and on what else it's doing, and with it the way that's taken, so what goes here has to go there too
+    private static final long QUICK_BOUNCE = 270_000, QUICK = 400_000, DEEP = 600_000, HARDEST = 6_000_000;
+    // looked into at once, however many threads there are for it (the same reason)
+    private static final int AT_ONCE = 4;
 
     private boolean lowRoom(int x, int y, int z) {
         net.minecraft.world.phys.shapes.VoxelShape floor = shape(x, y - 1, z), head = shape(x, y + 1, z);
@@ -629,7 +653,7 @@ public final class CourseScout {
             return false;
         }
         if (later.isEmpty()) {
-            return true;
+            return rehearse(way, pool);
         }
         // (the ones a quick look hasn't been taken at before the ones it has, and as many at once as there are threads)
         later.sort((a, b) -> Integer.compare(a.stage, b.stage));
@@ -637,7 +661,7 @@ public final class CourseScout {
         List<Edge> batch = new ArrayList<>();
         List<Future<TungstenSearch.Plan>> asked = new ArrayList<>();
         for (Edge e : later) {
-            if (e.stage != stage || batch.size() >= threads) {
+            if (e.stage != stage || batch.size() >= AT_ONCE) {
                 break;
             }
             Landing land = TungstenJumps.landing(context, e.to.pos());
@@ -655,14 +679,16 @@ public final class CourseScout {
             asked.add(pool.submit(() -> {
                 // (a bounce that goes is found in a fraction of a second, one that doesn't takes seconds to say so)
                 // the full search the same: most of what it finds it finds soon
-                long stop = Math.min(until, System.currentTimeMillis() + (isQuick && e.kind == BOUNCE ? QUICK_BOUNCE_MS : stage == NOT_AT_A_GLANCE ? DEEP_MS : 600_000));
-                TungstenSearch.CANCELLED.set(() -> cancelled.getAsBoolean() || Thread.currentThread().isInterrupted() || System.currentTimeMillis() > stop);
+                long before = PlayerSim.ticks(), most = isQuick ? e.kind == BOUNCE ? QUICK_BOUNCE : QUICK : stage == NOT_AT_A_GLANCE ? DEEP : HARDEST;
+                TungstenSearch.CANCELLED.set(() -> PlayerSim.ticks() - before > most || cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()
+                        || System.currentTimeMillis() > until);
                 try {
                     return look(e.kind, snap, src, at[2], land, region, via, isQuick);
                 } catch (RuntimeException ex) {
                     return null;
                 } finally {
                     TungstenSearch.CANCELLED.remove();
+                    e.worked = PlayerSim.ticks() - before;
                 }
             }));
         }
@@ -683,7 +709,7 @@ public final class CourseScout {
             }
             if (LOG) {
                 System.out.println("[scout] " + (stage == NOT_BY_RULE ? "quick " : "deep ") + (e.kind == BOUNCE ? "bounce " : e.kind == LEAP ? "leap " : "") + e.from.pos() + " -> " + e.to.pos() + ": "
-                        + (plan == null ? "no" : plan.ticks() + " ticks" + (look.brushed(new TungstenJumps.Jump(e.from.pos(), e.to.pos(), 0, JumpPolicy.Variant.EDGE, List.copyOf(plan.states()), plan)) > 0 ? " over scenery" : "")) + ", " + (System.currentTimeMillis() - t) + " ms");
+                        + (plan == null ? "no" : plan.ticks() + " ticks" + (look.brushed(new TungstenJumps.Jump(e.from.pos(), e.to.pos(), 0, JumpPolicy.Variant.EDGE, List.copyOf(plan.states()), plan)) > 0 ? " over scenery" : "")) + ", " + (System.currentTimeMillis() - t) + " ms " + e.worked / 1000 + " kt");
             }
             if (plan != null && plan.ticks() > 0) {
                 TungstenJumps.Jump j = new TungstenJumps.Jump(e.from.pos(), e.to.pos(), context.biasJump(plan.ticks() * TungstenJumps.LEAP_COST + context.jumpPenalty),
@@ -703,6 +729,58 @@ public final class CourseScout {
         }
         return false;
     }
+
+    // the whole way is there, on the rule's word for most of it: those jumps flown by the pilot itself before we set off. one
+    // that doesn't go is looked into the way the rest are (Chess (hard)'s wall top after stop 4: it stood there five seconds
+    // looking for another way across, and then for another way round)
+    private boolean rehearse(List<Edge> way, ExecutorService pool) {
+        List<Edge> todo = new ArrayList<>();
+        List<Future<String>> asked = new ArrayList<>();
+        for (Edge e : way) {
+            if (e.jump == null || e.jump.plan() != null || e.rehearsed || REHEARSED.contains(e.jump)) {
+                continue;
+            }
+            Landing land = TungstenJumps.landing(context, e.to.pos());
+            BetterBlockPos src = e.from.pos();
+            double[] at = TungstenJumps.standAt(world, src.x, src.y, src.z);
+            if (Double.isNaN(at[2]) || land.water()) {
+                continue;
+            }
+            SnapshotCollision snap = NeoSearches.snapshot(world, src, land, NeoSearches.region(src, land), NeoSearches.NEO);
+            JumpPolicy.Variant variant = e.jump.variant();
+            todo.add(e);
+            asked.add(pool.submit(() -> NeoSearches.rehearse(snap, src, at[2], land, variant, Math.min(src.y, e.to.y))));
+        }
+        boolean all = true;
+        for (int i = 0; i < todo.size(); i++) {
+            Edge e = todo.get(i);
+            String went;
+            try {
+                went = asked.get(i).get();
+            } catch (Exception ex) {
+                went = cancelled.getAsBoolean() ? null : "" + ex.getCause();
+            }
+            if (LOG && went != null) {
+                System.out.println("[scout] rehearsed " + e.from.pos() + " -> " + e.to.pos() + ": " + went);
+            }
+            e.rehearsed = true;
+            if (went == null) {
+                if (REHEARSED.size() > 20_000) {
+                    REHEARSED.clear();
+                }
+                REHEARSED.add(e.jump);
+                continue;
+            }
+            all = false;
+            e.stage = NOT_BY_RULE;
+            e.jump = null;
+            keep(e);
+        }
+        return all && !cancelled.getAsBoolean();
+    }
+
+    // (by identity: worked out again after the blocks change, it's another jump)
+    private static final java.util.Set<TungstenJumps.Jump> REHEARSED = java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
 
     private void notFound(Edge e, int stage) {
         boolean first = e.kind == JUMP && e.stage < NOT_AT_A_GLANCE;

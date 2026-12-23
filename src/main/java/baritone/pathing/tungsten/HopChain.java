@@ -58,6 +58,11 @@ public final class HopChain {
     static final String TRACE = System.getenv("SOPRANO_HOP_TRACE");
 
     public static TungstenSearch.Plan plan(CollisionProvider world, BetterBlockPos src, double floorY, Landing land) {
+        return plan(world, src, floorY, land, p -> true);
+    }
+
+    /** the first of them that will do: one that won't isn't the end of it, the next run up at it may be a better one. */
+    static TungstenSearch.Plan plan(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, java.util.function.Predicate<TungstenSearch.Plan> willDo) {
         if (land.water()) {
             return null;
         }
@@ -86,11 +91,14 @@ public final class HopChain {
         }
         for (int back : BACKS) {
             for (int run = -1; run <= MAX_RUN; run++) {
+                if (TungstenSearch.stopped()) {
+                    return null;
+                }
                 for (double[] aim : aims) {
                     double ax = aim[0], az = aim[1];
                     TungstenSearch.Plan p = fly(world, src, floorY, land, back, run, ax, az, Double.NaN, Double.NaN, 0F);
                     if (p != null && fly(world, src, floorY, land, back, run, ax, az, Double.NaN, Double.NaN, JITTER) != null
-                            && fly(world, src, floorY, land, back, run, ax, az, Double.NaN, Double.NaN, -JITTER) != null) {
+                            && fly(world, src, floorY, land, back, run, ax, az, Double.NaN, Double.NaN, -JITTER) != null && willDo.test(p)) {
                         return p;
                     }
                 }
@@ -108,6 +116,9 @@ public final class HopChain {
         double ux = dx / dist, uz = dz / dist;
         for (double behind : SPOT_BACK) {
             for (double side : SPOT_SIDE) {
+                if (TungstenSearch.stopped()) {
+                    return null;
+                }
                 double[] spot = {src.x + 0.5 + clamp(px * side - ux * behind), src.z + 0.5 + clamp(pz * side - uz * behind)};
                 for (double[] aim : wide) {
                     double ax = aim[0], az = aim[1];
@@ -117,7 +128,7 @@ public final class HopChain {
                         TungstenSearch.Plan p = fly(world, src, floorY, land, 0, run, ax, az, Double.NaN, Double.NaN, 0F, 1.0, spot, soft);
                         if (p != null && fly(world, src, floorY, land, 0, run, ax, az, Double.NaN, Double.NaN, VIA_JITTER, 1.0, spot, soft) != null
                                 && fly(world, src, floorY, land, 0, run, ax, az, Double.NaN, Double.NaN, -VIA_JITTER, 1.0, spot, soft) != null
-                                && fly(world, src, floorY, land, 0, run, ax, az, Double.NaN, Double.NaN, 0F, VIA_DRAG, spot, soft) != null) {
+                                && fly(world, src, floorY, land, 0, run, ax, az, Double.NaN, Double.NaN, 0F, VIA_DRAG, spot, soft) != null && willDo.test(p)) {
                             if (LOG) {
                                 System.out.printf("[hop chain] %s: from %.2f %.2f aim %.2f %.2f%n", soft ? "a hop on the spot first" : "a run from a spot", spot[0], spot[1], ax, az);
                             }
@@ -133,6 +144,9 @@ public final class HopChain {
         for (double[] via : vias(world, src, floorY, land)) {
             for (int back : BACKS) {
                 for (int run = -1; run <= MAX_RUN; run++) {
+                    if (TungstenSearch.stopped()) {
+                        return null;
+                    }
                     for (double inset : VIA_INSETS) {
                         double vx = Math.max(via[0] + inset, Math.min(via[0] + 1 - inset, land.centerX()));
                         double vz = Math.max(via[1] + inset, Math.min(via[1] + 1 - inset, land.centerZ()));
@@ -140,7 +154,7 @@ public final class HopChain {
                             TungstenSearch.Plan p = fly(world, src, floorY, land, back, run, aim[0], aim[1], vx, vz, 0F);
                             if (p != null && fly(world, src, floorY, land, back, run, aim[0], aim[1], vx, vz, VIA_JITTER) != null
                                     && fly(world, src, floorY, land, back, run, aim[0], aim[1], vx, vz, -VIA_JITTER) != null
-                                    && fly(world, src, floorY, land, back, run, aim[0], aim[1], vx, vz, 0F, VIA_DRAG) != null) {
+                                    && fly(world, src, floorY, land, back, run, aim[0], aim[1], vx, vz, 0F, VIA_DRAG) != null && willDo.test(p)) {
                                 if (LOG) {
                                     System.out.printf("[hop chain] by way of %d %d: back %d run %d inset %.2f%n", (int) via[0], (int) via[1], back, run, inset);
                                 }

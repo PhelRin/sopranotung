@@ -63,7 +63,9 @@ public class MovementNeo extends Movement implements CurvedMovement {
 
     // the triple neo from right behind the wall: off a run of bunny hops, see RunNeo. the runway it wants (counted further
     // than the table's MAX_RUNWAY) and the most it looks for
-    static final int RUN_MIN_RUNWAY = 12, RUN_MAX_RUNWAY = 14;
+    public static final int RUN_MIN_RUNWAY = 7, RUN_MAX_RUNWAY = 14;
+    // the most of them one straight after the other it goes for (see RunNeo), four blocks each
+    static final int MAX_CHAIN = 5;
     private static final boolean RUN_LOG = System.getenv("SOPRANO_NEO_LOG") != null;
     // times the run has been asked for again from a new spot because none landed from where we stood
     private int runRefits;
@@ -149,6 +151,69 @@ public class MovementNeo extends Movement implements CurvedMovement {
         res.cost = shape.cost();
     }
 
+    /** The same for a row of running neos, the next wall right behind the block each one comes to: to the last of them. */
+    public static MovementNeo chain(CalculationContext context, BetterBlockPos src, Direction dir) {
+        Shape shape = bestChain(context, src.x, src.y, src.z, dir);
+        if (shape == null) {
+            return new MovementNeo(context.getBaritone(), src, dir, dir.getClockWise(), 0, 0, 1, false);
+        }
+        MovementNeo m = new MovementNeo(context.getBaritone(), src, dir, shape.side(), shape.dist(), shape.walls(), shape.runway(), shape.openBeyond());
+        m.run = true;
+        return m;
+    }
+
+    public static void chain(CalculationContext context, int x, int y, int z, Direction dir, MutableMoveResult res) {
+        Shape shape = bestChain(context, x, y, z, dir);
+        if (shape == null) {
+            return;
+        }
+        res.x = x + dir.getStepX() * shape.dist();
+        res.y = y;
+        res.z = z + dir.getStepZ() * shape.dist();
+        res.cost = shape.cost();
+    }
+
+    private static Shape bestChain(CalculationContext context, int x, int y, int z, Direction dir) {
+        // (the wall first: there hardly ever is one)
+        if (!Baritone.settings().allowRunningNeos.value || clear(context, x + dir.getStepX(), y, z + dir.getStepZ()) || !possible(context, x, y, z, dir.getStepX(), dir.getStepZ())) {
+            return null;
+        }
+        Shape cw = chainShape(context, x, y, z, dir, dir.getClockWise()), ccw = chainShape(context, x, y, z, dir, dir.getCounterClockWise());
+        return ccw != null && (cw == null || ccw.dist() > cw.dist()) ? ccw : cw;
+    }
+
+    // a running neo with another one straight off where it comes down, and another off that
+    private static Shape chainShape(CalculationContext context, int x, int y, int z, Direction dir, Direction side) {
+        int dx = dir.getStepX(), dz = dir.getStepZ(), sx = side.getStepX(), sz = side.getStepZ();
+        int runway = runway(context, x, y, z, dx, dz, sx, sz);
+        if (runway < RUN_MIN_RUNWAY) {
+            return null;
+        }
+        int neos = 0;
+        while (neos < MAX_CHAIN) {
+            int bx = x + dx * 4 * neos, bz = z + dz * 4 * neos;
+            boolean next = plainFloor(context, bx + dx * 4, y - 1, bz + dz * 4) && clear(context, bx + dx * 4, y, bz + dz * 4);
+            for (int i = 1; i <= 4 && next; i++) {
+                next = clear(context, bx + dx * i + sx, y, bz + dz * i + sz) && (i == 4 || !clear(context, bx + dx * i, y, bz + dz * i));
+            }
+            if (!next) {
+                break;
+            }
+            neos++;
+        }
+        int lx = x + dx * 4 * neos, lz = z + dz * 4 * neos;
+        if (neos < 2 || !MovementParkour.checkOvershootSafety(context.bsi, lx + dx, y, lz + dz) || !MovementParkour.checkOvershootSafety(context.bsi, lx + sx, y, lz + sz)) {
+            return null;
+        }
+        return new Shape(side, 4 * neos, 0b111, runway, true, runCost(context, runway, neos), true);
+    }
+
+    private static double runCost(CalculationContext context, int runway, int neos) {
+        double back = RUN_MIN_RUNWAY - 0.2; // (RunNeo.STARTS: the nearest does)
+        double ticks = back * WALK_ONE_BLOCK_COST + SNEAK_STRETCH * SNEAK_EXTRA + SETTLE_TICKS + back / 0.3 + FLIGHT_TICKS * neos;
+        return context.biasJump(ticks + (2 + neos) * context.jumpPenalty);
+    }
+
     // ticks, since that's what everything A* adds up is. what we actually do: walk from the takeoff block back to the
     // staging spot (the far end of the runway, so a 6 block runway is a 6 block walk), run up, fly. the old (dist + 2)
     // walks looked right for a 2 block neo off a 1 block runway and was off by half for everything else
@@ -202,15 +267,7 @@ public class MovementNeo extends Movement implements CurvedMovement {
         if (!clear(context, x + sx, y, z + sz)) {
             return null;
         }
-        // how much floor we have to run up on. the first cell that fails ends it, and no cells at all means no neo
-        int runway = 0;
-        while (runway < RUN_MAX_RUNWAY) {
-            int bx = x - dx * (runway + 1), bz = z - dz * (runway + 1);
-            if (!plainFloor(context, bx, y - 1, bz) || !clear(context, bx, y, bz) || !clear(context, bx + sx, y, bz + sz)) {
-                break;
-            }
-            runway++;
-        }
+        int runway = runway(context, x, y, z, dx, dz, sx, sz);
         if (runway == 0) {
             return null;
         }
@@ -231,6 +288,19 @@ public class MovementNeo extends Movement implements CurvedMovement {
             }
         }
         return null;
+    }
+
+    // how much floor we have to run up on. the first cell that fails ends it, and no cells at all means no neo
+    private static int runway(CalculationContext context, int x, int y, int z, int dx, int dz, int sx, int sz) {
+        int runway = 0;
+        while (runway < RUN_MAX_RUNWAY) {
+            int bx = x - dx * (runway + 1), bz = z - dz * (runway + 1);
+            if (!plainFloor(context, bx, y - 1, bz) || !clear(context, bx, y, bz) || !clear(context, bx + sx, y, bz + sz)) {
+                break;
+            }
+            runway++;
+        }
+        return runway;
     }
 
     private static Shape landing(CalculationContext context, int lx, int y, int lz, int dx, int dz, Direction side, int dist, int walls, int runway, BlockState floor) {
@@ -260,9 +330,7 @@ public class MovementNeo extends Movement implements CurvedMovement {
         if (best == null && dist == 4 && walls == 0b111 && runway >= RUN_MIN_RUNWAY && Baritone.settings().allowRunningNeos.value) {
             // no standing start or run up gets round a wall three thick from right behind it. a run of hops does
             // (RunNeo): back to the far end of the runway, hop along it and off the very edge
-            double back = runway - 0.5;
-            double ticks = back * WALK_ONE_BLOCK_COST + SNEAK_STRETCH * SNEAK_EXTRA + SETTLE_TICKS + back / 0.3 + FLIGHT_TICKS;
-            best = new Shape(side, dist, walls, runway, openBeyond, context.biasJump(ticks + 3 * context.jumpPenalty), true);
+            best = new Shape(side, dist, walls, runway, openBeyond, runCost(context, runway, 1), true);
         }
         return best;
     }
@@ -296,7 +364,7 @@ public class MovementNeo extends Movement implements CurvedMovement {
         if (!possible(context, src.x, src.y, src.z, direction.getStepX(), direction.getStepZ())) {
             return COST_INF;
         }
-        Shape shape = shape(context, src.x, src.y, src.z, direction, side);
+        Shape shape = dist > NeoJump.MAX_DIST ? chainShape(context, src.x, src.y, src.z, direction, side) : shape(context, src.x, src.y, src.z, direction, side);
         if (shape == null || shape.dist() != dist) {
             return COST_INF;
         }
@@ -320,6 +388,17 @@ public class MovementNeo extends Movement implements CurvedMovement {
             }
         }
         return set;
+    }
+
+    /** Whether the player, on the way here along the runway, is at (or a step past) where the run up starts. */
+    public boolean startsHere(LocalPlayer player) {
+        Vec3 pos = player.position().subtract(src.x + 0.5, src.y, src.z + 0.5);
+        double u = pos.x * direction.getStepX() + pos.z * direction.getStepZ(), v = pos.x * side.getStepX() + pos.z * side.getStepZ();
+        NeoJump.Staging st = run ? null : NeoJump.stagingIfKnown(dist, walls, runway, openBeyond);
+        if (dist == 0 || !run && st == null || Math.abs(pos.y) > 0.01 || Math.abs(v) > 0.8 || cantFly(player) != null) {
+            return false;
+        }
+        return u >= (run ? RunNeo.STARTS[0] : st.u()) - 0.2 && u < 0.5 && u > -runway - 0.5;
     }
 
     @Override
@@ -603,11 +682,11 @@ public class MovementNeo extends Movement implements CurvedMovement {
             runWorld = new SnapshotCollision(new SafeCollision(bsi),
                     Math.min(x0, x0 + 3 * sx) - 2, src.y - 3, Math.min(z0, z0 + 3 * sz) - 2,
                     Math.max(x1, x1 + 3 * sx) + 2, src.y + 4, Math.max(z1, z1 + 3 * sz) + 2);
-            runNeo = new RunNeo(runWorld, src.x, src.z, src.y, dx, dz, sx, sz, dist - 1);
+            runNeo = new RunNeo(runWorld, src.x, src.z, src.y, dx, dz, sx, sz, 3, dist / 4);
             RunNeo planning = runNeo;
             int rw = runway;
             runPlan = java.util.concurrent.CompletableFuture.supplyAsync(() -> planning.plan(rw));
-            logDebug("running neo: working out the run up");
+            logDebug("running neo: working out the run up" + (dist > 4 ? ", " + dist / 4 + " in a row" : ""));
         }
         if (!runPlan.isDone()) {
             return state; // (a second or two)
@@ -696,7 +775,7 @@ public class MovementNeo extends Movement implements CurvedMovement {
         if (k.forward() > 0) {
             state.setInput(Input.MOVE_FORWARD, true);
         }
-        if (k.jump()) {
+        if (k.jump() || !player.onGround() && rn.holdJump(u)) {
             state.setInput(Input.JUMP, true);
         }
         if (k.sprint()) {

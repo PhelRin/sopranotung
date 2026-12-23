@@ -191,7 +191,7 @@ public abstract class Movement implements IMovement, MovementHelper {
                 swimStall.reset();
                 // (a movement that shut the swim gate lets go of sprint even before the swim state latches, or the mixin
                 // would latch it this very tick)
-                if (ExperimentalMovement.allowSwimming() && (ctx.player().isSwimming() || !swimAllowed() || lowRoof())) {
+                if (ExperimentalMovement.allowSwimming() && (ctx.player().isSwimming() || !swimAllowed() && stillWet() || lowRoof())) {
                     // standing up to breathe (see shouldSwim). sprintInWater is on by default and traverse
                     // requests sprint every tick, which would keep us crawling along the bottom with our
                     // head under, so drop it explicitly
@@ -296,8 +296,23 @@ public abstract class Movement implements IMovement, MovementHelper {
     // half the swim box plus a hair, so a block the box is pressed flat against counts as in the way
     private static final double SWIM_HALF_WIDTH = 0.31;
 
+    // whether the feet are in the water where they are now. isInWater() is last tick's answer until the player's own tick
+    // comes round, so on the tick after coming up out of the top of it that still says yes: a jump out of water went without
+    // its sprint for that one tick, and came down four hundredths short of the block (the Lab's section 25)
+    private boolean stillWet() {
+        net.minecraft.world.phys.AABB box = ctx.player().getBoundingBox().deflate(0.001);
+        for (BlockPos pos : BlockPos.betweenClosed(net.minecraft.util.Mth.floor(box.minX), net.minecraft.util.Mth.floor(box.minY), net.minecraft.util.Mth.floor(box.minZ),
+                net.minecraft.util.Mth.floor(box.maxX), net.minecraft.util.Mth.floor(box.maxY), net.minecraft.util.Mth.floor(box.maxZ))) {
+            net.minecraft.world.level.material.FluidState fluid = ctx.world().getFluidState(pos);
+            if (!fluid.isEmpty() && pos.getY() + fluid.getHeight(ctx.world(), pos) >= box.minY) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // a movement that needs the player upright in water (crouching to place a block) says no here: the swim pose beats the
-    // crouch pose, and sprint is what holds the swim pose. only MovementPillar says no, see its placing
+    // crouch pose, and sprint is what holds the swim pose. MovementPillar says no while placing, MovementTungsten always
     protected boolean swimAllowed() {
         return true;
     }

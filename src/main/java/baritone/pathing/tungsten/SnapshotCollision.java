@@ -41,6 +41,7 @@ public final class SnapshotCollision implements CollisionProvider {
     // the same boxes, a cell at a time (see boxArray), made the first time the search asks that way
     private volatile double[][] cellBoxes;
     private static final double[] NO_BOXES = new double[0];
+    private double spill, spillUp;
     // a hash of everything copied, to tell whether the blocks have changed since
     public final long hash;
 
@@ -67,6 +68,9 @@ public final class SnapshotCollision implements CollisionProvider {
                     start[i] = all.size();
                     for (int b = 0; b < cell.size(); b++) {
                         all.add(cell.get(b, 0), cell.get(b, 1), cell.get(b, 2), cell.get(b, 3), cell.get(b, 4), cell.get(b, 5));
+                        spill = Math.max(spill, Math.max(Math.max(x - cell.get(b, 0), cell.get(b, 3) - x - 1),
+                                Math.max(Math.max(z - cell.get(b, 2), cell.get(b, 5) - z - 1), y - cell.get(b, 1))));
+                        spillUp = Math.max(spillUp, cell.get(b, 4) - y - 1);
                     }
                     Kind k = Kind.of(world, x, y, z);
                     h = mix(h, cell, k);
@@ -137,6 +141,16 @@ public final class SnapshotCollision implements CollisionProvider {
                     (byte) ((world.plain(x, y, z) ? PLAIN : 0) | (world.slimeStep(x, y, z) ? SLIME_STEP : 0) | (world.climbable(x, y, z) ? CLIMBABLE : 0)),
                     (byte) world.supportKind(x, y, z), world.water(x, y, z));
         }
+    }
+
+    @Override
+    public double spill() {
+        return spill;
+    }
+
+    @Override
+    public double spillUp() {
+        return spillUp;
     }
 
     private int index(int x, int y, int z) {
