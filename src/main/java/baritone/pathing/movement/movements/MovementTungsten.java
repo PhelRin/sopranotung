@@ -95,6 +95,8 @@ public class MovementTungsten extends Movement implements CurvedMovement {
     // ticks spent letting slime we've come down on settle (see DONE), and the most of them
     private int settleTicks;
     private static final int SETTLE_MOST = 60;
+    // whatever bounce we came onto src with is over (or it isn't slime we go from)
+    private boolean stillOnSlime;
     // stopping on the top of the ladder we went for (see updateState)
     private int topTicks;
     // stood on the ground at some point since this movement started (see the climb up onto src in updateState)
@@ -196,6 +198,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         searching = null;
         searched = false;
         waitTicks = stuckTicks = gripTicks = settleTicks = topTicks = 0;
+        stillOnSlime = false;
         stoodOn = false;
     }
 
@@ -285,6 +288,22 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             logDebug("tungsten jump: fell");
             dumpTrace("fell");
             return state.setStatus(MovementStatus.UNREACHABLE);
+        }
+        if (pilot == null && !stillOnSlime && carry < 0 && TungstenJumps.bouncy(BlockStateInterface.get(ctx, src.below()))) {
+            // come onto the slime we go from by a step or a hop of the grid's, and still going up and down on it: the jump's
+            // worked out from stood on it, and out of the middle of a bounce it's short (River, into the side of the next
+            // slime). sneaking takes the bounce out of it
+            double ox = src.x + 0.5 - player.getX(), oz = src.z + 0.5 - player.getZ();
+            if (Math.abs(ox) < 0.8 && Math.abs(oz) < 0.8 && player.getY() > src.y - 0.1
+                    && !(player.onGround() && Math.abs(player.getDeltaMovement().y) < 0.08) && settleTicks++ < SETTLE_MOST) {
+                if (ox * ox + oz * oz > 0.3 * 0.3) {
+                    state.setTarget(new MovementState.MovementTarget(new Rotation(Keys.yaw(ox, oz), ctx.playerRotations().getPitch()), false));
+                    state.setInput(Input.MOVE_FORWARD, true);
+                }
+                return state.setInput(Input.SNEAK, true);
+            }
+            stillOnSlime = true;
+            settleTicks = 0;
         }
         if (pilot == null) {
             // from where in src the floor is (the middle, mostly; the top of a ladder's along one side, a pillar's rim is
