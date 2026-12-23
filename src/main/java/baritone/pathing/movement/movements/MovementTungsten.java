@@ -245,6 +245,16 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         return false;
     }
 
+    // this tick's keys are the pilot's. (space held over them, every tick we were under dest's height: it sank a bit for a run
+    // at the top of the water, or meant to, and hopped off the top of a bob instead, and into Aqua 3's last column so low that
+    // only the head was in it)
+    private boolean pilotKeys;
+
+    @Override
+    protected boolean ownWaterKeys() {
+        return pilotKeys;
+    }
+
     @Override
     public boolean safeToCancel(MovementState state) {
         // anything on the ground before we've left it is fine to interrupt, the flight very much isn't
@@ -253,6 +263,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
 
     @Override
     public MovementState updateState(MovementState state) {
+        pilotKeys = false;
         super.updateState(state);
         if (state.getStatus() != MovementStatus.RUNNING) {
             return state;
@@ -364,6 +375,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         }
         switch (d.status()) {
             case PRESS:
+                pilotKeys = true;
                 return press(state, d.keys());
             case DONE:
                 if (TRACE_DONE) {

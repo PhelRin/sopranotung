@@ -88,6 +88,28 @@ public class ScoutDebug {
             }
             return;
         }
+        if (System.getenv("SCOUT_SWIM") != null) {
+            // the pilot itself, tick by tick, from the middle of nowhere: "px py pz vx vy vz  tx ty tz"
+            double[] q = java.util.Arrays.stream(System.getenv("SCOUT_SWIM").trim().split("\\s+")).mapToDouble(Double::parseDouble).toArray();
+            VineLogPathTest.Ctx c = new VineLogPathTest.Ctx(w);
+            baritone.pathing.sim.PlayerSim at = new baritone.pathing.sim.PlayerSim(baritone.pathing.sim.PlayerSim.Params.vanilla(), new baritone.pathing.tungsten.SafeCollision(c.bsi));
+            at.x = q[0];
+            at.y = q[1];
+            at.z = q[2];
+            at.vx = q[3];
+            at.vy = q[4];
+            at.vz = q[5];
+            baritone.pathing.tungsten.JumpPilot pilot = new baritone.pathing.tungsten.JumpPilot(
+                    baritone.pathing.tungsten.TungstenJumps.landing(c, new BetterBlockPos((int) q[6], (int) q[7], (int) q[8])), at.x, at.z, baritone.pathing.tungsten.JumpPolicy.Variant.EDGE);
+            for (int t = 0; t < 400; t++) {
+                baritone.pathing.tungsten.JumpPilot.Decision d = pilot.tick(at);
+                System.out.printf("SCOUT %d (%.3f %.3f %.3f) v(%.3f %.3f %.3f) %s %s%n", t, at.x, at.y, at.z, at.vx, at.vy, at.vz, d.status(), d.keys() == null ? d.why() : d.keys());
+                if (d.status() != baritone.pathing.tungsten.JumpPilot.Status.PRESS || !baritone.pathing.tungsten.Keys.step(at, d.keys())) {
+                    break;
+                }
+            }
+            return;
+        }
         if (System.getenv("SCOUT_GO") != null) {
             // from anywhere to anywhere: "x y z x y z", ';' between several
             for (String go : System.getenv("SCOUT_GO").split(";")) {
