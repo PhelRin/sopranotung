@@ -615,6 +615,9 @@ public final class FallFloor {
             boolean back = teleported && !settling && beenNear(x, y, z) && dx * dx + dz * dz < PUT_BACK_RANGE * PUT_BACK_RANGE;
             if (back) {
                 putBacks++;
+                // (whether or not there's anything new in it: the path in hand starts where we've been put, so it was still good, and
+                // the same jump onto the same glass was made twelve times running)
+                learned++;
             }
             // (caught in the air over it: the block we were about to be on. not the goal's, that's a course finished)
             long under = teleported && !settling && standBlock == null ? about(p.level(), lastX, lastY, lastZ, fallSpeed) : Long.MIN_VALUE;
