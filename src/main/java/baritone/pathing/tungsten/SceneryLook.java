@@ -66,6 +66,10 @@ final class SceneryLook {
     // a kind that's put us back round here, and never once been fine: what one block of it did the next will do (Endurance's
     // oak, four times one after the other). not a no either: River's logs, in the trees and in the course
     private static final double PUT_US_BACK = 1200;
+    // and a kind we've not stood on yet, for each kind that's put us back so far: Dam's oak, its glass, its concrete, its dirt,
+    // its moss, one fall after the other, with the wool fine all along
+    private static final double UNPROVEN = 300;
+    private static final int UNPROVEN_MOST = 3;
 
     static final class Piece {
         final Block block;
@@ -129,7 +133,7 @@ final class SceneryLook {
         Piece from = under(fx, fy, fz);
         // (a course mostly goes on in what it's made of: a little for changing, to choose between two ways as good as each other)
         double change = colour != null ? p.block == colour ? 0 : OFF_COLOUR : from != null && from.block != p.block ? CHANGE : 0;
-        change += FallFloor.badKind(p.block, x, z) ? PUT_US_BACK : 0;
+        change += FallFloor.badKind(p.block, x, z) ? PUT_US_BACK : UNPROVEN * Math.min(UNPROVEN_MOST, FallFloor.unproven(p.block, x, z));
         return down + change + (look > 0 && from == p ? Math.min(look, SAME_PIECE) : look);
     }
 
