@@ -20,7 +20,6 @@ package baritone.behavior;
 import baritone.Baritone;
 import baritone.api.utils.BetterBlockPos;
 import baritone.command.defaults.RoutesCommand;
-import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -77,11 +76,6 @@ public final class KnownCourses {
         long stamp;
         List<Way> ways = new ArrayList<>();
         List<String> floors = new ArrayList<>();
-    }
-
-    private static final class Kept {
-        int version;
-        List<Recording> recordings = new ArrayList<>();
     }
 
     private static final int VERSION = 1;
@@ -257,16 +251,15 @@ public final class KnownCourses {
             return List.of();
         }
         Path file = d.resolveSibling("known-courses.json");
-        Kept kept = null;
         if (had == null) {
+            had = List.of();
             try {
                 if (Files.isRegularFile(file)) {
-                    kept = new Gson().fromJson(Files.readString(file), Kept.class);
+                    had = kept(JsonParser.parseString(Files.readString(file)).getAsJsonObject());
                 }
             } catch (IOException | RuntimeException e) {
-                kept = null;
+                System.out.println("KnownCourses: couldn't read " + file + ", going through the recordings again: " + e);
             }
-            had = kept == null || kept.version != VERSION || kept.recordings == null ? List.of() : kept.recordings;
         }
         Map<String, Long> there = new java.util.TreeMap<>();
         try (java.util.stream.Stream<Path> s = Files.list(d)) {
@@ -283,7 +276,7 @@ public final class KnownCourses {
             return had;
         }
         List<Recording> now = new ArrayList<>();
-        boolean changed = kept == null && recordings == null;
+        boolean changed = false;
         for (Map.Entry<String, Long> e : there.entrySet()) {
             Recording r = null;
             for (Recording h : had) {
@@ -305,17 +298,80 @@ public final class KnownCourses {
             now.add(r);
         }
         if (changed || now.size() != had.size()) {
-            Kept k = new Kept();
-            k.version = VERSION;
-            k.recordings = now;
             try {
-                Files.writeString(file, new Gson().toJson(k));
-            } catch (IOException e) {
+                Files.writeString(file, toKeep(now).toString());
+            } catch (IOException | RuntimeException e) {
                 System.out.println("KnownCourses: couldn't keep " + file + ": " + e);
             }
         }
         recordings = now;
         return now;
+    }
+
+    // (by hand and not by the fields' names: the release build renames those, two of them the same)
+    private static JsonObject toKeep(List<Recording> all) {
+        JsonArray rs = new JsonArray();
+        for (Recording r : all) {
+            JsonArray ways = new JsonArray(), floors = new JsonArray();
+            r.floors.forEach(floors::add);
+            for (Way w : r.ways) {
+                JsonArray cells = new JsonArray(), kinds = new JsonArray();
+                for (int c : w.cells) {
+                    cells.add(c);
+                }
+                for (String k : w.kinds) {
+                    kinds.add(k);
+                }
+                JsonObject plenty = new JsonObject();
+                w.plenty.forEach(plenty::addProperty);
+                JsonObject o = new JsonObject();
+                o.add("cells", cells);
+                o.add("kinds", kinds);
+                o.add("plenty", plenty);
+                ways.add(o);
+            }
+            JsonObject o = new JsonObject();
+            o.addProperty("name", r.name);
+            o.addProperty("stamp", r.stamp);
+            o.add("floors", floors);
+            o.add("ways", ways);
+            rs.add(o);
+        }
+        JsonObject o = new JsonObject();
+        o.addProperty("version", VERSION);
+        o.add("recordings", rs);
+        return o;
+    }
+
+    private static List<Recording> kept(JsonObject o) {
+        List<Recording> all = new ArrayList<>();
+        if (!o.has("version") || o.get("version").getAsInt() != VERSION) {
+            return all;
+        }
+        for (JsonElement e : o.getAsJsonArray("recordings")) {
+            JsonObject q = e.getAsJsonObject();
+            Recording r = new Recording();
+            r.name = q.get("name").getAsString();
+            r.stamp = q.get("stamp").getAsLong();
+            q.getAsJsonArray("floors").forEach(f -> r.floors.add(f.getAsString()));
+            for (JsonElement we : q.getAsJsonArray("ways")) {
+                JsonObject wo = we.getAsJsonObject();
+                JsonArray cells = wo.getAsJsonArray("cells"), kinds = wo.getAsJsonArray("kinds");
+                Way w = new Way();
+                w.cells = new int[cells.size()];
+                w.kinds = new String[kinds.size()];
+                for (int i = 0; i < w.cells.length; i++) {
+                    w.cells[i] = cells.get(i).getAsInt();
+                }
+                for (int i = 0; i < w.kinds.length; i++) {
+                    w.kinds[i] = kinds.get(i).getAsString();
+                }
+                wo.getAsJsonObject("plenty").entrySet().forEach(p -> w.plenty.put(p.getKey(), p.getValue().getAsInt()));
+                r.ways.add(w);
+            }
+            all.add(r);
+        }
+        return all;
     }
 
     private static void read(Path d, Recording r) throws IOException {
