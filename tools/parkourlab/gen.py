@@ -974,7 +974,7 @@ def datapack(c, outdir, levels=()):
         "gamerule fire_spread_radius_around_player 0",
         "scoreboard objectives add pl_cp dummy",
         "scoreboard objectives add pl_t dummy",
-        "scoreboard objectives add pl_split dummy",
+        "scoreboard objectives add pl_split dummy", "scoreboard objectives add pl_from dummy",
         "scoreboard objectives add pl_falls dummy",
         "scoreboard objectives add pl_sfalls dummy",
         "scoreboard objectives add pl_id dummy",
@@ -1086,7 +1086,7 @@ def datapack(c, outdir, levels=()):
             f"function {PACK}:still",
             f"function {PACK}:leave",
             "tag @s add pl_run",
-            f"scoreboard players set @s pl_cp {cp['id']}",
+            f"scoreboard players set @s pl_cp {cp['id']}", f"scoreboard players set @s pl_from {cp['id']}",
             "scoreboard players operation @s pl_split = @s pl_t",
             "scoreboard players set @s pl_sfalls 0",
             "effect give @s saturation infinite 0 true", "effect give @s fire_resistance infinite 0 true",
@@ -1266,7 +1266,7 @@ def level_functions(fn, levels, tellraw):
             f"function {PACK}:leave",
             "tag @s add pl_lvrun",
             f"tag @s add {tag}",
-            "scoreboard players set @s pl_cp 0",
+            "scoreboard players set @s pl_cp 0", "scoreboard players set @s pl_from 0",
             "scoreboard players set @s pl_t 0",
             "scoreboard players set @s pl_split 0",
             "scoreboard players set @s pl_falls 0",
@@ -1278,7 +1278,7 @@ def level_functions(fn, levels, tellraw):
         for cp in lv.checkpoints:
             fn[f"level/{lv.name}/cp/{cp['id']}"] = [
                 f"function {PACK}:leave", "tag @s add pl_lvrun", f"tag @s add {tag}",
-                f"scoreboard players set @s pl_cp {cp['id']}", "scoreboard players operation @s pl_split = @s pl_t",
+                f"scoreboard players set @s pl_cp {cp['id']}", f"scoreboard players set @s pl_from {cp['id']}", "scoreboard players operation @s pl_split = @s pl_t",
                 "scoreboard players set @s pl_sfalls 0", "effect give @s saturation infinite 0 true", "effect give @s fire_resistance infinite 0 true",
                 f"tp @s {cp_xz(lv, cp)[0]} {cp_y(lv, cp)} {cp_xz(lv, cp)[1]}",
                 tellraw(f"[Parkour Lab] {lv.title}: at checkpoint {cp['id']} ({cp['name']})"),
@@ -1327,11 +1327,12 @@ def level_functions(fn, levels, tellraw):
             "scoreboard players add @s pl_falls 1",
             "scoreboard players add @s pl_sfalls 1",
         ] + [
-            # back to the last checkpoint, by its coordinates (not the marker's pl_id, see at_cp)
-            f"execute if score @s pl_cp matches {cp['id']} run tp @s {cp_xz(lv, cp)[0]} {cp_y(lv, cp)} {cp_xz(lv, cp)[1]}"
+            # back to where this go started (the start, or the stop it was practised from): that's what the server does, there
+            # are no checkpoints in its levels. ours are where whoever recorded it stood still for a bit, one of them a ledge
+            # there's no way on from
+            f"execute if score @s pl_from matches {cp['id']} run tp @s {cp_xz(lv, cp)[0]} {cp_y(lv, cp)} {cp_xz(lv, cp)[1]}"
             for cp in lv.checkpoints
-        ]
-
+        ] + ["scoreboard players operation @s pl_cp = @s pl_from"]
 
 
 def cp_xz(lv, cp):
