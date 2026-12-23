@@ -22,15 +22,40 @@ There's no stopping on the blocks between and no run up off them. So a row of th
 - The sim only looks as far round the player as blocks can stick out of their cells: the same answers, tick for tick (`SpillTest`), for a sixth of the looking.
 - The whole way is **rehearsed** before setting off: every jump on it flown by the pilot that will do it. What the planner believes and the pilot won't do is replaced up front, where it used to be five seconds' standing about in the middle of the course.
 - A jump that won't go from exactly where the bot has come to a stop is planned again from right there, a tenth of a second, and has to land from a centimetre round it.
-- **The bot's own way first, a recorded one if that has a fall or finds nothing.** A recording is a person's run with every detour in it. With them this build took 942 s for the fifteen, without 740.
+- **The bot's own way first, a recorded one if that has a fall or finds nothing.** A recording is a person's run with every detour in it. Following them this build took 942 s for the fifteen, its own way 740.
 
 And what had it fall on the way here:
 
 - Standing on the *edge* of a block next door counted as standing on nothing in particular. On a course all of one thing that's now a price (Wheat: the lip of an upside down stair on a balcony).
 - A jump out of water went without its sprint for a tick, the game's own "in water" being a tick old (section 25, short by 4 cm). The real jumps out of water are now where the sim says to 0.0000.
-- Falling fast into a single block of water isn't a landing: it goes out of the bottom. Now it has to stop the fall, with some to spare (Desert).
+- Falling fast into a single block of water isn't a landing: it goes out of the bottom. Now it has to stop the fall, with some to spare, and without the feet hanging far out of the bottom (Desert, Aqua 3).
 
-@@RESULTS@@
+**In game, one build, one try each** (harness/final26.sh). 0 falls in all of it:
+
+| Level | nothing remembered: v25 | v26 | with the recorded ways there: v25 | v26 |
+|---|---|---|---|---|
+| Snow | 24 s | 18 s | 48 s | 18 s |
+| Candy | 28 s | 24 s | 22 s | 24 s |
+| Chess | 56 s | 48 s | 42 s | 48 s |
+| Dam | 44 s | 32 s | 84 s | 34 s |
+| Aqua | 90 s | 48 s | 40 s | 50 s |
+| Aqua 3, the water part | 22 s | 16 s | 16 s | 14 s |
+| Hell | 78 s | 48 s | 44 s | 50 s |
+| Desert | 50 s | 48 s | 50 s | 48 s |
+| River | 36 s | 28 s | 24 s | 30 s |
+| Wheat | 70 s | 38 s | 34 s | 38 s |
+| Chess (hard) | 80 s | 48 s | 58 s | 50 s |
+| Desert 2 | 80 s | 54 s | 134 s | 60 s |
+| Endurance | 156 s | 144 s | 210 s | 124 s |
+| Endurance 2 | 114 s | 92 s | 158 s | 92 s |
+| Chess (harder) | 102 s | 68 s | 78 s | 68 s |
+| **All fifteen** | 1030 s | **754 s** | 1042 s | **748 s** |
+| The Lab as one `#goto` | | | 359 s (26 sections) | **287 s** (27) |
+| The Lab from its checkpoints | 436 s (26) | **371 s** (27) | 390 s (26) | **377 s** (27) |
+
+Section 27 on its own: 6 of 6 the first time it was flown, 17 to 18 s since. The levels with water in them again after the last fix: Aqua 3 ten times, Desert three, section 25 three, 0 falls. Earlier builds on the way here had seven falls between them (Hell, Wheat twice, Chess (harder) following its recording, Aqua 3 twice, section 25), and Desert going round in circles once; each is one of the fixes above, but for Chess (harder)'s, which was following the recording and hasn't been looked into.
+
+This was all on a two core machine that draws the game on the processor as well. The thinking uses up to four at once, so it should be shorter on a real one; not measured.
 
 ## What was new in bot v25 (same course, same fifteen levels)
 
