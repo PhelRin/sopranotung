@@ -443,8 +443,8 @@ public final class JumpPolicy {
 
     // further out of the bottom of the water that's holding us than HANG, only the head still in it
     private static boolean hangsOut(PlayerSim sim, SimState now, Landing land) {
-        int x = Mth.floor(land.centerX()), z = Mth.floor(land.centerZ());
-        for (int y = Mth.floor(now.y); y <= now.y + 1.8; y++) {
+        int x = (int) Math.floor(land.centerX()), z = (int) Math.floor(land.centerZ());
+        for (int y = (int) Math.floor(now.y); y <= now.y + 1.8; y++) {
             if (sim.world().water(x, y, z) >= 0) {
                 return now.y < y - HANG;
             }
