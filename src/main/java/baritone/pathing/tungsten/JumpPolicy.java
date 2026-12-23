@@ -471,7 +471,7 @@ public final class JumpPolicy {
     // the phase the state we were just handed puts us in
     private static void advance(SimState now, Landing land, Memo memo, Variant variant, PlayerSim sim) {
         if (land.water() && (memo.phase == Phase.AIR || memo.phase == Phase.RUN) && land.reached(now, 0)) {
-            if (catches(sim, land)) {
+            if (memo.live || catches(sim, land)) {
                 memo.phase = Phase.DONE; // in the water: no settling, it holds us up
             } else {
                 memo.fail("goes straight through the water");

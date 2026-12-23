@@ -65,6 +65,9 @@ public final class LiveSim {
         sim.horizontalCollision = player.horizontalCollision;
         sim.minorHorizontalCollision = player.minorHorizontalCollision;
         sim.verticalCollision = player.verticalCollision;
+        // (as of the start of the last tick, like the sim's own. without it a pilot who'd come down in the water didn't know it
+        // and never swam up out of the bottom of it)
+        sim.inWater = player.isInWater();
         sim.climbing = player.onClimbable(); // ladders and vines are the sim's now (scaffolding isn't, SafeCollision says so)
         player.mainSupportingBlockPos.ifPresent(sp -> {
             sim.hasSupport = true;
