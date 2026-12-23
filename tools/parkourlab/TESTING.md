@@ -1,10 +1,52 @@
-# Parkour Lab v9 (bot v26)
+# Parkour Lab v9 (bot v27)
 
 A test course for Soprano's parkour: 27 sections, each aimed at one kind of jump, with a finale that strings a bit of every section together, and three proper triple neos in a row after it. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
 
 The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs east (+x) for about 955 blocks. Gold pads are checkpoints. Fall below y 140, or into lava, and you're put back on your last one.
 
-## What's new in bot v26 (course v9: section 27 is new, nothing before it has moved)
+## What's new in bot v27 (same course; the levels put you back where the real ones do)
+
+**The levels were too kind.** Half of them only had the blocks in their put-back list that somebody had happened to fall on. v26's "0 falls" on Dam was over a copy that let it stand on the oak, the glass and the concrete that the real one puts you back from; on the server it was put back five times and never finished. Now a level puts you back for every kind of block its recording never stood on (stairs and slabs too), and for the fall line at the feet, where the recording says it is. v26 again on those, with nothing remembered: Dam 5 falls and not finished in 300 s, Endurance 4 falls.
+
+**A recording is good wherever the map is.** A server gives every player a copy of a map of their own, somewhere else, so ways learned at fixed coordinates never came up again. `KnownCourses` goes by the blocks instead: a recording's own footing, laid over what's round the start, has to be the same kinds in the same places (85 %, of up to 80 places). Then the recording says which kinds of block are course and which aren't, and where the way goes on from any spot on it, also when that's no jump the planner would think of: two up by way of a fence post over a ladder, Dam's fourth stop. The bot still works its own way out, it doesn't follow the recording. Setting: `useRecordings` (on). It reads what's in `baritone/recordings`, a second or so for each new one the first time and out of `known-courses.json` after that.
+
+**On a map nobody's recorded it learns faster.** One put back makes that whole kind of block suspect, not just the patch it was on, and once blocks round here have put us back, the kinds that have been fine to stand on are worth more than the ones not tried. Prices, not bans: River has logs in its trees and in its course.
+
+What had it fall, or fall over and over:
+
+- After a fall the scout used to hand over to the recorded way, piece by piece. On Aqua 3 that walked it into a hanging block of water with no way on, eight times running. That's gone: a recorded way is only followed when the scout finds nothing.
+- The path executor gave up on a movement in mid air ("Haven't got past movement"), over the right block, and it came down on the wrong one. It waits for something underfoot.
+- **Slime.** Coming down on slime where the jump ends counted as landed, on the way back up, and the next jump went from half way up the bounce. It sneaks now, which takes the bounce out, and a jump off slime waits until it's still, however it got there.
+- A jump that's been missed and never landed costs more every time, past what a block that only looks wrong does. River: the same jump off the same slime for five minutes.
+- **In the water the pilot's keys are the ones pressed.** `Movement` held space whenever the feet were under where it was going, so a hop that meant to sink a little first for the speed went off the top of a bob instead, and into Aqua 3's last column with only the head in it. And the sim wasn't told the player was in water, so it never swam up out of the bottom of one by itself; the space held for the wrong reason had been hiding that.
+- A ledge search that ran out of time half way was kept as "there's none", and the scout's didn't know what puts you back.
+
+**In game, one build, one try each** (harness/final27.sh):
+
+| Level | with its recording | nobody's recorded it |
+|---|---|---|
+| Snow | 26 s | 18 s |
+| Candy | 24 s | 24 s |
+| Chess | 36 s | 46 s |
+| Dam | 66 s | **6 falls, not finished in 300 s** |
+| Aqua | 34 s | 42 s |
+| Aqua 3, the water part | 14 s | 14 s |
+| Hell | 48 s | 44 s |
+| Desert | 50 s | 48 s |
+| River | 22 s | 26 s |
+| Wheat | 34 s | 38 s |
+| Chess (hard) | 46 s | 42 s |
+| Desert 2 | 54 s | 56 s |
+| Endurance | 186 s | 194 s, **1 fall** |
+| Endurance 2 | 88 s | 92 s |
+| Chess (harder) | 56 s | 60 s |
+| **All fifteen** | **784 s, 0 falls** | 13 of 15 with 0 falls |
+
+The Lab as one `#goto`: 27 sections, 295 s, 0 falls. The build before this one (the jump off slime is all that's different) did the Lab from its checkpoints in 376 s, and in 370 s with nothing remembered, 0 falls in both. River five times over, 0 falls.
+
+**What's not solved.** Dam without a recording: it learns the glass, the oak, the concrete one after the other, and from the stop between the fence and the ladder it finds no way on. And the times above are for courses it was made on; the recordings are of the same maps they're tested on, which is the point of them, but says nothing about a map with neither.
+
+## What was new in bot v26 (course v9: section 27 is new, nothing before it had moved)
 
 **Three proper triple neos in a row** (section 27, "Triple neos in a row"): straight in line, each wall three thick and right behind the block the last neo came down on, one block in between. Then the same three with the open side on the other hand.
 

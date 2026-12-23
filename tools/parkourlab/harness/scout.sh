@@ -13,6 +13,7 @@ echo '{"trails":[],"learned":[],"jumps":{}}' > "$P"
 cp $F "$P"; chmod 644 "$P"
 cd /root/harness
 python3 drive.py cmd "#set chatDebug true"; sleep 1
+python3 drive.py cmd "#set useRecordings ${REC:-false}"; sleep 1
 L=("$@"); [ ${#L[@]} -eq 0 ] && L=("snow 240" "river 180" "candy 180" "aqua 240" "chess 240" "hell 240" "wheat 240" "desert2 240" "desert 240" "chesshard 240" "dam 240" "chessharder 300" "aqua3water 120" "endurance 400" "endurance2 400")
 for l in "${L[@]}"; do set -- $l; echo "== $1" >> /root/harness/runs/scout.$T.marks; python3 drive.py level $1 $2 2>&1 | tail -1 >> $O; done
 
