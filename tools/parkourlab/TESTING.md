@@ -44,6 +44,8 @@ What had it fall, or fall over and over:
 
 The Lab as one `#goto`: 27 sections, 295 s, 0 falls. The build before this one (the jump off slime is all that's different) did the Lab from its checkpoints in 376 s, and in 370 s with nothing remembered, 0 falls in both. River five times over, 0 falls.
 
+The release jar itself, not the classes it's made from, did Dam (76 s), River (22 s) and the Aqua 3 water (14 s), 0 falls. Worth doing: the first build of it threw on every search, the file `KnownCourses` keeps went by field names and ProGuard renames those.
+
 **What's not solved.** Dam without a recording: it learns the glass, the oak, the concrete one after the other, and from the stop between the fence and the ladder it finds no way on. And the times above are for courses it was made on; the recordings are of the same maps they're tested on, which is the point of them, but says nothing about a map with neither.
 
 ## What was new in bot v26 (course v9: section 27 is new, nothing before it had moved)
