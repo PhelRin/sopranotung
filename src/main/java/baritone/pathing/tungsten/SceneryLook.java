@@ -133,7 +133,8 @@ final class SceneryLook {
         Piece from = under(fx, fy, fz);
         // (a course mostly goes on in what it's made of: a little for changing, to choose between two ways as good as each other)
         double change = colour != null ? p.block == colour ? 0 : OFF_COLOUR : from != null && from.block != p.block ? CHANGE : 0;
-        change += FallFloor.badKind(p.block, x, z) ? PUT_US_BACK : UNPROVEN * Math.min(UNPROVEN_MOST, FallFloor.unproven(p.block, x, z));
+        double sus = FallFloor.suspect(p.block, x, y, z);
+        change += sus > 0 ? PUT_US_BACK * sus : UNPROVEN * Math.min(UNPROVEN_MOST, FallFloor.unproven(p.block, x, z));
         return down + change + (look > 0 && from == p ? Math.min(look, SAME_PIECE) : look);
     }
 
@@ -179,7 +180,7 @@ final class SceneryLook {
 
     // of a kind that isn't course, as far as anyone knows
     boolean wrong(Block on, int x, int y, int z) {
-        return course == null ? FallFloor.badKind(on, x, z) : !course.floors().contains(on) && !course.cells().contains(BlockPos.asLong(x, y, z));
+        return course == null ? FallFloor.suspect(on, x, y, z) > 0 : !course.floors().contains(on) && !course.cells().contains(BlockPos.asLong(x, y, z));
     }
 
     private double brushed(BetterBlockPos a, BetterBlockPos b, int x, int y, int z) {
@@ -190,7 +191,7 @@ final class SceneryLook {
         Piece p = piece(x, y, z, block);
         // (along the same piece as either end of it is no news)
         return p.known || atAnEnd(p, x, y + 1, z) || TungstenJumps.bouncy(context.get(x, y, z)) || p == under(a.x, a.y, a.z) || p == under(b.x, b.y, b.z) ? 0
-                : Math.max(look(p), wrong(block, x, y + 1, z) ? course == null ? PUT_US_BACK : NOT_COURSE : 0);
+                : Math.max(look(p), wrong(block, x, y + 1, z) ? course == null ? PUT_US_BACK * FallFloor.suspect(block, x, y + 1, z) : NOT_COURSE : 0);
     }
 
     double look(Piece p) {

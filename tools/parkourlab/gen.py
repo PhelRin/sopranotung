@@ -29,6 +29,7 @@ class Course:
         self.checkpoints = []  # dicts: id, x, y, z (feet, middle of the pad), name
         self.sections = []     # dicts: id, name, start cp, end cp, jumps, notes
         self.labels = []       # (x, y, z, text)
+        self.put_back = []     # (block, x0, y0, z0, x1, y1, z1): standing on that with the feet in that box is a fall
         self.cur = None        # feet cell we're standing on
         self.jumps = []
 
@@ -871,7 +872,33 @@ def build():
     c.walk(2, "polished_deepslate")
     neo_row(-1, "polished_deepslate")
     c.walk(2, "polished_deepslate")
-    c.end_section(3, 0, 0, "Finish")
+    c.end_section(3, 0, 0, "28: Triple neos in a row, done")
+
+    # 28. the same glass: a CubeCraft Dam's. glass that puts you back, and further on the same glass, joined to it, that is the
+    # course. columns up out of one floor of it, so every block of it is joined to every other. first straight on is glass
+    # (that puts you back) with the course beside it, a harder jump each; then the glass is all there is
+    G = "light_blue_stained_glass"
+    c.start_section("The same glass", "Glass that puts you back straight ahead, the course beside it. Then the same glass, "
+                    "joined to the first, and now it's the course.", "TUNGSTEN, and not holding a block against its kind")
+    x, y, z = c.cur
+    def column(px, top, pz):
+        for py in range(y - 7, top + 1):
+            c.put(px, py, pz, G)
+    for i in (3, 6, 9):
+        column(x + i, y - 1, z)
+    for d in ((3, 0, 3), (3, 1, 1), (4, -1, 0), (3, 0, -2)):
+        c.jump(*d, "quartz_block")
+    bx = c.cur[0] + 2
+    for d in ((4, -1, -2), (3, 0, 2), (4, 0, 1), (3, 1, -1), (4, -1, 0), (3, 0, -3)):
+        nx, ny, nz = c.jump(*d, G)
+        column(nx, ny - 1, nz)
+    end = c.cur[0]
+    for px in range(x + 2, end + 2):
+        for pz in range(z - 5, z + 8):
+            c.put(px, y - 8, pz, G)
+    c.put_back.append((G, x, FALL_Y, z - 20, bx, y + 5, z + 20))
+    c.put_back.append((G, x, FALL_Y, z - 20, end + 4, y - 6, z + 20))
+    c.end_section(3, 1, 0, "Finish")
     return c
 
 
@@ -1074,6 +1101,8 @@ def datapack(c, outdir, levels=()):
         f"execute as @e[type=marker,tag=pl_labcp] at @s as @a[tag=pl_run,distance=..2.3] run function {PACK}:at_cp",
         f"execute as @a[tag=pl_run] at @s if entity @s[y=-64,dy={FALL_Y + 64}] run function {PACK}:fell",
         f"execute as @a[tag=pl_run] at @s if block ~ ~ ~ minecraft:lava run function {PACK}:fell",
+        *[f"execute as @a[tag=pl_run,x={x0},y={y0},z={z0},dx={x1 - x0 - 1},dy={y1 - y0 - 1},dz={z1 - z0 - 1}] at @s if entity @s[nbt={{OnGround:1b}}] "
+          f"if block ~ ~-0.2 ~ minecraft:{b} run function {PACK}:fell" for b, x0, y0, z0, x1, y1, z1 in c.put_back],
         f"execute as @a[tag=pl_run] run function {PACK}:hud",
     ]
     fn["hud"] = [

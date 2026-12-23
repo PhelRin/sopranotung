@@ -47,8 +47,9 @@ public class FallFloorTest {
         put(Blocks.OAK_LOG, 14, 92, 10);
         assertTrue(FallFloor.learn(blocks, BlockPos.asLong(10, 93, 10), 94));
         assertTrue(FallFloor.deadly(Blocks.OAK_LOG, 10, 94, 10));
-        assertTrue(FallFloor.deadly(Blocks.OAK_LOG, 10, 91, 10));
         assertFalse(FallFloor.deadly(Blocks.OAK_LOG, 14, 93, 10));
+        // (a price, for being so near)
+        assertTrue(FallFloor.suspect(Blocks.OAK_LOG, 14, 93, 10) > 0.9);
     }
 
     @Test
@@ -59,24 +60,55 @@ public class FallFloorTest {
             }
         }
         assertTrue(FallFloor.learn(blocks, BlockPos.asLong(35, 33, 5), 34));
-        assertTrue(FallFloor.deadly(Blocks.SAND, 0, 31, 39));
+        assertTrue(FallFloor.deadly(Blocks.SAND, 0, 31, 30));
         assertFalse(FallFloor.deadly(Blocks.SAND, 60, 31, 39));
     }
 
     @Test
-    public void threeSeparateOnesAreTheKind() {
-        for (int i = 0; i < 5; i++) {
-            put(Blocks.SAND, i * 5, 30, 0);
+    public void theSameBlockFurtherOnIsNotDeadly() {
+        // a Dam: a lake of glass with pillars of it standing in it, all one piece. the first pillar puts you back, and so does
+        // the lake. the ones further on are the course
+        for (int x = 0; x < 40; x++) {
+            for (int z = 0; z < 9; z++) {
+                put(Blocks.GLASS, x, 24, z);
+            }
         }
-        FallFloor.learn(blocks, BlockPos.asLong(0, 30, 0), 31);
-        FallFloor.learn(blocks, BlockPos.asLong(5, 30, 0), 31);
-        assertFalse(FallFloor.deadly(Blocks.SAND, 20, 31, 0));
-        FallFloor.learn(blocks, BlockPos.asLong(10, 30, 0), 31);
-        assertTrue(FallFloor.deadly(Blocks.SAND, 20, 31, 0));
-        // until one of them turns out to be fine
-        FallFloor.fine(Blocks.SAND, BlockPos.asLong(15, 30, 0));
-        assertFalse(FallFloor.deadly(Blocks.SAND, 20, 31, 0));
-        assertTrue(FallFloor.deadly(Blocks.SAND, 5, 31, 0));
+        for (int x : new int[]{4, 14, 24, 34}) {
+            for (int y = 25; y <= 29; y++) {
+                put(Blocks.GLASS, x, y, 4);
+            }
+        }
+        assertTrue(FallFloor.learn(blocks, BlockPos.asLong(4, 29, 4), 30));
+        assertTrue(FallFloor.deadly(Blocks.GLASS, 4, 30, 4));
+        for (int x : new int[]{14, 24, 34}) {
+            assertFalse("pillar at " + x, FallFloor.deadly(Blocks.GLASS, x, 30, 4));
+        }
+        // the lake is, all the way along
+        assertTrue(FallFloor.deadly(Blocks.GLASS, 30, 25, 4));
+        // dearer near what did it than further on, and never nothing
+        double near = FallFloor.suspect(Blocks.GLASS, 14, 30, 4), far = FallFloor.suspect(Blocks.GLASS, 34, 30, 4);
+        assertTrue(near > far && far > 0);
+        // put back three times over, it's still not everything of its kind
+        assertTrue(FallFloor.learn(blocks, BlockPos.asLong(4, 27, 4), 28));
+        assertTrue(FallFloor.learn(blocks, BlockPos.asLong(4, 26, 4), 27));
+        assertFalse(FallFloor.deadly(Blocks.GLASS, 34, 30, 4));
+        // and once one of them's been fine the ones nearer to that are taken for the course
+        FallFloor.fine(Blocks.GLASS, BlockPos.asLong(24, 29, 4));
+        assertTrue(FallFloor.suspect(Blocks.GLASS, 34, 30, 4) == 0);
+        assertTrue(FallFloor.deadly(Blocks.GLASS, 4, 30, 4));
+    }
+
+    @Test
+    public void findingOutThatABlockIsFineIsNoReasonToDropAnything() {
+        // (learned is what the path in hand is dropped for)
+        long bad = put(Blocks.GLASS, 0, 30, 0), good = put(Blocks.GLASS, 1, 30, 1);
+        int before = FallFloor.learned();
+        assertTrue(FallFloor.learn(blocks, bad, 31));
+        assertTrue(FallFloor.learned() != before);
+        int after = FallFloor.learned(), generation = FallFloor.generation();
+        FallFloor.fine(Blocks.GLASS, good);
+        assertTrue(FallFloor.learned() == after);
+        assertTrue(FallFloor.generation() != generation);
     }
 
     @Test
@@ -105,7 +137,7 @@ public class FallFloorTest {
         put(Blocks.OAK_LOG, 0, 50, 0);
         put(Blocks.OAK_LOG, 1, 51, 0);
         assertTrue(FallFloor.learn(blocks, BlockPos.asLong(2, 30, 2), 31));
-        assertTrue(FallFloor.deadly(Blocks.GLASS, 38, 34, 6));
+        assertTrue(FallFloor.deadly(Blocks.GLASS, 36, 34, 6));
         assertTrue(FallFloor.learn(blocks, BlockPos.asLong(0, 50, 0), 51));
         assertFalse(FallFloor.deadly(Blocks.OAK_LOG, 1, 52, 0));
     }

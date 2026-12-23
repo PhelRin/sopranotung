@@ -87,6 +87,7 @@ public class PathExecutor implements IPathExecutor, Helper {
     private int ticksOnCurrent;
     // the furthest we've got on this path and how long ago, see HighWater
     private HighWater highWater = new HighWater();
+    private int teleportsSeen = baritone.behavior.FallFloor.teleports();
     private Double currentMovementOriginalCostEstimate;
     private Integer costEstimateIndex;
     // planned versus real ticks per movement, handed on with the rest when a splice or a cut makes a new executor
@@ -538,6 +539,12 @@ public class PathExecutor implements IPathExecutor, Helper {
             }
             // (and not in mid air either: it was over Dam's slime, the right block, when this let go of it, and came down on the
             // glass. counting goes on, so it's as soon as there's something underfoot)
+            if (teleportsSeen != baritone.behavior.FallFloor.teleports()) {
+                // put back to do it all again: getting back up to where we'd got to isn't being stuck. (Dam: the time ran out half
+                // way through the next go, a jump short of it)
+                teleportsSeen = baritone.behavior.FallFloor.teleports();
+                highWater.forget();
+            }
             if (highWater.tick(pathPosition, currentMovementOriginalCostEstimate, Baritone.settings().movementTimeoutTicks.value) && (canCancel || ctx.player().onGround())) {
                 // bouncing between two movements resets ticksOnCurrent every bounce, so the check above never fires. the one
                 // we keep reaching and never get past is the one to blame

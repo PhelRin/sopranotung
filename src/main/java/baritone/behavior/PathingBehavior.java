@@ -189,9 +189,9 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
         LagMeter.stop("pb.routeMemory", lm1);
         // the background jump searches go nearest the player first, path or no path
         NeoSearches.focus(ctx.player().getX(), ctx.player().getY(), ctx.player().getZ());
-        if (FallFloor.generation() != fallFloorSeen) {
+        if (FallFloor.learned() != fallFloorSeen) {
             // just put back after a fall, and now we know where that was: the path we're on may well go straight back there
-            fallFloorSeen = FallFloor.generation();
+            fallFloorSeen = FallFloor.learned();
             if (Baritone.settings().learnFallFloor.value) {
                 // (whatever we were doing when it happened is over: we've been teleported off it)
                 secretInternalSegmentCancel();
