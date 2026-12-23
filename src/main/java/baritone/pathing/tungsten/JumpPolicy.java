@@ -231,6 +231,10 @@ public final class JumpPolicy {
                     // come down past the column with the top of us in the bottom of it: that's caught (it stops the fall),
                     // and space swims up into it from there, the way a player catches one from a block higher up and over
                     // (as far up it as it takes: a swim, not time in the air)
+                    if (!FLYING.get() && hangsOut(sim, now, land)) {
+                        memo.fail("hangs out of the bottom of the water");
+                        return Keys.release(toward);
+                    }
                     return new PlayerSim.Controls(Math.abs(now.x - land.centerX()) > 0.15 || Math.abs(now.z - land.centerZ()) > 0.15 ? 1 : 0, 0, true, false, toward);
                 }
                 if (++memo.airTicks > MAX_AIR) {
@@ -435,6 +439,17 @@ public final class JumpPolicy {
             }
         }
         return true;
+    }
+
+    // further out of the bottom of the water that's holding us than HANG, only the head still in it
+    private static boolean hangsOut(PlayerSim sim, SimState now, Landing land) {
+        int x = Mth.floor(land.centerX()), z = Mth.floor(land.centerZ());
+        for (int y = Mth.floor(now.y); y <= now.y + 1.8; y++) {
+            if (sim.world().water(x, y, z) >= 0) {
+                return now.y < y - HANG;
+            }
+        }
+        return false;
     }
 
     private static final int CATCH_TICKS = 40;
