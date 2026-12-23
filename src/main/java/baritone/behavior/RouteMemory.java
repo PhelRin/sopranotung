@@ -443,6 +443,26 @@ public final class RouteMemory {
         return cellCount() - before;
     }
 
+    // the ways a recording's ticks come to, in the recording's own coordinates and without remembering any of them
+    static synchronized List<long[]> waysOf(List<double[]> ticks) {
+        List<Trail> had = new ArrayList<>(TRAILS);
+        boolean was = dirty;
+        int version = trailVersion;
+        learn(ticks, 0, 0, 0);
+        List<long[]> out = new ArrayList<>();
+        for (Trail t : TRAILS) {
+            if (had.stream().noneMatch(h -> h == t)) {
+                out.add(t.cells.toLongArray());
+            }
+        }
+        TRAILS.clear();
+        TRAILS.addAll(had);
+        GUIDES.clear();
+        dirty = was;
+        trailVersion = version;
+        return out;
+    }
+
     // a trail as it is, cell by cell (tests and tools: a routes.json's trail checked offline)
     public static synchronized void remember(List<BetterBlockPos> cells) {
         Trail t = new Trail();

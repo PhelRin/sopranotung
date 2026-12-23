@@ -369,6 +369,19 @@ public final class Ledges {
         return null;
     }
 
+    // what's in known for key, worked out if it isn't there. not kept when the search was stopped half way through it: what
+    // it hadn't got to was "nothing" for whoever asked next, with all the time it wanted
+    private static List<Edge> worked(java.util.Map<Long, List<Edge>> known, long key, java.util.function.Supplier<List<Edge>> work) {
+        List<Edge> e = known.get(key);
+        if (e == null) {
+            e = work.get();
+            if (!TungstenSearch.stopped()) {
+                known.put(key, e);
+            }
+        }
+        return e;
+    }
+
     // Dijkstra over ledges from ledge `from`, standing at pose: each ledge entered at a spot (where the jump onto it stopped),
     // the walk to the next run up counted from there. the chain of edges to the landing, or null
     private static List<Edge> route(CollisionProvider world, Place place, List<Ledge> ledges, Ledge from, double[] start, Landing land,
@@ -416,7 +429,7 @@ public final class Ledges {
                 }
             }
             // onto the landing from this ledge
-            for (Edge e : toLanding.computeIfAbsent((long) a.id(), k -> edges(world, place, a, null, land, landFloor))) {
+            for (Edge e : worked(toLanding, a.id(), () -> edges(world, place, a, null, land, landFloor))) {
                 if (refused.contains(e)) {
                     continue;
                 }
@@ -435,7 +448,7 @@ public final class Ledges {
                         return null;
                     }
                     // (at the ones that put us back too: a hop aimed at the glass under a ladder is what catches the ladder)
-                    onwards.addAll(known.computeIfAbsent(a.id() * 1000L + b.id(), k -> edges(world, place, a, b, land, landFloor)));
+                    onwards.addAll(worked(known, a.id() * 1000L + b.id(), () -> edges(world, place, a, b, land, landFloor)));
                 }
             }
             // (wherever it was aimed, not one that comes down on what puts us back)
@@ -443,7 +456,7 @@ public final class Ledges {
             if (edgeNeo && a == from && landLedge != null && landLedge != a && near(a, landLedge) && onwards.stream().noneMatch(e -> e.to() == landLedge)) {
                 // from where we are straight to the ledge the landing's on, with nothing else that comes down there: round
                 // the end of a wall off the edge
-                onwards.addAll(known.computeIfAbsent(EDGE_NEO_KEY + a.id() * 1000L + landLedge.id(), k -> edgeNeo(world, a, landLedge)));
+                onwards.addAll(worked(known, EDGE_NEO_KEY + a.id() * 1000L + landLedge.id(), () -> edgeNeo(world, a, landLedge)));
             }
             for (Edge e : onwards) {
                 if (refused.contains(e)) {
@@ -945,7 +958,7 @@ public final class Ledges {
     // straight jumps off the edges of a: from spots near its rim, every SHOT_YAWS directions with a clear run up behind,
     // sprint, jump at the spot, keep going straight, and see where it comes down
     private static List<Edge> shotsFrom(CollisionProvider world, Place place, Ledge a, Landing land, double landFloor, java.util.Map<Long, List<Edge>> known) {
-        return known.computeIfAbsent(a.id() * 1000L + 998, k -> {
+        return worked(known, a.id() * 1000L + 998, () -> {
             List<Edge> out = new ArrayList<>();
             RimWalk.Grid ga = a.floor().grid;
             // spots near the edge, a quarter of a block apart

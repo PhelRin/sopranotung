@@ -536,7 +536,9 @@ public class PathExecutor implements IPathExecutor, Helper {
                 cancel();
                 return true;
             }
-            if (highWater.tick(pathPosition, currentMovementOriginalCostEstimate, Baritone.settings().movementTimeoutTicks.value)) {
+            // (and not in mid air either: it was over Dam's slime, the right block, when this let go of it, and came down on the
+            // glass. counting goes on, so it's as soon as there's something underfoot)
+            if (highWater.tick(pathPosition, currentMovementOriginalCostEstimate, Baritone.settings().movementTimeoutTicks.value) && (canCancel || ctx.player().onGround())) {
                 // bouncing between two movements resets ticksOnCurrent every bounce, so the check above never fires. the one
                 // we keep reaching and never get past is the one to blame
                 Movement stuck = (Movement) path.movements().get(highWater.high());

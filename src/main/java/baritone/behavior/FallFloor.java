@@ -365,6 +365,25 @@ public final class FallFloor {
         return false;
     }
 
+    /** Whether a block of this kind has put us back round x z, and none of the kind there has been fine to stand on. */
+    public static boolean badKind(net.minecraft.world.level.block.Block block, int x, int z) {
+        if (PATCHES.isEmpty() || !Baritone.settings().learnFallFloor.value) {
+            return false;
+        }
+        boolean bad = false;
+        for (Patch p : PATCHES) {
+            bad |= p.block() == block && Math.abs(p.x() - x) <= AROUND && Math.abs(p.z() - z) <= AROUND;
+        }
+        if (bad) {
+            for (Fine f : FINE) {
+                if (f.block() == block && Math.abs(net.minecraft.core.BlockPos.getX(f.cell()) - x) <= AROUND && Math.abs(net.minecraft.core.BlockPos.getZ(f.cell()) - z) <= AROUND) {
+                    return false;
+                }
+            }
+        }
+        return bad;
+    }
+
     // standing on block (in cell y - 1, feet at y) at x z is somewhere the server puts us back from
     public static boolean stoodFine(net.minecraft.world.level.block.Block block, long cell) {
         return FINE.contains(new Fine(block, cell));

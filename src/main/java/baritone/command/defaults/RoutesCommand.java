@@ -119,7 +119,7 @@ public class RoutesCommand extends Command {
         return readEntry(dir, name, "trace.csv");
     }
 
-    private static String readEntry(Path dir, String name, String entry) throws IOException {
+    public static String readEntry(Path dir, String name, String entry) throws IOException {
         Path folder = dir.resolve(name);
         if (Files.isRegularFile(folder.resolve(entry))) {
             return Files.readString(folder.resolve(entry));
@@ -143,7 +143,10 @@ public class RoutesCommand extends Command {
     // the ticks in water or on a ladder (by the recording's own blocks, for the world the ticks are in): 2 for those, so the
     // swim up a hanging water block or the climb up a ladder is on the trail too, not a gap
     static void floating(List<double[]> ticks, String blocksJson) {
-        com.google.gson.JsonObject o = com.google.gson.JsonParser.parseString(blocksJson).getAsJsonObject();
+        floating(ticks, com.google.gson.JsonParser.parseString(blocksJson).getAsJsonObject());
+    }
+
+    public static void floating(List<double[]> ticks, com.google.gson.JsonObject o) {
         com.google.gson.JsonArray palette = o.getAsJsonArray("palette");
         boolean[] floaty = new boolean[palette.size()];
         for (int i = 0; i < floaty.length; i++) {

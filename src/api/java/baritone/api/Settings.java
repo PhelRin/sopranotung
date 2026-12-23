@@ -892,10 +892,16 @@ public final class Settings {
     /**
      * On a parkour course: when a path can't be found all the way to an exact goal nearby, stand still and work out the
      * whole way through, jump by jump, before setting off, instead of going as near as it can and seeing from there. A few
-     * seconds, more on a long hard one. A remembered way (useRouteMemory) is followed instead once this one's had a fall, or
-     * finds nothing. Needs allowTungstenJumps, and allowBreak off.
+     * seconds, more on a long hard one. A remembered way (useRouteMemory) is followed only if this finds nothing. Needs
+     * allowTungstenJumps, and allowBreak off.
      */
     public final Setting<Boolean> scoutCourses = new Setting<>(true);
+
+    /**
+     * Let your recordings (#record) say what's course and what isn't: at a course that's been recorded, in whichever copy of it
+     * the server has put you, the way goes by the kinds of block the recording stood on. #routes forget doesn't touch it.
+     */
+    public final Setting<Boolean> useRecordings = new Setting<>(true);
 
     /**
      * How many more times a #goto asks again when no path is found from where it's standing, a couple of seconds apart,

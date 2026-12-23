@@ -30,6 +30,9 @@ public class ScoutDebug {
         Assume.assumeTrue("set SCOUT_JSON", json != null);
         ItemFixture.boot();
         String tables = System.getenv("SCOUT_TABLES"); // (a baritone folder: its jump tables, instead of working them out meanwhile)
+        if (System.getenv("SCOUT_RECORDINGS") != null) { // (a recordings folder: a course somebody's recorded, not a new one)
+            baritone.behavior.KnownCourses.setDirectory(java.nio.file.Path.of(System.getenv("SCOUT_RECORDINGS")));
+        }
         if (tables != null) {
             baritone.pathing.movement.movements.MovementNeo.setTableFile(java.nio.file.Path.of(tables, "neo-table.txt"));
             baritone.pathing.movement.movements.MovementMomentum.setTableFile(java.nio.file.Path.of(tables, "momentum-table.txt"));

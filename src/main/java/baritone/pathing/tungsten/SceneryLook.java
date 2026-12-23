@@ -21,6 +21,7 @@ import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.utils.BetterBlockPos;
 import baritone.behavior.FallFloor;
+import baritone.behavior.KnownCourses;
 import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.MovementHelper;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -59,6 +60,13 @@ final class SceneryLook {
     // a block further down than both ends of the course
     private static final double DOWN = 100;
 
+    // a kind of block the recordings of this course never stood on, somewhere they never went. not a no: a recording can have
+    // left out a stretch
+    private static final double NOT_COURSE = 2500;
+    // a kind that's put us back round here, and never once been fine: what one block of it did the next will do (Endurance's
+    // oak, four times one after the other). not a no either: River's logs, in the trees and in the course
+    private static final double PUT_US_BACK = 1200;
+
     static final class Piece {
         final Block block;
         int size;
@@ -78,6 +86,8 @@ final class SceneryLook {
     private final int line;
     // what the whole course looks to be made of, if it's one thing
     private final Block colour;
+    // what the recordings say, if this course is one of them
+    final KnownCourses.Course course;
 
     SceneryLook(CalculationContext context, BetterBlockPos start, Goal goal) {
         this.context = context;
@@ -85,6 +95,7 @@ final class SceneryLook {
         this.goal = goal instanceof GoalBlock g ? g : null;
         this.line = this.goal == null ? start.y : Math.min(start.y, this.goal.y);
         Piece from = under(start.x, start.y, start.z), to = this.goal == null || !context.isLoaded(this.goal.x, this.goal.z) ? null : under(this.goal.x, this.goal.y, this.goal.z);
+        this.course = KnownCourses.at((x, y, z) -> context.isLoaded(x, z) ? context.get(x, y, z).getBlock() : null, start, this.goal == null ? start : new BetterBlockPos(this.goal.x, this.goal.y, this.goal.z));
         this.colour = from != null && to != null && from.block == to.block && looseBits(from.block) ? from.block : null;
     }
 
@@ -93,6 +104,17 @@ final class SceneryLook {
         // further down than both ends of it is towards where a fall puts you back
         double down = y < fy && y < line ? DOWN * (Math.min(fy, line) - y) : 0;
         Piece p = under(x, y, z);
+        if (course != null) {
+            if (course.cells().contains(BlockPos.asLong(x, y, z))) {
+                return 0; // (somebody's stood right here and gone on)
+            }
+            Block on = p == null ? edgeOf(x, y, z) : p.block;
+            if (on == null || p != null && (p.known || atAnEnd(p, x, y, z))) {
+                return down;
+            }
+            // (of a kind that's course, but a whole beach of it: that much looks like what it looks like)
+            return down + (course.floors().contains(on) ? p == null ? 0 : look(p) : NOT_COURSE);
+        }
         if (p == null && colour != null) {
             // nothing under it: stood on the edge of the block next door. on a course all of one thing that had better be it
             // (Wheat, orange from start to finish: on the lip of an upside down stair on somebody's balcony, and it put us
@@ -107,6 +129,7 @@ final class SceneryLook {
         Piece from = under(fx, fy, fz);
         // (a course mostly goes on in what it's made of: a little for changing, to choose between two ways as good as each other)
         double change = colour != null ? p.block == colour ? 0 : OFF_COLOUR : from != null && from.block != p.block ? CHANGE : 0;
+        change += FallFloor.badKind(p.block, x, z) ? PUT_US_BACK : 0;
         return down + change + (look > 0 && from == p ? Math.min(look, SAME_PIECE) : look);
     }
 
@@ -147,7 +170,12 @@ final class SceneryLook {
     /** Whether the ground at x y z looks like what puts you back: stepping stones level with the water are jumped between. */
     boolean notGround(int x, int y, int z) {
         Piece p = under(x, y, z);
-        return p != null && !p.known && look(p) > 0 && !atAnEnd(p, x, y, z);
+        return p != null && !p.known && (look(p) > 0 || wrong(p.block, x, y, z)) && !atAnEnd(p, x, y, z);
+    }
+
+    // of a kind that isn't course, as far as anyone knows
+    boolean wrong(Block on, int x, int y, int z) {
+        return course == null ? FallFloor.badKind(on, x, z) : !course.floors().contains(on) && !course.cells().contains(BlockPos.asLong(x, y, z));
     }
 
     private double brushed(BetterBlockPos a, BetterBlockPos b, int x, int y, int z) {
@@ -157,7 +185,8 @@ final class SceneryLook {
         Block block = context.get(x, y, z).getBlock();
         Piece p = piece(x, y, z, block);
         // (along the same piece as either end of it is no news)
-        return p.known || atAnEnd(p, x, y + 1, z) || TungstenJumps.bouncy(context.get(x, y, z)) || p == under(a.x, a.y, a.z) || p == under(b.x, b.y, b.z) ? 0 : look(p);
+        return p.known || atAnEnd(p, x, y + 1, z) || TungstenJumps.bouncy(context.get(x, y, z)) || p == under(a.x, a.y, a.z) || p == under(b.x, b.y, b.z) ? 0
+                : Math.max(look(p), wrong(block, x, y + 1, z) ? course == null ? PUT_US_BACK : NOT_COURSE : 0);
     }
 
     double look(Piece p) {
