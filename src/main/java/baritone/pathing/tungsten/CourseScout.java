@@ -105,8 +105,6 @@ public final class CourseScout {
         TungstenJumps.Jump jump;
         double doubt;
         boolean rehearsed;
-        // somebody's been from the one to the other (KnownCourses): worth as long a look as anything gets
-        boolean recorded;
         // ticks played out the last time it was looked into (for the log)
         volatile long worked;
         // what it costs for having been missed in the game before (RouteMemory)
@@ -487,10 +485,45 @@ public final class CourseScout {
                 }
             }
         }
+        twoUp(n, out);
         squeezes(n, out);
         bounces(n, out);
         recorded(n, out);
         return out;
+    }
+
+    // two up, which no jump is, by way of something to stand on that isn't a place of its own: the top of a ladder with a
+    // fence post on it (Ledges). where there's a post or a ladder right by it, and dear: a long look, and mostly no
+    private void twoUp(Node n, List<Edge> out) {
+        for (int dx = -TWO_UP_FAR; dx <= TWO_UP_FAR; dx++) {
+            for (int dz = -TWO_UP_FAR; dz <= TWO_UP_FAR; dz++) {
+                int x = n.x + dx, y = n.y + 2, z = n.z + dz;
+                if (dx * dx + dz * dz > TWO_UP_FAR * TWO_UP_FAR || !stand(x, y, z) || TungstenJumps.rimNode(context, x, y, z) || !foothold(n, x, y, z)) {
+                    continue;
+                }
+                Edge e = edge(n, node(x, y, z), JUMP, 8 + Math.hypot(dx, dz) * ActionCosts.SPRINT_ONE_BLOCK_COST, NOT_BY_RULE);
+                e.doubt = TWO_UP_DOUBT;
+                e.missed += ground(n, x, y, z);
+                out.add(e);
+                e.to.in.add(e);
+            }
+        }
+    }
+
+    private static final int TWO_UP_FAR = 6;
+    private static final double TWO_UP_DOUBT = 400;
+
+    // beside x y z and a step or so under it, on n's side: a fence post or the like with a ladder under it
+    private boolean foothold(Node n, int x, int y, int z) {
+        for (int ox = -1; ox <= 1; ox++) {
+            for (int oz = -1; oz <= 1; oz++) {
+                if ((ox != 0 || oz != 0) && Math.hypot(x + ox - n.x, z + oz - n.z) <= Math.hypot(x - n.x, z - n.z) + 0.01
+                        && TungstenJumps.post(context, x + ox, y - 2, z + oz) && MovementHelper.isClimbable(context.get(x + ox, y - 3, z + oz).getBlock())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     // how many places on along a recorded way are looked at from a spot on it, and how far off they can be
@@ -531,7 +564,6 @@ public final class CourseScout {
         for (Node t : to) {
             Edge e = edge(n, t, JUMP, 8 + Math.hypot(t.x - n.x, t.z - n.z) * ActionCosts.SPRINT_ONE_BLOCK_COST, GUESS);
             e.doubt = RECORDED_DOUBT;
-            e.recorded = true;
             e.missed += ground(n, t.x, t.y, t.z);
             out.add(e);
             t.in.add(e);
@@ -712,7 +744,7 @@ public final class CourseScout {
             asked.add(pool.submit(() -> {
                 // (a bounce that goes is found in a fraction of a second, one that doesn't takes seconds to say so)
                 // the full search the same: most of what it finds it finds soon
-                long before = PlayerSim.ticks(), most = isQuick ? e.kind == BOUNCE ? QUICK_BOUNCE : QUICK : stage == NOT_AT_A_GLANCE && !e.recorded ? DEEP : HARDEST;
+                long before = PlayerSim.ticks(), most = isQuick ? e.kind == BOUNCE ? QUICK_BOUNCE : QUICK : stage == NOT_AT_A_GLANCE ? DEEP : HARDEST;
                 TungstenSearch.CANCELLED.set(() -> PlayerSim.ticks() - before > most || cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()
                         || System.currentTimeMillis() > until);
                 try {

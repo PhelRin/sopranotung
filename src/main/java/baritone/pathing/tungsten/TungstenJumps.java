@@ -1175,7 +1175,7 @@ public final class TungstenJumps {
         return false;
     }
 
-    private static boolean post(CalculationContext context, int x, int y, int z) {
+    static boolean post(CalculationContext context, int x, int y, int z) {
         BlockState state = context.get(x, y, z);
         if (state.isAir() || MovementHelper.isClimbable(state.getBlock()) || !state.getFluidState().isEmpty()) {
             return false;
