@@ -441,12 +441,15 @@ public final class JumpPolicy {
         return true;
     }
 
-    // further out of the bottom of the water that's holding us than HANG, only the head still in it
+    // caught at the bottom of a tall column, further out of it than this: there's a hop that goes in higher up, or there isn't
+    // and a block of water on its own is all there is (catches). Aqua 3's last one: 30.19, and 30 is where it puts you back
+    private static final double COLUMN_HANG = 1.0;
+
     private static boolean hangsOut(PlayerSim sim, SimState now, Landing land) {
         int x = (int) Math.floor(land.centerX()), z = (int) Math.floor(land.centerZ());
         for (int y = (int) Math.floor(now.y); y <= now.y + 1.8; y++) {
             if (sim.world().water(x, y, z) >= 0) {
-                return now.y < y - HANG;
+                return y < land.y() - 2 && now.y < y - COLUMN_HANG;
             }
         }
         return false;
