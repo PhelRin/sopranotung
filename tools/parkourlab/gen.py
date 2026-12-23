@@ -1256,7 +1256,9 @@ def level_functions(fn, levels, tellraw):
             ]
         fn["tick"] += [
             f"execute as @e[type=marker,tag={mk}] at @s as @a[tag={tag},distance=..1.5] run function {PACK}:level/{lv.name}/at_cp",
-            f"execute as @a[tag={tag}] at @s if entity @s[y=-64,dy={lv.fall_y + 64}] run function {PACK}:level/{lv.name}/fell",
+            # (a volume is dy + 1 tall: feet at fall_y or under it, not anywhere in the block above. a player dips a good way
+            # under the water that catches them)
+            f"execute as @a[tag={tag}] at @s if entity @s[y=-63.999,dy={lv.fall_y + 63}] run function {PACK}:level/{lv.name}/fell",
             # in lava is a fall too (with fire resistance on, so it only puts you back)
             f"execute as @a[tag={tag}] at @s if block ~ ~ ~ minecraft:lava run function {PACK}:level/{lv.name}/fell",
         ] + [f"execute as @a[tag={tag}] at @s if entity @s[nbt={{OnGround:1b}}] if block ~ ~-0.2 ~ minecraft:{b} run function {PACK}:level/{lv.name}/fell"

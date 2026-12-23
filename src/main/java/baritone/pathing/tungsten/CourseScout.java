@@ -119,7 +119,9 @@ public final class CourseScout {
             this.cost = cost;
             this.stage = stage;
             this.like = like;
-            this.missed = Math.min(MISSED_MOST, MISSED * baritone.behavior.RouteMemory.penalty(from.x, from.y, from.z, to.x, to.y, to.z));
+            int never = baritone.behavior.RouteMemory.neverLanded(from.x, from.y, from.z, to.x, to.y, to.z);
+            this.missed = never > 0 ? NEVER[Math.min(never, NEVER.length) - 1]
+                    : Math.min(MISSED_MOST, MISSED * baritone.behavior.RouteMemory.penalty(from.x, from.y, from.z, to.x, to.y, to.z));
         }
 
         double price() {
@@ -180,30 +182,10 @@ public final class CourseScout {
     static final long SCOUT_MS = 120_000;
     static final int SCOUT_RANGE = 256;
 
-    // where we're going, and how often we'd been put back when we first set off for it
-    private record Bound(Goal goal, int putBacks) {}
-
-    private static volatile Bound bound;
-
-    private static synchronized boolean fellOnTheWayTo(Goal goal) {
-        int now = baritone.behavior.FallFloor.putBacks();
-        if (bound == null || !bound.goal().equals(goal) || now < bound.putBacks()) {
-            bound = new Bound(goal, now);
-        }
-        return now > bound.putBacks();
-    }
-
     /** Whether the way to goal is one to scout: an exact spot, not far, no digging to it, and nothing says it's no use. */
     public static boolean wanted(CalculationContext context, BetterBlockPos from, Goal goal) {
         if (!baritone.Baritone.settings().scoutCourses.value || !context.allowTungstenJumps || context.allowBreak
                 || !(goal instanceof baritone.api.pathing.goals.GoalBlock b)) {
-            return false;
-        }
-        if (context.routeGuide != null && (context.routeGuide.reachesGoal() || baritone.behavior.RouteMemory.recordedNear(from.x, from.z)) && fellOnTheWayTo(goal)) {
-            // (somebody's been all the way, or played this course and had it recorded, if only a stretch of it here, and our own
-            // way has put us back: the search follows them from now on. before that ours is the better one: a recording's a
-            // person's run with every detour in it, and a jump at a time, where this has the whole of it worked out and flown
-            // before it goes. all fifteen levels: 740 s against 942)
             return false;
         }
         if (Math.abs(b.x - from.x) > SCOUT_RANGE || Math.abs(b.z - from.z) > SCOUT_RANGE || !context.isLoaded(b.x, b.z)) {
@@ -342,6 +324,9 @@ public final class CourseScout {
     // a miss on a course is all the way back again: more than what it's worth to A* (RouteMemory.penalty)
     // (but never as bad as stepping on what puts us back: a jump that only goes one time in three is still the way)
     private static final double MISSED = 4, MISSED_MOST = 900;
+    // missed once, twice, three times and never landed yet: worked out the same way it goes the same way, and by then what it
+    // costs is more than anything that only looks wrong (River: the same jump off the same slime for five minutes)
+    private static final double[] NEVER = {400, 1500, 4000};
 
     private Edge edge(Node from, Node to, int kind, double cost, int stage) {
         long k = BlockPos.asLong(from.x >> 2, from.y >> 2, from.z >> 2) * 31 + BlockPos.asLong(to.x >> 2, to.y >> 2, to.z >> 2);
@@ -505,10 +490,93 @@ public final class CourseScout {
                 }
             }
         }
+        twoUp(n, out);
         squeezes(n, out);
         bounces(n, out);
+        recorded(n, out);
         return out;
     }
+
+    // two up, which no jump is, by way of something to stand on that isn't a place of its own: the top of a ladder with a
+    // fence post on it (Ledges). where there's a post or a ladder right by it, and dear: a long look, and mostly no
+    private void twoUp(Node n, List<Edge> out) {
+        for (int dx = -TWO_UP_FAR; dx <= TWO_UP_FAR; dx++) {
+            for (int dz = -TWO_UP_FAR; dz <= TWO_UP_FAR; dz++) {
+                int x = n.x + dx, y = n.y + 2, z = n.z + dz;
+                if (dx * dx + dz * dz > TWO_UP_FAR * TWO_UP_FAR || !stand(x, y, z) || TungstenJumps.rimNode(context, x, y, z) || !foothold(n, x, y, z)) {
+                    continue;
+                }
+                Edge e = edge(n, node(x, y, z), JUMP, 8 + Math.hypot(dx, dz) * ActionCosts.SPRINT_ONE_BLOCK_COST, NOT_BY_RULE);
+                e.doubt = TWO_UP_DOUBT;
+                e.missed += ground(n, x, y, z);
+                out.add(e);
+                e.to.in.add(e);
+            }
+        }
+    }
+
+    private static final int TWO_UP_FAR = 6;
+    private static final double TWO_UP_DOUBT = 400;
+
+    // beside x y z and a step or so under it, on n's side: a fence post or the like with a ladder under it
+    private boolean foothold(Node n, int x, int y, int z) {
+        for (int ox = -1; ox <= 1; ox++) {
+            for (int oz = -1; oz <= 1; oz++) {
+                if ((ox != 0 || oz != 0) && Math.hypot(x + ox - n.x, z + oz - n.z) <= Math.hypot(x - n.x, z - n.z) + 0.01
+                        && TungstenJumps.post(context, x + ox, y - 2, z + oz) && MovementHelper.isClimbable(context.get(x + ox, y - 3, z + oz).getBlock())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // how many places on along a recorded way are looked at from a spot on it, and how far off they can be
+    private static final int RECORDED = 4, RECORDED_FAR = 9;
+
+    // somebody's been from here to there, whatever the shape of it says: two up by way of a fence post over a ladder is no
+    // jump anyone would think of, and the only way on from Dam's wool
+    private void recorded(Node n, List<Edge> out) {
+        if (look.course == null) {
+            return;
+        }
+        java.util.Set<Node> to = new java.util.LinkedHashSet<>();
+        for (long[] way : look.course.ways()) {
+            for (int i = 0; i < way.length; i++) {
+                if (BlockPos.getY(way[i]) != n.y || Math.abs(BlockPos.getX(way[i]) - n.x) + Math.abs(BlockPos.getZ(way[i]) - n.z) > 1) {
+                    continue;
+                }
+                for (int j = i + 1, found = 0; j < way.length && found < RECORDED; j++) {
+                    int x = BlockPos.getX(way[j]), y = BlockPos.getY(way[j]), z = BlockPos.getZ(way[j]);
+                    if (Math.hypot(x - n.x, z - n.z) > RECORDED_FAR) {
+                        break;
+                    }
+                    boolean here = false;
+                    for (int d = 0; d < 5; d++) { // (or right beside it: it goes by the cell the feet are in)
+                        int nx = x + (d == 1 ? 1 : d == 2 ? -1 : 0), nz = z + (d == 3 ? 1 : d == 4 ? -1 : 0);
+                        if ((nx != n.x || nz != n.z) && (y <= n.y + 1 || TungstenJumps.ledgeCandidate(context, n.x, n.y, n.z, nx - n.x, y - n.y, nz - n.z)) && stand(nx, y, nz)) {
+                            to.add(node(nx, y, nz));
+                            here = true;
+                        }
+                    }
+                    found += here ? 1 : 0;
+                }
+            }
+        }
+        for (Edge e : out) {
+            to.remove(e.to);
+        }
+        for (Node t : to) {
+            Edge e = edge(n, t, JUMP, 8 + Math.hypot(t.x - n.x, t.z - n.z) * ActionCosts.SPRINT_ONE_BLOCK_COST, GUESS);
+            e.doubt = RECORDED_DOUBT;
+            e.missed += ground(n, t.x, t.y, t.z);
+            out.add(e);
+            t.in.add(e);
+        }
+    }
+
+    // (after what's an ordinary jump)
+    private static final double RECORDED_DOUBT = 40;
 
     // under something low that a player standing on this floor just fits under (a top slab over a row of bottom slabs), which
     // the grid's whole blocks say is shut: straight through to the first place with room to stand
@@ -675,6 +743,8 @@ public final class CourseScout {
             SnapshotCollision snap = NeoSearches.snapshot(world, src, land, region, e.kind == BOUNCE ? NeoSearches.BOUNCE_LEAP : NeoSearches.NEO);
             double[] via = via(e, land);
             boolean isQuick = stage == NOT_BY_RULE;
+            SnapshotCollision ledges = !isQuick && TungstenJumps.ledgeCandidate(context, src.x, src.y, src.z, e.to.x - src.x, e.to.y - src.y, e.to.z - src.z) && !land.grab()
+                    ? ledgesRound(src) : null;
             batch.add(e);
             asked.add(pool.submit(() -> {
                 // (a bounce that goes is found in a fraction of a second, one that doesn't takes seconds to say so)
@@ -683,7 +753,7 @@ public final class CourseScout {
                 TungstenSearch.CANCELLED.set(() -> PlayerSim.ticks() - before > most || cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()
                         || System.currentTimeMillis() > until);
                 try {
-                    return look(e.kind, snap, src, at[2], land, region, via, isQuick);
+                    return look(e.kind, snap, ledges, src, at[2], land, region, via, isQuick);
                 } catch (RuntimeException ex) {
                     return null;
                 } finally {
@@ -887,7 +957,23 @@ public final class CourseScout {
         return corner != null ? corner : land.grab() ? null : TungstenJumps.bounceBeside(context, src.x, src.y, src.z, dx, dz);
     }
 
-    private static TungstenSearch.Plan look(int kind, SnapshotCollision snap, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Region region,
+    // the blocks round src for a chain of ledges, with what puts us back marked: one copy for every landing it's asked about
+    // from there, so what's worked out for one is there for the next (Ledges)
+    private SnapshotCollision ledgesRound(BetterBlockPos src) {
+        return ledgesRound.computeIfAbsent(src, s -> {
+            SnapshotCollision c = NeoSearches.ledgesRound(world, s);
+            c.markBad((x, y, z) -> {
+                net.minecraft.world.level.block.state.BlockState b = context.get(x, y, z);
+                return !b.isAir() && !TungstenJumps.bouncy(b)
+                        && (baritone.behavior.FallFloor.deadly(b.getBlock(), x, y + 1, z) || look.wrong(b.getBlock(), x, y + 1, z));
+            });
+            return c;
+        });
+    }
+
+    private final Map<BetterBlockPos, SnapshotCollision> ledgesRound = new HashMap<>();
+
+    private static TungstenSearch.Plan look(int kind, SnapshotCollision snap, SnapshotCollision ledges, BetterBlockPos src, double floorY, Landing land, TungstenSearch.Region region,
                                             double[] via, boolean isQuick) {
         if (kind == BOUNCE) {
             return NeoSearches.solveBounce(snap, src, floorY, land, region, via);
@@ -907,7 +993,7 @@ public final class CourseScout {
                 NeoSearches.QUICK.set(false);
             }
         }
-        TungstenSearch.Plan chain = land.grab() ? null : Ledges.plan(snap, src, floorY, land);
+        TungstenSearch.Plan chain = ledges == null ? null : Ledges.plan(ledges, src, floorY, land);
         return chain != null ? chain : NeoSearches.solve(snap, src, floorY, land, region, via);
     }
 }

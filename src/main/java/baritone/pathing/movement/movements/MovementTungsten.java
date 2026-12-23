@@ -92,6 +92,11 @@ public class MovementTungsten extends Movement implements CurvedMovement {
     private int waitTicks, stuckTicks;
     // ticks spent holding on to a ladder we've just caught (see DONE)
     private int gripTicks;
+    // ticks spent letting slime we've come down on settle (see DONE), and the most of them
+    private int settleTicks;
+    private static final int SETTLE_MOST = 60;
+    // whatever bounce we came onto src with is over (or it isn't slime we go from)
+    private boolean stillOnSlime;
     // stopping on the top of the ladder we went for (see updateState)
     private int topTicks;
     // stood on the ground at some point since this movement started (see the climb up onto src in updateState)
@@ -192,7 +197,8 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         }
         searching = null;
         searched = false;
-        waitTicks = stuckTicks = gripTicks = topTicks = 0;
+        waitTicks = stuckTicks = gripTicks = settleTicks = topTicks = 0;
+        stillOnSlime = false;
         stoodOn = false;
     }
 
@@ -242,6 +248,16 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         return false;
     }
 
+    // this tick's keys are the pilot's. (space held over them, every tick we were under dest's height: it sank a bit for a run
+    // at the top of the water, or meant to, and hopped off the top of a bob instead, and into Aqua 3's last column so low that
+    // only the head was in it)
+    private boolean pilotKeys;
+
+    @Override
+    protected boolean ownWaterKeys() {
+        return pilotKeys;
+    }
+
     @Override
     public boolean safeToCancel(MovementState state) {
         // anything on the ground before we've left it is fine to interrupt, the flight very much isn't
@@ -250,6 +266,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
 
     @Override
     public MovementState updateState(MovementState state) {
+        pilotKeys = false;
         super.updateState(state);
         if (state.getStatus() != MovementStatus.RUNNING) {
             return state;
@@ -271,6 +288,22 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             logDebug("tungsten jump: fell");
             dumpTrace("fell");
             return state.setStatus(MovementStatus.UNREACHABLE);
+        }
+        if (pilot == null && !stillOnSlime && carry < 0 && TungstenJumps.bouncy(BlockStateInterface.get(ctx, src.below()))) {
+            // come onto the slime we go from by a step or a hop of the grid's, and still going up and down on it: the jump's
+            // worked out from stood on it, and out of the middle of a bounce it's short (River, into the side of the next
+            // slime). sneaking takes the bounce out of it
+            double ox = src.x + 0.5 - player.getX(), oz = src.z + 0.5 - player.getZ();
+            if (Math.abs(ox) < 0.8 && Math.abs(oz) < 0.8 && player.getY() > src.y - 0.1
+                    && !(player.onGround() && Math.abs(player.getDeltaMovement().y) < 0.08) && settleTicks++ < SETTLE_MOST) {
+                if (ox * ox + oz * oz > 0.3 * 0.3) {
+                    state.setTarget(new MovementState.MovementTarget(new Rotation(Keys.yaw(ox, oz), ctx.playerRotations().getPitch()), false));
+                    state.setInput(Input.MOVE_FORWARD, true);
+                }
+                return state.setInput(Input.SNEAK, true);
+            }
+            stillOnSlime = true;
+            settleTicks = 0;
         }
         if (pilot == null) {
             // from where in src the floor is (the middle, mostly; the top of a ladder's along one side, a pillar's rim is
@@ -308,6 +341,13 @@ public class MovementTungsten extends Movement implements CurvedMovement {
             // in the water column it was aiming for: that's it, the swim on out of it is the next movement's. (bobbing at
             // the top of a hanging column of water waiting for the rule to agree took two minutes a go on Desert)
             RouteMemory.jumped(src, dest, true);
+            return state.setStatus(MovementStatus.SUCCESS);
+        }
+        if (settleTicks > 0) {
+            // down on slime and thrown back up off it (see DONE): sneaking takes the bounce out of it the next time down
+            if ((!player.onGround() || Math.abs(player.getDeltaMovement().y) > 0.08 || player.getDeltaMovement().horizontalDistance() > 0.03) && settleTicks++ < SETTLE_MOST) {
+                return state.setInput(Input.SNEAK, true);
+            }
             return state.setStatus(MovementStatus.SUCCESS);
         }
         if (gripTicks > 0) {
@@ -354,6 +394,7 @@ public class MovementTungsten extends Movement implements CurvedMovement {
         }
         switch (d.status()) {
             case PRESS:
+                pilotKeys = true;
                 return press(state, d.keys());
             case DONE:
                 if (TRACE_DONE) {
@@ -370,6 +411,12 @@ public class MovementTungsten extends Movement implements CurvedMovement {
                 }
                 if (pilot.flew()) {
                     RouteMemory.jumped(src, dest, true);
+                }
+                if (player.getDeltaMovement().y > 0.08 && TungstenJumps.bouncy(BlockStateInterface.get(ctx, dest.below()))) {
+                    // the slime was where this one ends, and it's thrown us up again: whatever comes next was worked out from
+                    // stood on it, not from half way up (River's second slime, Dam's between the pillars: off the side every time)
+                    settleTicks = 1;
+                    return state.setInput(Input.SNEAK, true);
                 }
                 return state.setStatus(MovementStatus.SUCCESS);
             case STUCK:

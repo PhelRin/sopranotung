@@ -227,7 +227,10 @@ public final class JumpPilot {
 
     public Decision tick(PlayerSim live) {
         boolean was = JumpPolicy.FLYING.get();
-        JumpPolicy.FLYING.set(!live.onGround && !live.copy().waterNow());
+        // (still treading water is no flight, at the top of the bob either, a tick or two out of it: it was let go from there
+        // every time, by the easy rule, into a column that only just caught it)
+        boolean treading = memo == null && waterHeld >= 0 && live.vy > -0.3 && waterUnder(live);
+        JumpPolicy.FLYING.set(!live.onGround && !live.copy().waterNow() && !treading);
         try {
             return tick0(live);
         } finally {
@@ -327,6 +330,7 @@ public final class JumpPilot {
         }
         if (memo == null) {
             memo = new JumpPolicy.Memo();
+            memo.live = true;
             memo.phase = JumpPolicy.Phase.AIR;
             memo.peakY = Double.isNaN(groundY) ? live.y : Math.max(groundY, live.y);
             // going round a wall: the steering that looks ahead (see JumpPolicy.neoAirTick)

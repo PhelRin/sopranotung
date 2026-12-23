@@ -443,6 +443,26 @@ public final class RouteMemory {
         return cellCount() - before;
     }
 
+    // the ways a recording's ticks come to, in the recording's own coordinates and without remembering any of them
+    static synchronized List<long[]> waysOf(List<double[]> ticks) {
+        List<Trail> had = new ArrayList<>(TRAILS);
+        boolean was = dirty;
+        int version = trailVersion;
+        learn(ticks, 0, 0, 0);
+        List<long[]> out = new ArrayList<>();
+        for (Trail t : TRAILS) {
+            if (had.stream().noneMatch(h -> h == t)) {
+                out.add(t.cells.toLongArray());
+            }
+        }
+        TRAILS.clear();
+        TRAILS.addAll(had);
+        GUIDES.clear();
+        dirty = was;
+        trailVersion = version;
+        return out;
+    }
+
     // a trail as it is, cell by cell (tests and tools: a routes.json's trail checked offline)
     public static synchronized void remember(List<BetterBlockPos> cells) {
         Trail t = new Trail();
@@ -519,6 +539,17 @@ public final class RouteMemory {
         }
         double missRate = v[1] / (double) (v[0] + v[1]);
         return missRate * MISS_PENALTY * Math.min(v[1], 5);
+    }
+
+    /** How often that jump's been missed in the game, when it's never once landed; 0 when it has. */
+    public static int neverLanded(int x, int y, int z, int tx, int ty, int tz) {
+        if (JUMPS.isEmpty() || !Baritone.settings().useRouteMemory.value) {
+            return 0;
+        }
+        synchronized (RouteMemory.class) {
+            int[] v = JUMPS.get(jumpKey(x, y, z, tx, ty, tz));
+            return v == null || v[0] > 0 ? 0 : v[1];
+        }
     }
 
     static final double MISS_PENALTY = 20;

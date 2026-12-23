@@ -133,6 +133,8 @@ public final class JumpPolicy {
         // took off from something slippery (ice): the run up's limits are longer, see ICE_RUN
         boolean slip;
         private boolean slipKnown;
+        // the player's own flight and what's left of it, not one being thought about: it's in the air, and takes what it gets
+        boolean live;
         // started in water (a jump out of a water block): swimming up it first, until we're out (see swimTick)
         int water; // 0 not known yet, 1 swimming, 2 out of it now, 3 never was
         int swimTicks;
@@ -175,6 +177,7 @@ public final class JumpPolicy {
             m.sinkTo = sinkTo;
             m.noSink = noSink;
             m.jumped = jumped;
+            m.live = live;
             return m;
         }
 
@@ -231,6 +234,10 @@ public final class JumpPolicy {
                     // come down past the column with the top of us in the bottom of it: that's caught (it stops the fall),
                     // and space swims up into it from there, the way a player catches one from a block higher up and over
                     // (as far up it as it takes: a swim, not time in the air)
+                    if (!memo.live && hangsOut(sim, now, land)) {
+                        memo.fail("hangs out of the bottom of the water");
+                        return Keys.release(toward);
+                    }
                     return new PlayerSim.Controls(Math.abs(now.x - land.centerX()) > 0.15 || Math.abs(now.z - land.centerZ()) > 0.15 ? 1 : 0, 0, true, false, toward);
                 }
                 if (++memo.airTicks > MAX_AIR) {
@@ -437,6 +444,20 @@ public final class JumpPolicy {
         return true;
     }
 
+    // caught at the bottom of a tall column, further out of it than this: there's a hop that goes in higher up, or there isn't
+    // and a block of water on its own is all there is (catches). Aqua 3's last one: 30.19, and 30 is where it puts you back
+    private static final double COLUMN_HANG = 1.0;
+
+    private static boolean hangsOut(PlayerSim sim, SimState now, Landing land) {
+        int x = (int) Math.floor(land.centerX()), z = (int) Math.floor(land.centerZ());
+        for (int y = (int) Math.floor(now.y); y <= now.y + 1.8; y++) {
+            if (sim.world().water(x, y, z) >= 0) {
+                return y < land.y() - 2 && now.y < y - COLUMN_HANG;
+            }
+        }
+        return false;
+    }
+
     private static final int CATCH_TICKS = 40;
     private static final double CATCH_SPARE = 0.1;
     // how far out of the bottom of the water the feet may hang before it's pulled us up: whatever puts you back is somewhere
@@ -450,7 +471,7 @@ public final class JumpPolicy {
     // the phase the state we were just handed puts us in
     private static void advance(SimState now, Landing land, Memo memo, Variant variant, PlayerSim sim) {
         if (land.water() && (memo.phase == Phase.AIR || memo.phase == Phase.RUN) && land.reached(now, 0)) {
-            if (catches(sim, land)) {
+            if (memo.live || catches(sim, land)) {
                 memo.phase = Phase.DONE; // in the water: no settling, it holds us up
             } else {
                 memo.fail("goes straight through the water");

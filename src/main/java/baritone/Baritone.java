@@ -125,6 +125,7 @@ public class Baritone implements IBaritone {
 
         MovementNeo.setTableFile(this.directory.resolve("neo-table.txt"));
         MovementMomentum.setTableFile(this.directory.resolve("momentum-table.txt"));
+        baritone.behavior.KnownCourses.setDirectory(this.directory.resolve("recordings"));
 
         // Define this before behaviors try and get it, or else it will be null and the builds will fail!
         this.playerContext = new BaritonePlayerContext(this, mc);

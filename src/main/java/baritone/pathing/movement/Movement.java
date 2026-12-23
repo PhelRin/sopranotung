@@ -202,7 +202,7 @@ public abstract class Movement implements IMovement, MovementHelper {
                 // us or below and that never lets go of the bottom, so running low on air goes up no matter where dest is
                 if (lowRoof()) {
                     obeyLowRoof();
-                } else if (ctx.player().position().y < dest.y + BOB_CLEARANCE || Surfacing.wantsAir(ctx.player())) {
+                } else if (!ownWaterKeys() && ctx.player().position().y < dest.y + BOB_CLEARANCE || Surfacing.wantsAir(ctx.player())) {
                     currentState.setInput(Input.JUMP, true);
                 }
             }
@@ -308,6 +308,11 @@ public abstract class Movement implements IMovement, MovementHelper {
                 return true;
             }
         }
+        return false;
+    }
+
+    /** Whether this movement has worked out itself, this tick, what to press in the water: no bobbing over the top of it. */
+    protected boolean ownWaterKeys() {
         return false;
     }
 

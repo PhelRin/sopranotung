@@ -206,9 +206,7 @@ public final class NeoSearches {
     static TungstenSearch.Plan lookup(CollisionProvider world, BetterBlockPos src, double floorY, Landing land, double[] via,
                                       int kind, boolean schedule) {
         // a ledge chain looks at everything round src (Ledges keeps that for every landing it's asked about)
-        TungstenSearch.Region region = kind == LEDGES
-                ? TungstenSearch.Region.around(src.x + 0.5, src.z + 0.5, src.x + 0.5, src.z + 0.5, src.y - 6, Ledges.REACH + 1)
-                : region(src, land);
+        TungstenSearch.Region region = kind == LEDGES ? ledgesRegion(src) : region(src, land);
         long srcKey = BetterBlockPos.longHash(src), destKey = BetterBlockPos.longHash(land.x(), land.y(), land.z());
         // what the answer depends on is the blocks round the jump: the same while none of their chunks has changed
         // (ChunkGens), a few lookups instead of reading and hashing every one of them each time A* asks (which was most of
@@ -297,6 +295,15 @@ public final class NeoSearches {
         }
         return new SnapshotCollision(world, Mth.floor(region.minX()) - 2, minY, Mth.floor(region.minZ()) - 2,
                 Mth.floor(region.maxX()) + 2, maxY, Mth.floor(region.maxZ()) + 2);
+    }
+
+    private static TungstenSearch.Region ledgesRegion(BetterBlockPos src) {
+        return TungstenSearch.Region.around(src.x + 0.5, src.z + 0.5, src.x + 0.5, src.z + 0.5, src.y - 6, Ledges.REACH + 1);
+    }
+
+    /** The blocks a chain of ledges from src could have to do with, wherever it's to. */
+    static SnapshotCollision ledgesRound(CollisionProvider world, BetterBlockPos src) {
+        return snapshot(world, src, new Landing(src.x, src.y, src.z, false, false, false, 0.5, 0.5, false), ledgesRegion(src), LEDGES);
     }
 
     private static long snapshotHash(CollisionProvider world, BetterBlockPos src, Landing land, TungstenSearch.Region region) {
