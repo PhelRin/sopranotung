@@ -330,6 +330,7 @@ public final class JumpPilot {
         }
         if (memo == null) {
             memo = new JumpPolicy.Memo();
+            memo.live = true;
             memo.phase = JumpPolicy.Phase.AIR;
             memo.peakY = Double.isNaN(groundY) ? live.y : Math.max(groundY, live.y);
             // going round a wall: the steering that looks ahead (see JumpPolicy.neoAirTick)

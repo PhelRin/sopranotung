@@ -133,6 +133,8 @@ public final class JumpPolicy {
         // took off from something slippery (ice): the run up's limits are longer, see ICE_RUN
         boolean slip;
         private boolean slipKnown;
+        // the player's own flight and what's left of it, not one being thought about: it's in the air, and takes what it gets
+        boolean live;
         // started in water (a jump out of a water block): swimming up it first, until we're out (see swimTick)
         int water; // 0 not known yet, 1 swimming, 2 out of it now, 3 never was
         int swimTicks;
@@ -175,6 +177,7 @@ public final class JumpPolicy {
             m.sinkTo = sinkTo;
             m.noSink = noSink;
             m.jumped = jumped;
+            m.live = live;
             return m;
         }
 
@@ -231,7 +234,7 @@ public final class JumpPolicy {
                     // come down past the column with the top of us in the bottom of it: that's caught (it stops the fall),
                     // and space swims up into it from there, the way a player catches one from a block higher up and over
                     // (as far up it as it takes: a swim, not time in the air)
-                    if (!FLYING.get() && hangsOut(sim, now, land)) {
+                    if (!memo.live && hangsOut(sim, now, land)) {
                         memo.fail("hangs out of the bottom of the water");
                         return Keys.release(toward);
                     }
