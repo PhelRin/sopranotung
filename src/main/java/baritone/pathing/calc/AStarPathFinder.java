@@ -43,6 +43,9 @@ import java.util.Optional;
  */
 public final class AStarPathFinder extends AbstractNodeCostSearch {
 
+    // (ten blocks of sprinting several times over)
+    private static final double SUSPECT_COST = 300;
+
     private final Favoring favoring;
     private final CalculationContext calcContext;
 
@@ -285,6 +288,8 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                         || baritone.behavior.FallFloor.deadly(calcContext.get(res.x, res.y - 1, res.z).getBlock(), res.x, res.y, res.z)) {
                     continue; // down on the floor a parkour level resets you from (Settings.avoidBelowY, FallFloor)
                 }
+                // (of a kind that has put us back, further off: not somewhere to go if there's anything else, but it may be all there is)
+                actionCost += SUSPECT_COST * baritone.behavior.FallFloor.suspect(calcContext.get(res.x, res.y - 1, res.z).getBlock(), res.x, res.y, res.z);
                 boolean offFloor = trailFloors != null && baritone.pathing.tungsten.TungstenJumps.offTrailFloor(calcContext, res.x, res.y, res.z);
                 if (offFloor && baritone.pathing.tungsten.TungstenJumps.standsAlongTheWay(calcContext, guide, res.x, res.y, res.z) < 0) {
                     if (++offFloorSkips <= 6 && System.getenv("SOPRANO_FLOOR_LOG") != null) {

@@ -134,7 +134,8 @@ def level(name, timeout, runs):
             if d:
                 done, falls = True, int(d.group(2))
                 break
-        res = {"run": r, "level": name, "done": done, "cp": best, "of": total, "falls": falls, "s": round(time.time() - t0)}
+        res = {"run": r, "level": name, "done": done, "cp": best, "of": total, "falls": falls, "s": round(time.time() - t0),
+               "put_back": len(re.findall(r"\[put back\] from", log_since(off))), "stepped_off": len(re.findall(r"INFO\]: \[CHAT\] .*stepping off to be put back", log_since(off)))}
         results.append(res)
         print(json.dumps(res), flush=True)
     cmd("#stop")

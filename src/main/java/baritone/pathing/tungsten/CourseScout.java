@@ -491,11 +491,32 @@ public final class CourseScout {
             }
         }
         twoUp(n, out);
+        roundAndUp(n, out);
         squeezes(n, out);
         bounces(n, out);
         recorded(n, out);
         return out;
     }
+
+    // the block one up on the far side of a pillar that's right in the way: round it, there's no going over. (straight across it's
+    // a neo and has to be on the level, and the rule for the rest wants a hole to leave over. Dam's last wool but three)
+    private void roundAndUp(Node n, List<Edge> out) {
+        for (int d = 0; d < 4; d++) {
+            int ox = d == 0 ? 1 : d == 1 ? -1 : 0, oz = d == 2 ? 1 : d == 3 ? -1 : 0;
+            int x = n.x + 2 * ox, y = n.y + 1, z = n.z + 2 * oz;
+            if (MovementHelper.fullyPassable(context, n.x + ox, n.y + 1, n.z + oz) || !stand(x, y, z) || TungstenJumps.rimNode(context, x, y, z)
+                    || !MovementHelper.fullyPassable(context, n.x + ox + oz, n.y + 1, n.z + oz + ox) && !MovementHelper.fullyPassable(context, n.x + ox - oz, n.y + 1, n.z + oz - ox)) {
+                continue;
+            }
+            Edge e = edge(n, node(x, y, z), JUMP, 8 + 4 * ActionCosts.SPRINT_ONE_BLOCK_COST, NOT_BY_RULE);
+            e.doubt = ROUND_DOUBT;
+            e.missed += ground(n, x, y, z);
+            out.add(e);
+            e.to.in.add(e);
+        }
+    }
+
+    private static final double ROUND_DOUBT = 200;
 
     // two up, which no jump is, by way of something to stand on that isn't a place of its own: the top of a ladder with a
     // fence post on it (Ledges). where there's a post or a ladder right by it, and dear: a long look, and mostly no
@@ -503,7 +524,7 @@ public final class CourseScout {
         for (int dx = -TWO_UP_FAR; dx <= TWO_UP_FAR; dx++) {
             for (int dz = -TWO_UP_FAR; dz <= TWO_UP_FAR; dz++) {
                 int x = n.x + dx, y = n.y + 2, z = n.z + dz;
-                if (dx * dx + dz * dz > TWO_UP_FAR * TWO_UP_FAR || !stand(x, y, z) || TungstenJumps.rimNode(context, x, y, z) || !foothold(n, x, y, z)) {
+                if (dx * dx + dz * dz > TWO_UP_FAR * TWO_UP_FAR || !stand(x, y, z) || TungstenJumps.rimNode(context, x, y, z) || !(foothold(n, x, y, z) || upALadder(n, dx, dz))) {
                     continue;
                 }
                 Edge e = edge(n, node(x, y, z), JUMP, 8 + Math.hypot(dx, dz) * ActionCosts.SPRINT_ONE_BLOCK_COST, NOT_BY_RULE);
@@ -513,6 +534,13 @@ public final class CourseScout {
                 e.to.in.add(e);
             }
         }
+    }
+
+    // a ladder or a vine that starts over our head, and the block it goes up to next door: a hop up into it (no grid move takes a
+    // ladder that hasn't a rung to start from)
+    private boolean upALadder(Node n, int dx, int dz) {
+        return Math.abs(dx) + Math.abs(dz) == 1 && !MovementHelper.isClimbable(context.get(n.x, n.y, n.z).getBlock())
+                && MovementHelper.isClimbable(context.get(n.x, n.y + 1, n.z).getBlock());
     }
 
     private static final int TWO_UP_FAR = 6;

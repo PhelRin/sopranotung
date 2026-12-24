@@ -1,10 +1,50 @@
-# Parkour Lab v9 (bot v27)
+# Parkour Lab v10 (bot v28)
 
-A test course for Soprano's parkour: 27 sections, each aimed at one kind of jump, with a finale that strings a bit of every section together, and three proper triple neos in a row after it. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
+A test course for Soprano's parkour: 28 sections, each aimed at one kind of jump, with a finale that strings a bit of every section together, and three proper triple neos in a row after it. Next to it, in rows to the south, the CubeCraft levels you recorded, rebuilt block for block, each a course of its own.
 
 The Lab is built at **x 1000, y 150, z 1000**, floating in the air, and runs east (+x) for about 955 blocks. Gold pads are checkpoints. Fall below y 140, or into lava, and you're put back on your last one.
 
-## What's new in bot v27 (same course; the levels put you back where the real ones do)
+## What's new in bot v28 (course v10: section 28 is new, nothing before it has moved)
+
+**The same block, deadly here and the course there.** Seen on a level nobody had recorded: glass that puts you back near the start, and the same glass further on is what you're meant to stand on. The bot died on the first, got to the second, and then went down by itself, with the server having done nothing. Section 28 ("The same glass") is that: glass straight ahead that puts you back, and then the same glass, joined to it, as the only way on.
+
+What was wrong:
+
+- **Finding out that a block is fine dropped the path in hand.** Whatever `FallFloor` learned, good or bad, cancelled the path, because learning something bad means having just been teleported. A block's known to be fine two seconds after it was stood on, so that was in the middle of the next jump or the one after. It only happened with a kind of block that had put us back before. Only a put back drops the path now (`FallFloor.learned`).
+- **One block was held against everything it's joined to**, up to 64 blocks off, and three of them against the whole kind. On a Dam the glass is one piece, from the lake up through every pillar. Now it's the block that did it, the ones right beside it and the floor it's part of that are ruled out. The rest of its kind only gets dearer (`suspect`), less so further off, and not at all once a nearer one has been fine.
+- The clock for "not getting past this movement" kept running through a put back, and ran out half way up the next go. It starts over.
+- A put back that taught it nothing new left the same path in place, and it made the same jump again, twelve times running. It plans again after every one.
+
+Two jumps the scout never thought of without a recording: round a pillar to a block one up behind it, and up into a ladder that starts over your head. With those there's a way through Dam that keeps off everything that puts you back.
+
+**The levels send you back to their start.** The server has no checkpoints in these; ours were where whoever recorded it had stood still for a bit, one of them a ledge there's no way off. (Practising from a stop with `/function parkourlab:level/<name>/cp/<n>` still puts you back on that stop.)
+
+**In game, one build, one try each** (harness/final28.sh), a fall is back to the start:
+
+| Level | nobody's recorded it | with its recording |
+|---|---|---|
+| Snow | 24 s | 30 s |
+| Candy | 24 s | 24 s |
+| Chess | 50 s | 36 s |
+| Dam | **200 s, 6 falls** (v27: not finished) | 68 s |
+| Aqua | 48 s | 34 s |
+| Aqua 3, the water part | 14 s | 14 s |
+| Hell | 48 s | 50 s |
+| Desert | 48 s | 50 s |
+| River | 28 s | 22 s |
+| Wheat | 38 s | 34 s |
+| Chess (hard) | 42 s | 48 s |
+| Desert 2 | 60 s | 56 s |
+| Endurance | 194 s, 1 fall | 186 s |
+| Endurance 2 | 92 s | 90 s |
+| Chess (harder) | 60 s | 58 s |
+| **All fifteen** | **970 s, all finished** | **800 s, 0 falls** |
+
+The Lab as one `#goto`: 28 sections in 311 s with one fall, onto section 28's bad glass, and then over the good glass to the finish. From its checkpoints (1 to 27): 374 s, 0 falls. Section 28 after dying on its glass on purpose, up to three times: four games, 11.7 to 11.8 s, 0 falls, one plan each. (v27 got through it too, but threw its plan away twice on the good glass, once in mid air. It got away with that because there was hardly anything left to plan.)
+
+Dam with nothing recorded, twice: 192 s with 5 falls and 200 s with 6. Those are the blocks it can't know about until it has stood on one.
+
+## What was new in bot v27 (same course; the levels put you back where the real ones do)
 
 **The levels were too kind.** Half of them only had the blocks in their put-back list that somebody had happened to fall on. v26's "0 falls" on Dam was over a copy that let it stand on the oak, the glass and the concrete that the real one puts you back from; on the server it was put back five times and never finished. Now a level puts you back for every kind of block its recording never stood on (stairs and slabs too), and for the fall line at the feet, where the recording says it is. v26 again on those, with nothing remembered: Dam 5 falls and not finished in 300 s, Endurance 4 falls.
 

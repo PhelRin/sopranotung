@@ -49,14 +49,24 @@ public final class FallFloor {
     // CubeCraft's River do, and the logs in the course itself, a block lower, don't. so one put back is about the block
     // that did it and what of the same kind it's joined to (a floor of sand, a river of glass, a tree), and only that: with
     // every oak log for 64 blocks round ruled out for one tree there was no way left through the course at all
-    private record Patch(net.minecraft.world.level.block.Block block, int x, int z, int maxFeetY, it.unimi.dsi.fastutil.longs.LongSet cells) {}
+    // (at: the very block that did it. what's joined to that is only as bad as it looks: Dam's glass is one piece from the lake
+    // up through every pillar, it puts you back at the start and carries you further on)
+    private record Patch(net.minecraft.world.level.block.Block block, long at, int maxFeetY, it.unimi.dsi.fastutil.longs.LongSet cells) {
+        int x() {
+            return net.minecraft.core.BlockPos.getX(at);
+        }
+
+        int z() {
+            return net.minecraft.core.BlockPos.getZ(at);
+        }
+    }
 
     private static final java.util.List<Patch> PATCHES = new java.util.concurrent.CopyOnWriteArrayList<>();
-    // as many separate patches of one kind as this, and that kind never once fine to stand on round here: then it is the kind
-    static final int PATCHES_FOR_KIND = 3;
     static final int PATCH_CELLS = 8192;
     // somewhere we stood and went on from without being put back for this long after
     static final int FINE_AFTER = 40;
+    // and this long, when we'd come down on something else since and that's what put us back
+    static final int GONE_ON_FROM = 20;
 
     private record Fine(net.minecraft.world.level.block.Block block, long cell) {}
 
@@ -105,6 +115,10 @@ public final class FallFloor {
     private static long seenLast = Long.MIN_VALUE;
     // goes up every time something new is learned: a path planned before it may go right back down there
     private static volatile int generation;
+    // goes up only when something has just put us back and we know what: whatever we were doing then is over. that a block's
+    // turned out to be fine is no reason to drop anything. (it was: two seconds after stepping on the first of the good glass,
+    // half way through the jump to the next)
+    private static volatile int learned;
 
     // where we've been, exactly, the last PULL_BACK ticks. a server that doesn't take a move puts us right back where the move
     // before it left us: that's about the move, not the block we were on (CubeCraft's River: pulled back off a log of the
@@ -135,6 +149,17 @@ public final class FallFloor {
     }
 
     private FallFloor() {}
+
+    public static int learned() {
+        return learned;
+    }
+
+    // times we've been put anywhere at all
+    private static int teleports;
+
+    public static int teleports() {
+        return teleports;
+    }
 
     public static int generation() {
         return generation;
@@ -248,12 +273,10 @@ public final class FallFloor {
             return false;
         }
         it.unimi.dsi.fastutil.longs.LongSet cells = patch(blocks, cell);
-        boolean fineHere = false;
         for (Fine f : FINE) {
             if (f.block() == kind) {
                 // (joined to it or not, a block that's been fine stays one we may stand on)
                 cells.remove(f.cell());
-                fineHere |= Math.abs(net.minecraft.core.BlockPos.getX(f.cell()) - x) <= AROUND && Math.abs(net.minecraft.core.BlockPos.getZ(f.cell()) - z) <= AROUND;
             }
         }
         if (cells.size() >= RISING_FLOOR) {
@@ -265,20 +288,9 @@ public final class FallFloor {
                 }
             }
         }
-        PATCHES.add(new Patch(kind, x, z, feetY, cells));
-        if (!fineHere) {
-            int n = 0, top = feetY;
-            for (Patch p : PATCHES) {
-                if (p.block() == kind && Math.abs(p.x() - x) <= AROUND && Math.abs(p.z() - z) <= AROUND) {
-                    n++;
-                    top = Math.max(top, p.maxFeetY());
-                }
-            }
-            if (n >= PATCHES_FOR_KIND) {
-                DEADLY.add(new Deadly(kind, x, z, top));
-            }
-        }
+        PATCHES.add(new Patch(kind, cell, feetY, cells));
         generation++;
+        learned++;
         return true;
     }
 
@@ -287,17 +299,15 @@ public final class FallFloor {
         if (!FINE.add(new Fine(block, cell))) {
             return;
         }
-        int x = net.minecraft.core.BlockPos.getX(cell), z = net.minecraft.core.BlockPos.getZ(cell);
-        if (DEADLY.removeIf(d -> d.block() == block && d.x() != Integer.MIN_VALUE && Math.abs(d.x() - x) <= AROUND && Math.abs(d.z() - z) <= AROUND)) {
-            generation++;
-        }
         for (Patch p : PATCHES) {
+            if (p.block() == block) {
+                generation++; // (it counts for the ones round it as well, see nearer)
+            }
             if (p.block() == block && p.cells().contains(cell)) {
                 it.unimi.dsi.fastutil.longs.LongOpenHashSet less = new it.unimi.dsi.fastutil.longs.LongOpenHashSet(p.cells());
                 less.remove(cell);
                 PATCHES.remove(p);
-                PATCHES.add(new Patch(p.block(), p.x(), p.z(), p.maxFeetY(), less));
-                generation++;
+                PATCHES.add(new Patch(p.block(), p.at(), p.maxFeetY(), less));
             }
         }
     }
@@ -365,26 +375,6 @@ public final class FallFloor {
         return false;
     }
 
-    /** Whether a block of this kind has put us back round x z, and none of the kind there has been fine to stand on. */
-    public static boolean badKind(net.minecraft.world.level.block.Block block, int x, int z) {
-        if (PATCHES.isEmpty() || !Baritone.settings().learnFallFloor.value) {
-            return false;
-        }
-        boolean bad = false;
-        for (Patch p : PATCHES) {
-            bad |= p.block() == block && Math.abs(p.x() - x) <= AROUND && Math.abs(p.z() - z) <= AROUND;
-        }
-        if (bad) {
-            for (Fine f : FINE) {
-                if (f.block() == block && Math.abs(net.minecraft.core.BlockPos.getX(f.cell()) - x) <= AROUND && Math.abs(net.minecraft.core.BlockPos.getZ(f.cell()) - z) <= AROUND) {
-                    return false;
-                }
-            }
-        }
-        return bad;
-    }
-
-    // standing on block (in cell y - 1, feet at y) at x z is somewhere the server puts us back from
     /**
      * How many kinds of block have put us back round x z, for a kind that's never been stood on there: 0 for one that has.
      * the more kinds do, the more it's worth sticking to the ones that don't.
@@ -411,15 +401,61 @@ public final class FallFloor {
         return FINE.contains(new Fine(block, cell));
     }
 
+    // of the block's own kind there's one that's been fine nearer to the cell than d2 (squared): that says more about it than
+    // one further off that put us back does
+    private static boolean nearer(net.minecraft.world.level.block.Block block, int x, int y, int z, double d2) {
+        for (Fine f : FINE) {
+            if (f.block() == block && far(f.cell(), x, y, z) < d2) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static double far(long cell, int x, int y, int z) {
+        double dx = net.minecraft.core.BlockPos.getX(cell) - x, dy = net.minecraft.core.BlockPos.getY(cell) - y, dz = net.minecraft.core.BlockPos.getZ(cell) - z;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    // in the middle of a floor of it, a lake or a field, and not the top of a pillar or the end of a row
+    private static boolean floor(Patch p, int x, int y, int z) {
+        if (p.cells().size() < RISING_FLOOR) {
+            return false;
+        }
+        int n = 0;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                n += (dx != 0 || dz != 0) && p.cells().contains(net.minecraft.core.BlockPos.asLong(x + dx, y, z + dz)) ? 1 : 0;
+            }
+        }
+        return n >= FLOOR_SIDES;
+    }
+
+    private static final int FLOOR_SIDES = 4;
+
+    /**
+     * Standing on block (in the cell under feetY, or a slab in it) at x z puts us back, as good as certain: the block that did
+     * it, the ones right beside that, and the rest of the floor it's part of. Not everything of its kind, and not everything
+     * it's joined to: see suspect.
+     */
     public static boolean deadly(net.minecraft.world.level.block.Block block, int x, int feetY, int z) {
         if (DEADLY.isEmpty() && PATCHES.isEmpty() || !Baritone.settings().learnFallFloor.value) {
             return false;
         }
         for (Patch p : PATCHES) {
+            if (p.block() != block) {
+                continue;
+            }
             // (the block is the one under the feet, or a slab the feet are half way up)
-            if (p.block() == block && (p.cells().contains(net.minecraft.core.BlockPos.asLong(x, feetY - 1, z))
-                    || p.cells().contains(net.minecraft.core.BlockPos.asLong(x, feetY, z)))) {
-                return true;
+            for (int y = feetY - 1; y <= feetY; y++) {
+                if (!p.cells().contains(net.minecraft.core.BlockPos.asLong(x, y, z))) {
+                    continue;
+                }
+                double d2 = far(p.at(), x, y, z);
+                boolean beside = y == net.minecraft.core.BlockPos.getY(p.at()) && d2 <= 2;
+                if ((beside || floor(p, x, y, z)) && !nearer(block, x, y, z, d2)) {
+                    return true;
+                }
             }
         }
         for (Deadly d : DEADLY) {
@@ -430,6 +466,30 @@ public final class FallFloor {
         }
         return false;
     }
+
+    /**
+     * How likely it looks that block puts us back there, 0 to 1, for one that isn't known to: another of its kind has. Less the
+     * further off that was, and nothing once one nearer than that has been fine. A price, never a reason to stop or to turn
+     * back: the same block that puts you back at the start of a course can be the course itself further on.
+     */
+    public static double suspect(net.minecraft.world.level.block.Block block, int x, int feetY, int z) {
+        if (PATCHES.isEmpty() || !Baritone.settings().learnFallFloor.value) {
+            return 0;
+        }
+        double nearest = Double.MAX_VALUE;
+        for (Patch p : PATCHES) {
+            if (p.block() == block && Math.abs(p.x() - x) <= AROUND && Math.abs(p.z() - z) <= AROUND) {
+                nearest = Math.min(nearest, far(p.at(), x, feetY - 1, z));
+            }
+        }
+        if (nearest == Double.MAX_VALUE || nearer(block, x, feetY - 1, z, nearest)) {
+            return 0;
+        }
+        return Math.max(SUSPECT_LEAST, Math.min(1, SUSPECT_NEAR / Math.sqrt(Math.max(1, nearest))));
+    }
+
+    // as bad as it gets up to this far off, and never less than this for being further
+    private static final double SUSPECT_NEAR = 8, SUSPECT_LEAST = 0.3;
 
     // for the tests, and a level whose rules are known: standing on block at feet height maxFeetY or lower resets you, anywhere
     public static void forbid(net.minecraft.world.level.block.Block block, int maxFeetY) {
@@ -538,6 +598,14 @@ public final class FallFloor {
             // course puts you back on a checkpoint at the same height, somewhere else)
             boolean settling = sinceTeleport < SETTLE_TICKS || sinceCommand < OWN_COMMAND_TICKS || sinceFlight < FLEW_LATELY;
             if (teleported) {
+                teleports++;
+                // (stood on and gone on from a good while ago: it wasn't that one)
+                while (TRYING.size() > 1 && ticks - TRYING.peek().tick() > GONE_ON_FROM) {
+                    Fine f = TRYING.poll().at();
+                    if (f.cell() != standCell && f.cell() != lowCell) {
+                        fine(f.block(), f.cell());
+                    }
+                }
                 TRYING.clear();
                 sinceTeleport = 0;
                 landedSincePut = false;
@@ -547,6 +615,9 @@ public final class FallFloor {
             boolean back = teleported && !settling && beenNear(x, y, z) && dx * dx + dz * dz < PUT_BACK_RANGE * PUT_BACK_RANGE;
             if (back) {
                 putBacks++;
+                // (whether or not there's anything new in it: the path in hand starts where we've been put, so it was still good, and
+                // the same jump onto the same glass was made twelve times running)
+                learned++;
             }
             // (caught in the air over it: the block we were about to be on. not the goal's, that's a course finished)
             long under = teleported && !settling && standBlock == null ? about(p.level(), lastX, lastY, lastZ, fallSpeed) : Long.MIN_VALUE;
@@ -611,6 +682,7 @@ public final class FallFloor {
                     if (floor > learned(lastX, lastZ)) {
                         FLOORS.add(new Learned((int) Math.floor(lastX), (int) Math.floor(lastZ), floor));
                         generation++;
+                        learned++;
                         if (Baritone.settings().learnFallFloor.value) {
                             Helper.HELPER.logDirect("Falling to y " + (floor - 1) + " put us back, so the paths round here stay at y " + floor + " or higher now (#set learnFallFloor false to stop that)");
                         }
